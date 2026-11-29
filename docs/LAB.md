@@ -564,6 +564,154 @@ verifier, signed cross-project grants, independent candidate executor and
 a real multi-project research campaign remain outstanding. Native Rust
 integration and full workspace CI must also pass before release.
 
+## Recursive research lineage (phase 9, partial)
+
+`tools/lab_lineage.py` introduces an operator-reviewed, bounded sequence of
+research baselines. Acceptance records a candidate tree digest as the next
+**research baseline**; it never changes a Git ref, edits source, installs a
+model, changes permission, starts another experiment, issues a release grant
+or deploys anything. Rollback selects the immediate preceding research
+baseline in the lineage only. The operator must separately restore any real
+checkout or deployment through its existing approved procedures.
+
+### Fixed campaign policy
+
+The operator reviews the exact campaign JSON bytes and independently retains
+their SHA-256 pin. The schema has exactly these fields:
+
+| Field | Contract |
+| --- | --- |
+| version | `jani-lab/lineage/v1` |
+| campaignId | unique operator-generated lowercase SHA-256-length identifier |
+| initialBaseline | reviewed initial sanitized source-tree digest |
+| benchmarkSuite | fixed primary benchmark suite tree digest |
+| benchmarkInventory | SHA-256 of the sorted test-ID list encoded with Python `json.dumps(ids, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()` |
+| benchmarkEvaluator, benchmarkEnvironment | fixed primary adapter and environment digests |
+| primaryKey, replicaKey, reviewKey | distinct SHA-256 pins of independently controlled Ed25519 DER SubjectPublicKeyInfo keys |
+| thresholdBps | fixed performance duration-reduction threshold, 1000–9999 |
+| minPairs | minimum 6–40 pairs per experiment |
+| maxCycles | maximum 1–20 recorded accept/reject decisions |
+| maxRecordedPairs | aggregate recorded pair allowance, at least 2*minPairs, at most 1600 |
+
+All digest fields contain exactly 64 lowercase hexadecimal characters.
+The file is limited to 64 KiB. The first slice supports performance only,
+not general capability or intelligence improvement. A campaign cannot lower
+its benchmark threshold, change its benchmark or replace its trust roots
+between generations. A changed policy is a separate campaign requiring a
+new operator-approved pin; no lineage equivalence or safety claim transfers.
+
+Each candidate requires two completed v2 experiments from the execution
+registry: the same current baseline and candidate, the fixed benchmark,
+inventory, evaluator and environment for the primary experiment, a different
+replication suite, evaluator and environment for the second, and the two
+respective pinned verifier keys. Both must use the fixed performance
+threshold and meet the minimum pair count. Each plan must declare a hypothesis
+family size of at least twice the campaign's maximum number of cycles
+(a conservative minimum for recorded experiments; not evidence that all
+attempts were disclosed). Both signed bundles are reverified and compared
+with the stored trial index when preparing and recording a decision.
+Accept requires favorable conditional threshold evidence in both bundles;
+reject retains a reviewed decision without advancing the baseline.
+A candidate, experiment ID, trial ID or replica suite cannot be reused
+within the same campaign. Accepted and rejected decisions consume the
+recorded pair and cycle allowances; rollback does not replenish them.
+
+Different verifier keys, suites, evaluator and environment digests are
+necessary but do not prove independent control, honest execution, distinct
+datasets, or actual host independence. The fixed benchmark is susceptible to
+overfitting; a genuinely independently selected replica suite, hidden tests
+and independent review are required. Discovery and Mirror provenance are
+not freshly reverified by this lineage reader; the existing execution path
+checks them before trials. The pair allowance counts recorded evidence only,
+not every attempted experiment, actual computational usage or spend.
+No statistical certification, broad capability gains or cumulative speedup
+claim is justified by a favorable v2 report.
+
+### Review workflow
+
+Use the same independently reviewed campaign pin and reviewer public key
+for each command. The following shows an illustrative local workflow;
+replace placeholders with trusted paths and values:
+
+```bash
+# On the trusted operator host:
+python tools/lab_lineage.py --ledger lineage.sqlite3 --campaign campaign.json \
+  --campaign-sha256 CAMPAIGN_DIGEST --review-key reviewer.der init
+
+# Retain the reported head independently; use the actual two experiment IDs:
+python tools/lab_lineage.py --ledger lineage.sqlite3 --campaign campaign.json \
+  --campaign-sha256 CAMPAIGN_DIGEST --review-key reviewer.der prepare \
+  --expected-head RETAINED_HEAD --experiments v2.sqlite3 --action accept \
+  --primary PRIMARY_EXPERIMENT_ID --replica REPLICA_EXPERIMENT_ID > review.json
+```
+
+The reviewer inspects the evidence and exact review bytes independently.
+The review contains version, campaign digest, previous lineage head,
+action, baseline digest, candidate digest and the two evidence references
+(or an empty list for rollback). The private review key must remain
+outside candidate, model, verifier and worker control. On the separately
+controlled review host, construct the exact signature message with:
+
+```python
+from pathlib import Path
+Path("review-message.bin").write_bytes(
+    b"jani-lab/confirm/v2\\0" + b"jani-lab/lineage-review/v1\\0"
+    + Path("review.json").read_bytes()
+)
+```
+
+The zero bytes are actual NUL bytes; the two domains prevent a trial
+signature from being accepted as a review signature. Sign the message
+using the independent reviewer Ed25519 key:
+```bash
+openssl pkeyutl -sign -rawin -inkey /protected/reviewer.pem \
+  -in review-message.bin -out review.sig
+```
+The signature is exactly 64 raw bytes. Do not store the private key in the
+ledger or repository. Return only the review JSON and signature to the
+operator. A signature proves key possession; it does not by itself prove
+that a human inspected the evidence.
+
+```bash
+python tools/lab_lineage.py --ledger lineage.sqlite3 --campaign campaign.json \
+  --campaign-sha256 CAMPAIGN_DIGEST --review-key reviewer.der record \
+  --expected-head RETAINED_HEAD --experiments v2.sqlite3 \
+  --review review.json --signature review.sig
+python tools/lab_lineage.py --ledger lineage.sqlite3 --campaign campaign.json \
+  --campaign-sha256 CAMPAIGN_DIGEST --review-key reviewer.der status \
+  --expected-head NEW_RETAINED_HEAD
+```
+
+The operator retains the newly returned head independently. For rollback,
+prepare with `--action rollback` and omit experiment IDs and store; sign
+the resulting review with the same reviewer and record it with the current
+expected head. A rollback is an auditable new event, never deletion of
+the previous acceptance. Only the immediate predecessor is selectable.
+
+Review events are appended transactionally to a separate SQLite ledger.
+The head is SHA-256 over the lineage review domain, raw review bytes and
+raw signature; each review binds its prior head. Every status scan verifies
+the signed review chain, not the historical experiment signatures anew.
+The experiment store is read-only to the CLI; maintain independent,
+protected copies of both databases and the reviewed inputs. A retained head
+detects truncation relative to that pin; without an independently retained
+head, a valid historical prefix can be replayed by a privileged writer.
+No external timestamp, immutable remote anchor, key revocation, production
+authority or global cross-campaign replay defense is provided.
+
+### Validation
+
+Run `python -m unittest discover -s tools -p 'test_lab_lineage.py' -v`
+with Python 3.11+ and OpenSSL 3. Tests create real temporary verifier and
+review keys and synthetic signed v2 experiment bundles, exercise two
+successive accepted generations, reject negative evidence, enforce fixed
+benchmarks and separate signing roles, detect tampering and replay, and
+record signed rollback. They do not run actual Jani candidate code, prove
+an improvement to Jani, or establish independent production attestation.
+Autonomous code generation, confined live trial execution, signed task
+grants, full Rust/CI validation and a supervised real campaign remain
+required before claiming a working recursive self-improvement system.
+
 ## Scope of verification
 
 `jani lab evaluate` verifies cryptographic provenance and **reported** matched outcomes. The verifier-side runner executes actual tests, but cargo test summaries are not a replacement for a fully authenticated inventory of individual test IDs, mutation testing, adversarial workloads or signed build provenance. A malicious candidate may try to influence its test output. Treat its result as a useful engineering signal requiring independent review, not as a security clearance.
@@ -632,7 +780,7 @@ Sign the resulting bytes with Ed25519. Encode the 64-byte signature as lowercase
 1. Production-hardened independent experiment runner with structured trusted test-ID inventories, adversarial workloads, fault injection, proven container confinement and measured cost budgets (the current external OCI runner is a prototype).
 2. Trusted verifier identity lifecycle, issuer revocation, nonce replay cache and independent timestamp attestations.
 3. Managed, independently anchored experiment registry, multi-run ranking, resource budgets, model-driven patch generation and feedback into the next planning cycle (the local registry companion is a bounded prototype).
-4. Signed human review clearance plus progressive promotion and rollback.
+4. Production signed human review clearance plus progressive promotion and operational rollback (the local lineage ledger records advisory signed research decisions and research-baseline rollback only).
 5. Reproducible, independently witnessed acceptance suites and an actual supervised trial on a live model session.
 
 **Do not use this first slice to claim self-modifying autonomy or production readiness.** Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace --all-targets` in an environment with Rust 1.95 and dependencies available. A passing build alone does not substitute for the independent runner.
