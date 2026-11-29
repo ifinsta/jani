@@ -261,6 +261,95 @@ These tests use synthetic measurements and a simulated Jani evaluator, not
 signed live experiments. A favorable result remains advisory and requires
 human approval; no report grants authority.
 
+## Confirmatory protocol v2 (experimental standalone verifier)
+
+The operator-only `tools/lab_protocol_v2.py` defines a separate bounded evidence
+format. It is **not** accepted by `jani lab evaluate`, the v1 trial runner, or
+the v1 registry. Do not convert v1 receipts into v2 confirmations. No new
+model-callable tool, execution permission or release authority is introduced.
+
+The trusted operator generates an independent random 32-byte seed, chooses
+a fixed sample size and reviews the entire plan before any confirmation trial.
+Retain the exact plan bytes and their SHA-256 digest outside candidate control.
+The plan is a strict JSON object with exactly these fields:
+
+| Field | Contract |
+| --- | --- |
+| version | `jani-lab/confirm/v2` |
+| experimentId | unique operator-generated 64 lowercase hex characters |
+| discoveryEvidenceSha256 | digest of prior exploratory evidence |
+| discoverySuiteSha256, suiteSha256 | distinct discovery and confirmation suite digests |
+| baselineSha256, candidateSha256 | distinct reviewed revision digests |
+| evaluatorSha256, environmentSha256 | reviewed evaluator and environment digests |
+| verifierKeySha256 | SHA-256 of the trusted Ed25519 DER SubjectPublicKeyInfo |
+| seed | 32 random bytes encoded as lowercase hex |
+| pairs | integer 6–40 |
+| timeoutMs | maximum reported duration per trial, 1–3,600,000 ms |
+| budgetMs | maximum sum of reported durations, 2*pairs through 2*pairs*timeoutMs |
+| familySize | preregistered number of hypotheses in the family, 1–100 |
+| objective | `performance` or `regression` |
+| thresholdBps | performance duration reduction in basis points, 1–9999; regression uses zero |
+| targetTest | null for performance, exact target test ID for regression |
+| testIds | sorted unique list of 10–256 IDs (ASCII letters, digits, underscore, period, slash, colon, hyphen; 1–128 characters) |
+
+All digest fields are 64 lowercase hex characters. The plan is capped at
+64 KiB. The order is deterministic from the pinned seed: rank pair indices
+by SHA-256 over the domain `jani-lab/order/v2` followed by a zero byte,
+seed bytes and the unsigned four-byte big-endian index; the first floor(n/2)
+ranks are baseline-first, the others candidate-first. Execute pairs in
+ascending index order. This counterbalances the two orders but does not
+authenticate seed generation or actual execution order.
+
+```bash
+python tools/lab_protocol_v2.py --plan plan.json --plan-sha256 APPROVED_PLAN_DIGEST schedule
+python tools/lab_protocol_v2.py --plan plan.json --plan-sha256 APPROVED_PLAN_DIGEST evaluate \
+  --bundle confirmation.json --signature confirmation.sig --public-key verifier.der
+```
+
+The external trusted verifier must assemble the evidence; there is no v2
+execution or signing workflow yet. Bundle fields are exactly `version`,
+`planSha256`, `experimentId`, `evaluatorSha256`, `environmentSha256`,
+`suiteSha256`, and `trials`. The trials array must contain every scheduled
+trial, in order, each with exactly `pair` (zero-based index), `variant`
+(baseline or candidate), `trialId` (unique 64 lowercase hex characters),
+`revisionSha256`, `durationMs` (positive integer), and `tests` (mapping
+each exact inventory ID to pass, fail or skip). The total bundle is capped
+at 2 MiB; choose inventory lengths and sample sizes within both byte and
+count limits. Sign the literal bytes `jani-lab/confirm/v2`, a zero byte,
+then the exact bundle bytes, using the independent Ed25519 private key.
+The signature is 64 raw bytes, not hex. The 44-byte DER public key is pinned
+by the reviewed plan. Verification uses OpenSSL 3 and requires a trusted
+local executable search path. The verifier rejects duplicate JSON keys,
+changed inputs, missing/reordered trials, duplicate trial IDs inside a
+bundle, mismatched inventory and exceeded reported-duration budgets.
+
+Performance succeeds in a pair only if every test passes in both variants
+and candidate duration is reduced by at least the preregistered threshold.
+Regression succeeds only if the specified baseline test fails, all other
+baseline tests pass, and every candidate test passes. Any candidate failure
+or skip blocks a favorable conclusion, as does a noncomparable baseline.
+All pairs stay in the denominator. The one-sided exact binomial tail tests
+threshold success probability greater than 1/2; the Bonferroni-adjusted
+p-value is capped at one. A favorable `conditionalThresholdEvidence` requires
+all pairs comparable and adjusted p <= 0.05. It does not prove a mean effect
+or external validity. Statistical confirmation remains explicitly false.
+
+**Trust limits:** Test identities and outcomes are authenticated assertions
+of the pinned verifier, not proof of actual test execution. Distinct suite
+digests are not proof of independent holdout data. The discovery receipt is
+referenced but not reverified; the v2 prototype does not reconstruct a Mirror
+finding, implement a persistent replay cache, enforce wall-time/CPU/spend
+budgets, validate independence or audit completeness of the hypothesis family.
+The operator must retain all planned experiments, including aborted ones,
+and independently review the design, measurements and family membership.
+No global replay prevention, registry integration, key revocation, host
+attestation, automated promotion or statistical certification is claimed.
+
+Run `python -m unittest discover -s tools -p 'test_lab_protocol_v2.py' -v`
+with Python 3.11+ and OpenSSL 3. The tests sign synthetic bundles with real
+temporary Ed25519 keys and verify negative cases. They are not actual
+software benchmark runs.
+
 ## Scope of verification
 
 `jani lab evaluate` verifies cryptographic provenance and **reported** matched outcomes. The verifier-side runner executes actual tests, but cargo test summaries are not a replacement for a fully authenticated inventory of individual test IDs, mutation testing, adversarial workloads or signed build provenance. A malicious candidate may try to influence its test output. Treat its result as a useful engineering signal requiring independent review, not as a security clearance.
