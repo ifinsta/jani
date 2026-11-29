@@ -33,6 +33,9 @@ jobs:
       - name: Exercise Lab trusted adapter execution and feedback
         if: matrix.os == 'ubuntu-latest'
         run: python -m unittest discover -s tools -p 'test_lab_execution.py' -v
+      - name: Verify Lab research planning and integration contracts
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m unittest discover -s tools -p 'test_lab_research.py' -v
       - run: python tools/release_catalog.py check
       - name: JSMT/1 real TLS mTLS interoperability tests (Linux only)
         if: runner.os == 'Linux'
