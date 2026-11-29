@@ -345,7 +345,8 @@ def main() -> int:
         parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix=".jani-lab-", suffix=".json", dir=parent)
         try:
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 json.dump(result, file, separators=(",", ":"), sort_keys=True)
                 file.write("\n")
