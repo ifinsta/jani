@@ -655,7 +655,7 @@ controlled review host, construct the exact signature message with:
 ```python
 from pathlib import Path
 Path("review-message.bin").write_bytes(
-    b"jani-lab/confirm/v2\\0" + b"jani-lab/lineage-review/v1\\0"
+    b"jani-lab/confirm/v2\0" + b"jani-lab/lineage-review/v1\0"
     + Path("review.json").read_bytes()
 )
 ```
