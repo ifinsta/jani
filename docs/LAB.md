@@ -306,8 +306,8 @@ python tools/lab_protocol_v2.py --plan plan.json --plan-sha256 APPROVED_PLAN_DIG
   --bundle confirmation.json --signature confirmation.sig --public-key verifier.der
 ```
 
-The external trusted verifier must assemble the evidence; there is no v2
-execution or signing workflow yet. Bundle fields are exactly `version`,
+The external trusted verifier must assemble the evidence; the trusted-adapter
+execution companion below is an initial local signing workflow. Bundle fields are exactly `version`,
 `planSha256`, `experimentId`, `evaluatorSha256`, `environmentSha256`,
 `suiteSha256`, and `trials`. The trials array must contain every scheduled
 trial, in order, each with exactly `pair` (zero-based index), `variant`
@@ -336,10 +336,10 @@ or external validity. Statistical confirmation remains explicitly false.
 
 **Trust limits:** Test identities and outcomes are authenticated assertions
 of the pinned verifier, not proof of actual test execution. Distinct suite
-digests are not proof of independent holdout data. The discovery receipt is
-referenced but not reverified; the v2 prototype does not reconstruct a Mirror
-finding, implement a persistent replay cache, enforce wall-time/CPU/spend
-budgets, validate independence or audit completeness of the hypothesis family.
+digests are not proof of independent holdout data. The standalone verifier references but does not reverify discovery evidence;
+the separate execution companion below adds a local discovery bridge and
+local replay/time bounds. Neither establishes independently attested runtime
+isolation, CPU/spend enforcement, independence or hypothesis-family completeness.
 The operator must retain all planned experiments, including aborted ones,
 and independently review the design, measurements and family membership.
 No global replay prevention, registry integration, key revocation, host
@@ -349,6 +349,93 @@ Run `python -m unittest discover -s tools -p 'test_lab_protocol_v2.py' -v`
 with Python 3.11+ and OpenSSL 3. The tests sign synthetic bundles with real
 temporary Ed25519 keys and verify negative cases. They are not actual
 software benchmark runs.
+
+## Integrated execution and research feedback (phases 5–6, partial)
+
+`tools/lab_execution.py` is a trusted local operator companion for POSIX
+hosts. It bridges v1 discovery evidence to v2 scheduled confirmation through
+a **trusted adapter**, not a new native Rust command or a candidate sandbox.
+Never run untrusted code through the local adapter process. A reviewed adapter
+for arbitrary candidate code must delegate to a separately administered,
+independently confined executor with its own resource and key isolation.
+The adapter runs with the operator's OS privileges and could access the
+operator's files despite receiving no signing key argument. Python isolated
+mode, a reduced environment and process-group cleanup are not confinement.
+
+### Operating contract
+
+- Install the Python companions and OpenSSL 3 on a trusted host. Review and
+  pin the adapter and environment description independently. Use disjoint
+  baseline, candidate and confirmation suite directories. Their digests are
+  the v1 sanitized source-tree digests from `lab_runner.copy_and_digest`, not
+  Git commit SHA or archive hashes. The adapter and environment files use
+  raw SHA-256 and must live outside the experiment trees, as must the key.
+- The plan's `discoveryEvidenceSha256` is the v1 evaluation's
+  `evidenceDigest`. The companion requires that stored discovery result
+  to support its original objective and rechecks its receipt through the
+  pinned Jani CLI (including the existing Mirror journal checks).
+  Confirmation must match the original baseline, candidate and objective
+  and have a distinct suite digest. This is not proof of independent holdout
+  selection or equivalent discovery and confirmation effect thresholds.
+- The adapter is a trusted, self-contained Python standard-library script.
+  It receives two positional paths: the selected variant tree and the
+  confirmation suite tree. It emits exactly one JSON object mapping the
+  pinned test IDs to pass/fail/skip, exits zero for a valid measurement
+  (including failed tests), and exits nonzero for execution failure.
+  The host observes the whole adapter's elapsed time, not just test-body
+  runtime. Adapter truth and independent isolation remain operator obligations.
+- Snapshots are checked against the plan before launch and again between
+  trials and after the last trial. This detects changes to digested content,
+  not transient modifications or unpinned metadata. The host enforces
+  individual timeouts and a monotonic trial-phase deadline, including
+  inter-trial snapshot checks, and terminates the child process group.
+  Setup, signing, cleanup and discovery verification are outside that
+  deadline. Descendants escaping the process group, external executor
+  cancellation, CPU, memory, disk and spend limits are not guaranteed.
+- A separate SQLite database claims each experiment ID and plan digest once
+  before the first trial. Completed and aborted claims cannot be replayed in
+  that database; a hard crash leaves a running claim for operator review,
+  never an automatic retry. A successful transaction stores the signed
+  bundle, plan, public key and unique trial IDs. History rechecks signatures
+  and the trial index. It does not reverify the discovery journal on each
+  read or independently pin the entire database; privileged deletion,
+  replacement or rollback can defeat local replay protection. Keep the
+  database and trusted keys outside agent-accessible directories.
+
+Example (all paths, key values and digests are placeholders):
+
+```bash
+python tools/lab_execution.py --registry /srv/lab/v2.sqlite3 init
+python tools/lab_execution.py --registry /srv/lab/v2.sqlite3 run \
+  --plan /srv/lab/plan-v2.json --plan-sha256 APPROVED_PLAN_DIGEST \
+  --baseline /srv/lab/baseline --candidate /srv/lab/candidate \
+  --suite /srv/lab/holdout --adapter /opt/trusted/adapter.py \
+  --environment /opt/trusted/environment.json \
+  --private-key /opt/trusted/keys/verifier.pem --public-key /opt/trusted/keys/verifier.der \
+  --discovery-registry /srv/lab/research.sqlite3 \
+  --jani /opt/trusted/bin/jani --jani-sha256 APPROVED_JANI_DIGEST \
+  --state-dir /srv/lab/source-state --lab-key verifier:PUBLIC_KEY_HEX
+python tools/lab_execution.py --registry /srv/lab/v2.sqlite3 history
+python tools/lab_execution.py --registry /srv/lab/v2.sqlite3 hypotheses
+```
+
+The read-only `hypotheses` command generates deterministic, evidence-linked
+research suggestions from the history: investigate interruptions, restore
+comparability, investigate variation, or independently replicate a promising
+result. Each suggestion has a stable ID, experiment and plan references and,
+where available, the signed bundle digest. No model call, candidate generation,
+automatic plan approval, queue launch, permission change or promotion occurs.
+This is a rule-based first slice, not open-ended autonomous hypothesis
+generation. Repeated calls produce the same suggestions for unchanged records.
+
+Run `python -m unittest discover -s tools -p 'test_lab_execution.py' -v`.
+The POSIX tests run real subprocess trials on a trusted data-only fixture,
+exercise actual timeout and budget failure, use real ephemeral Ed25519
+signatures, reopen the SQLite store, and check replay, tampering and feedback.
+Discovery uses a mocked Jani evaluator in these tests. A real Jani model
+session, Rust CLI/Mirror integration, independently confined candidate
+execution, host attestation and a live holdout research experiment remain
+unverified. No statistical certification or deployment authorization follows.
 
 ## Scope of verification
 
