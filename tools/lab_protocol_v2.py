@@ -79,7 +79,7 @@ def plan_from(raw, pin):
         raise ProtocolError("confirmation requires different revisions and holdout suite digest")
     n = number(p["pairs"], 6, 40)
     timeout = number(p["timeoutMs"], 1, 3600000)
-    number(p["budgetMs"], 2*n*timeout, 288000000)
+    number(p["budgetMs"], 2*n, 2*n*timeout)
     number(p["familySize"], 1, 100)
     ids = p["testIds"]
     if not isinstance(ids, list) or not 10 <= len(ids) <= 256 or any(not isinstance(t, str) or not re.fullmatch(r"[A-Za-z0-9_./:-]{1,128}", t) for t in ids) or ids != sorted(set(ids)):
