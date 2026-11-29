@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Operator-only v2 execution bridge for trusted adapters; not a sandbox."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+import lab_protocol_v2 as protocol
+import lab_registry as registry
+
+MAX_INPUT = 16 * 1024 * 1024
+MAX_OUTPUT = 65536
+
+
+class ExecutionError(Exception):
+    pass
+
+
+def connect(path, create=False):
+    path = Path(path).absolute()
+    if path.is_symlink():
+        raise ExecutionError("redirected database")
+    if create:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    if not path.is_file():
+        raise ExecutionError("initialize the execution database first")
+    db = sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, isolation_level=None)
+    if create:
+        db.executescript("""CREATE TABLE experiments (id TEXT PRIMARY KEY, pin TEXT UNIQUE NOT NULL, plan BLOB NOT NULL, status TEXT NOT NULL CHECK(status IN ('running','completed','aborted')), bundle BLOB, signature BLOB, public_key BLOB, error TEXT);
+        CREATE TABLE trials (id TEXT PRIMARY KEY, experiment TEXT NOT NULL REFERENCES experiments(id));""")
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def discovery_check(db, plan, verify):
+    plans, records, _, _ = registry.scan(db)
+    item = records.get(plan["discoveryEvidenceSha256"])
+    if item is None:
+        raise ExecutionError("discovery evidence absent")
+    original = plans[item["planSha256"]]
+    fresh = verify(registry.unpack(item["raw"]))
+    if fresh != item["evaluation"] or registry.binding(original, item["planSha256"], fresh) != item["outcome"] or item["outcome"] != "objective_supported":
+        raise ExecutionError("discovery evidence failed fresh verification")
+    objective = {"performance": "stable_performance_improvement", "regression": "stable_regression_fixed"}[plan["objective"]]
+    if original["objective"] != objective or fresh["suiteSha256"] != plan["discoverySuiteSha256"] or fresh["baselineRevision"] != plan["baselineSha256"] or fresh["candidateRevision"] != plan["candidateSha256"]:
+        raise ExecutionError("confirmation does not match discovery revisions, suite or objective")
+
+
+def claim(db, plan, raw, pin):
+    try:
+        db.execute("INSERT INTO experiments(id,pin,plan,status) VALUES(?,?,?,'running')", (plan["experimentId"], pin, raw))
+    except sqlite3.IntegrityError as error:
+        raise ExecutionError("experiment or plan already claimed; never rerun automatically") from error
+
+
+def child(adapter, variant, suite, timeout):
+    if os.name != "posix":
+        raise ExecutionError("trusted adapter execution currently requires POSIX")
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen([sys.executable, "-I", "-S", str(adapter), str(variant), str(suite)], cwd=adapter.parent, env={"PATH": os.defpath, "LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL, stdout=output, stderr=errors, start_new_session=True)
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise ExecutionError("trial wall-clock timeout") from error
+        finally:
+            # Also terminate descendants left in the same process group after a normal exit.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        if process.returncode or output.tell() > MAX_OUTPUT:
+            raise ExecutionError("adapter failed or output exceeded limit")
+        output.seek(0)
+        return protocol.parse(output.read(MAX_OUTPUT+1))
+
+
+def run(db, raw, pin, inputs, private_key, public_key, verify_discovery, execute=child):
+    p = protocol.plan_from(raw, pin)
+    key = Path(private_key).resolve(strict=True)
+    if protocol.sha(public_key) != p["verifierKeySha256"]:
+        raise ExecutionError("public key does not match plan")
+    actual_public = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"], timeout=10, stderr=subprocess.DEVNULL)
+    if actual_public != public_key:
+        raise ExecutionError("private key does not match pinned public key")
+    blobs = {}
+    for name, field in (("baseline", "baselineSha256"), ("candidate", "candidateSha256"), ("suite", "suiteSha256"), ("adapter", "evaluatorSha256"), ("environment", "environmentSha256")):
+        path = Path(inputs[name])
+        if path.resolve() == key:
+            raise ExecutionError("signing key cannot be an experiment input")
+        blobs[name] = protocol.read(path, MAX_INPUT)
+        if protocol.sha(blobs[name]) != p[field]:
+            raise ExecutionError("pinned experiment input changed: " + name)
+    verify_discovery(p)
+    claim(db, p, raw, pin)
+    try:
+        with tempfile.TemporaryDirectory(prefix="jani-exec-v2-") as temp:
+            root = Path(temp)
+            for name, data in blobs.items():
+                (root/name).write_bytes(data)
+            b = {k: p[k] for k in ("version", "experimentId", "evaluatorSha256", "environmentSha256", "suiteSha256")}
+            b.update(planSha256=pin, trials=[])
+            started = time.monotonic_ns()
+            deadline = started + p["budgetMs"] * 1000000
+            for i, kind in protocol.schedule(p):
+                remaining = deadline - time.monotonic_ns()
+                if remaining <= 0:
+                    raise ExecutionError("experiment wall-clock budget exhausted")
+                # Detect modifications of the snapshots before each launch.
+                for name, data in blobs.items():
+                    if protocol.sha(protocol.read(root/name, MAX_INPUT)) != protocol.sha(data):
+                        raise ExecutionError("trusted adapter modified pinned input")
+                before = time.monotonic_ns()
+                remaining = deadline-before
+                if remaining <= 0:
+                    raise ExecutionError("experiment wall-clock budget exhausted")
+                tests = execute(root/"adapter", root/kind, root/"suite", min(p["timeoutMs"]/1000, remaining/1e9))
+                after = time.monotonic_ns()
+                ms = max(1, (after-before+999999)//1000000)
+                if after > deadline or ms > p["timeoutMs"]:
+                    raise ExecutionError("trial or experiment wall-clock budget exceeded")
+                if not isinstance(tests, dict) or set(tests) != set(p["testIds"]) or any(v not in ("pass", "fail", "skip") for v in tests.values()):
+                    raise ExecutionError("adapter test inventory mismatch")
+                b["trials"].append(dict(pair=i, variant=kind, trialId=secrets.token_hex(32), revisionSha256=p[kind+"Sha256"], durationMs=ms, tests=tests))
+            for name, data in blobs.items():
+                if protocol.sha(protocol.read(root/name, MAX_INPUT)) != protocol.sha(data):
+                    raise ExecutionError("trusted adapter modified pinned input")
+            bundle = json.dumps(b, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            if len(bundle) > protocol.MAX_BUNDLE:
+                raise ExecutionError("bundle exceeds protocol limit")
+            message = root/"message"
+            message.write_bytes(protocol.DOMAIN+bundle)
+            signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(message)], timeout=10, stderr=subprocess.DEVNULL)
+            result = protocol.evaluate(raw, pin, bundle, signature, public_key)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.executemany("INSERT INTO trials VALUES(?,?)", [(t["trialId"], p["experimentId"]) for t in b["trials"]])
+                changed = db.execute("UPDATE experiments SET status='completed',bundle=?,signature=?,public_key=? WHERE id=? AND status='running'", (bundle, signature, public_key, p["experimentId"]))
+                if changed.rowcount != 1:
+                    raise ExecutionError("experiment claim lost")
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            return result
+    except BaseException:
+        db.execute("UPDATE experiments SET status='aborted',error='execution_failed' WHERE id=? AND status='running'", (p["experimentId"],))
+        raise
+
+
+def history(db):
+    rows = []
+    for eid, pin, raw, status, bundle, sig, key in db.execute("SELECT id,pin,plan,status,bundle,signature,public_key FROM experiments ORDER BY id LIMIT 1001"):
+        if len(rows) >= 1000:
+            raise ExecutionError("history exceeds review limit")
+        p = protocol.plan_from(raw, pin)
+        if eid != p["experimentId"]:
+            raise ExecutionError("stored experiment identity mismatch")
+        result = protocol.evaluate(raw, pin, bundle, sig, key) if status == "completed" else None
+        if result is not None:
+            stored = {r[0] for r in db.execute("SELECT id FROM trials WHERE experiment=?", (eid,))}
+            if stored != {t["trialId"] for t in protocol.parse(bundle)["trials"]}:
+                raise ExecutionError("trial index mismatch")
+        rows.append({"id": eid, "planSha256": pin, "objective": p["objective"], "status": status, "result": result})
+    return rows
+
+
+def hypotheses(rows):
+    """Deterministic research suggestions; no model, no execution, no authority."""
+    out = []
+    for row in rows:
+        r = row["result"]
+        if row["status"] != "completed":
+            code, text = "investigate_interruption", "Investigate the failed or interrupted experiment before proposing a new plan."
+        elif any(not p["comparable"] for p in r["comparisons"]):
+            code, text = "restore_comparability", "Investigate failing or skipped tests and restore matched coverage before benchmarking."
+        elif r["conditionalThresholdEvidence"]:
+            code, text = "independent_replication", "Test whether the observed threshold success replicates on an independently selected suite and host."
+        else:
+            code, text = "investigate_variation", "Investigate variation or inadequate effect size with a new preregistered experiment; do not select favorable trials."
+        hid = protocol.sha(("jani-lab/hypothesis/v1\0"+row["id"]+code).encode())
+        out.append({"hypothesisId": hid, "experimentId": row["id"], "planSha256": row["planSha256"], "bundleSha256": r["bundleSha256"] if r else None, "code": code, "hypothesis": text, "requiresHumanApproval": True, "autoApplied": False})
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--registry", required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("init", "history", "hypotheses"):
+        sub.add_parser(name)
+    launch = sub.add_parser("run")
+    for arg in ("plan", "plan-sha256", "baseline", "candidate", "suite", "adapter", "environment", "private-key", "public-key", "discovery-registry", "jani", "jani-sha256", "state-dir", "lab-key"):
+        launch.add_argument("--"+arg, required=True)
+    args = parser.parse_args()
+    with closing(connect(args.registry, args.command == "init")) as db:
+        if args.command == "init":
+            result = {"status": "initialized"}
+        elif args.command in ("history", "hypotheses"):
+            rows = history(db)
+            result = {"trust": "local_history_signatures_rechecked", "items": hypotheses(rows) if args.command == "hypotheses" else rows, "autoApplied": False}
+        else:
+            with closing(registry.connect(args.discovery_registry)) as discovery:
+                def check(p):
+                    discovery_check(discovery, p, lambda raw: registry.verifier(args.jani, args.jani_sha256, args.state_dir, args.lab_key, raw))
+                result = run(db, protocol.read(args.plan, protocol.MAX_PLAN), args.plan_sha256, {k: getattr(args,k) for k in ("baseline", "candidate", "suite", "adapter", "environment")}, args.private_key, protocol.read(args.public_key,44), check)
+    print(json.dumps(result, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ExecutionError, protocol.ProtocolError, registry.RegistryError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
+        raise SystemExit(f"jani-lab-execution: {error}") from None
