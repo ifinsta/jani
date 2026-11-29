@@ -9,7 +9,6 @@ use jani_mcp::{
     ResponseReceipt, Server, Signature, PROTOCOL, RECEIPT_META,
 };
 use jani_store::dispatch::{DispatchStore, Offer, Review, Role};
-use serde::Serialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -24,14 +23,10 @@ fn key(seed: u8, label: &str) -> String {
         )
     )
 }
-fn sig<T: Serialize>(v: &T, seed: u8, label: &str) -> Signature {
+fn sig(v: &[u8], seed: u8, label: &str) -> Signature {
     Signature {
         key_id: label.into(),
-        value: hex::encode(
-            SigningKey::from_bytes(&[seed; 32])
-                .sign(&serde_json::to_vec(v).unwrap())
-                .to_bytes(),
-        ),
+        value: hex::encode(SigningKey::from_bytes(&[seed; 32]).sign(v).to_bytes()),
     }
 }
 fn assignment(g: AssignmentGrant) -> SignedAssignment {
@@ -77,12 +72,15 @@ fn fixture(n: usize) -> (AssignmentContext, Vec<u8>, VerifiedIdentity) {
         tenant: c.tenant.clone(),
         subject_type: "human".into(),
         issuer: "fixture-idp".into(),
+        roles: vec!["operator".into()],
+        groups: vec![],
+        approval_scopes: vec![],
         issued_at: real - 1,
         expires_at: real + 600,
         nonce: format!("identity-{n}"),
         signature: None,
     };
-    let s = sig(&a, 41, "identity");
+    let s = sig(&a.signing_bytes().unwrap(), 41, "identity");
     a.signature = Some(IdentitySignature {
         key_id: s.key_id,
         value: s.value,
@@ -93,6 +91,9 @@ fn fixture(n: usize) -> (AssignmentContext, Vec<u8>, VerifiedIdentity) {
         tenant: a.tenant,
         subject_type: a.subject_type,
         issuer: a.issuer,
+        roles: a.roles,
+        groups: a.groups,
+        approval_scopes: a.approval_scopes,
         verified: true,
         expires_at: Some(NOW + 600),
     };
@@ -339,10 +340,12 @@ fn mcp_fixture(c: &AssignmentContext, resource: &str) -> (McpContract, Delegatio
         operations,
         signature: None,
     };
-    contract.signature = Some(sig(&contract, 43, "contract"));
+    contract.signature = Some(sig(&contract.signing_bytes().unwrap(), 43, "contract"));
     let mut d = Delegation {
         api_version: PROTOCOL.into(),
         kind: "McpDelegation".into(),
+        server_id: contract.server.id.clone(),
+        audience: contract.server.audience.clone(),
         tenant: c.tenant.clone(),
         initiator: c.principal.clone(),
         agent: c.agent.clone(),
@@ -370,7 +373,7 @@ fn mcp_fixture(c: &AssignmentContext, resource: &str) -> (McpContract, Delegatio
 }
 fn resign(d: &mut Delegation) {
     d.signature = None;
-    d.signature = Some(sig(d, 44, "delegation"));
+    d.signature = Some(sig(&d.signing_bytes().unwrap(), 44, "delegation"));
 }
 fn context<'a>(c: &'a AssignmentContext, keys: &'a [String], grants: &'a [String]) -> Context<'a> {
     Context {
@@ -423,6 +426,7 @@ fn authorize_source_at(
         &call.operation,
         &actual_resource,
         call.arguments.clone(),
+        call.request_classification,
     )?;
     if authorized.request_digest != call.request_digest {
         return Err("SOURCE_REQUEST_MISMATCH".into());
@@ -452,7 +456,7 @@ fn receipt(
 ) -> Value {
     let mut r = ResponseReceipt {
         request_digest: call.request_digest.clone(),
-        result_digest: sha256_hex(&serde_json::to_vec(&payload).unwrap()),
+        result_digest: sha256_hex(&jani_core::crypto::canonical_serialize(&payload).unwrap()),
         tenant: call.tenant.clone(),
         initiator: call.initiator.clone(),
         agent: call.agent.clone(),
@@ -467,7 +471,7 @@ fn receipt(
         expires_at: expiry,
         signature: None,
     };
-    r.signature = Some(sig(&r, seed, "source"));
+    r.signature = Some(sig(&r.signing_bytes().unwrap(), seed, "source"));
     payload["_meta"] = json!({RECEIPT_META: r});
     json!({"jsonrpc":"2.0","id":"synthetic-rpc","result":payload})
 }
@@ -515,6 +519,7 @@ fn adversarial_matrix_2000_cases() {
             "bank.record.read",
             &resource,
             json!({"resource":resource}),
+            Classification::Internal,
         )
         .unwrap();
         let response = authorize_source(&c, &contract, &d, &call, n).unwrap();
@@ -558,7 +563,16 @@ fn adversarial_matrix_2000_cases() {
                         13 => args["override"] = json!(true),
                         _ => {}
                     }
-                    mcp::authorize(&contract, &grant, &ctx, op, res, args).is_ok()
+                    mcp::authorize(
+                        &contract,
+                        &grant,
+                        &ctx,
+                        op,
+                        res,
+                        args,
+                        Classification::Internal,
+                    )
+                    .is_ok()
                 }
                 14..=19 => {
                     let payload = json!({"resultType":"complete","isError":false,"structuredContent":{"syntheticId":n}});
@@ -647,6 +661,7 @@ fn simulated_source_filters_rows_and_only_prepares_remediation() {
         "bank.record.remediation",
         resource,
         json!({"resource":resource}),
+        Classification::Internal,
     )
     .unwrap();
     let response = authorize_source(&c, &contract, &grant, &call, 17).unwrap();
@@ -660,7 +675,8 @@ fn simulated_source_filters_rows_and_only_prepares_remediation() {
         &ctx,
         "bank.record.commit",
         resource,
-        json!({"resource":resource})
+        json!({"resource":resource}),
+        Classification::Internal,
     )
     .is_err());
 }
@@ -772,6 +788,7 @@ fn response_cannot_rebind_to_changed_call_or_grant() {
         "bank.record.read",
         resource,
         json!({"resource":resource}),
+        Classification::Internal,
     )
     .unwrap();
     let response = authorize_source(&c, &contract, &d, &call, 31).unwrap();
@@ -809,6 +826,7 @@ fn real_jani_cli_discloses_only_verified_synthetic_banking_response() {
         "bank.record.read",
         resource,
         args.clone(),
+        Classification::Internal,
     )
     .unwrap();
     let response = authorize_source_at(&c, &contract, &d, &call, 37, now).unwrap();
@@ -819,12 +837,15 @@ fn real_jani_cli_discloses_only_verified_synthetic_banking_response() {
         tenant: c.tenant.clone(),
         subject_type: "human".into(),
         issuer: "fixture-idp".into(),
+        roles: vec!["operator".into()],
+        groups: vec![],
+        approval_scopes: vec![],
         issued_at: now - 1,
         expires_at: now + 240,
         nonce: "cli-fixture".into(),
         signature: None,
     };
-    let s = sig(&i, 41, "identity");
+    let s = sig(&i.signing_bytes().unwrap(), 41, "identity");
     i.signature = Some(IdentitySignature {
         key_id: s.key_id,
         value: s.value,
@@ -847,7 +868,7 @@ fn real_jani_cli_discloses_only_verified_synthetic_banking_response() {
         "spec":{"rules":[{"action":"mcp.bank.record.read","resource":format!("mcp:synthetic-bank:{resource}")}],
           "data":{"allowedPurposes":["REVIEW"]}}
     })).unwrap();
-    let s = sig(&policy, 47, "policy");
+    let s = sig(&policy.signing_bytes().unwrap(), 47, "policy");
     policy.signature = Some(jani_core::policy::PolicySignature {
         key_id: s.key_id,
         value: s.value,
@@ -884,7 +905,7 @@ fn real_jani_cli_discloses_only_verified_synthetic_banking_response() {
                 "policy.json",
                 "--policy-key",
                 &key(47, "policy"),
-                "--policy-key",
+                "--identity-key",
                 &key(41, "identity"),
                 "--mcp-contract",
                 "contract.json",

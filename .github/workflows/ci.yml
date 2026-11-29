@@ -25,6 +25,20 @@ jobs:
       - run: python -m unittest discover -s synthetic/tests -v
       - run: python -m unittest discover -s tests -p 'test_release_catalog.py' -v
       - run: python -m unittest discover -s tools -p 'test_lab_runner.py' -v
+      - run: python -m unittest discover -s tools -p 'test_lab_registry.py' -v
+      - run: python -m unittest discover -s tools -p 'test_lab_science.py' -v
+      - name: Verify Lab v2 Ed25519 evidence protocol
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m unittest discover -s tools -p 'test_lab_protocol_v2.py' -v
+      - name: Exercise Lab trusted adapter execution and feedback
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m unittest discover -s tools -p 'test_lab_execution.py' -v
+      - name: Verify Lab research planning and integration contracts
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m unittest discover -s tools -p 'test_lab_research.py' -v
+      - name: Verify signed recursive research lineage and rollback
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m unittest discover -s tools -p 'test_lab_lineage.py' -v
       - run: python tools/release_catalog.py check
       - name: JSMT/1 real TLS mTLS interoperability tests (Linux only)
         if: runner.os == 'Linux'

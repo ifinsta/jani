@@ -442,8 +442,7 @@ pub fn verify_response(
     original_call.request_digest.clear();
     if call.contract_digest != contract.digest()?
         || call.delegation_digest != grant.digest()?
-        || call.request_digest
-            != sha256_hex(&serde_json::to_vec(&original_call).map_err(|e| e.to_string())?)
+        || call.request_digest != sha256_hex(&crypto::canonical_serialize(&original_call)?)
     {
         return Err("CONTRACT_RESPONSE_VIOLATION: authorization context changed".into());
     }
