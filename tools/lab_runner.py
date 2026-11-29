@@ -249,6 +249,8 @@ def main() -> int:
     if (args.plan is None) != (args.expected_plan_sha256 is None):
         raise TrialError("--plan and --expected-plan-sha256 must be supplied together")
     if args.plan is not None:
+        if args.plan.is_symlink() or not args.plan.is_file():
+            raise TrialError("experiment plan must be a regular non-symlink file")
         assert_external(args.plan, sources, "preregistered experiment plan")
         if args.scenario != args.expected_plan_sha256:
             raise TrialError("scenario ID must equal the full approved plan digest")
@@ -256,6 +258,8 @@ def main() -> int:
             raise TrialError("plan and output must be separate")
     key = args.signing_key.resolve(strict=True)
     output = args.output.resolve()
+    if args.output.is_symlink() or output.exists():
+        raise TrialError("evidence output must not already exist")
     assert_external(key, sources, "private signing key")
     for root in sources:
         if output == root or root in output.parents:
@@ -347,7 +351,8 @@ def main() -> int:
                 file.write("\n")
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(name, output)
+            # Atomic publication without replacing an earlier experiment.
+            os.link(name, output)
         finally:
             if os.path.exists(name):
                 os.unlink(name)
