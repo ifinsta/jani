@@ -14,8 +14,8 @@ import lab_registry as registry
 
 ADAPTER = '''import json,sys
 from pathlib import Path
-actual=json.loads(Path(sys.argv[1]).read_text())
-expected=json.loads(Path(sys.argv[2]).read_text())
+actual=json.loads((Path(sys.argv[1])/"data.json").read_text())
+expected=json.loads((Path(sys.argv[2])/"data.json").read_text())
 print(json.dumps({k: "pass" if actual[k]==v else "fail" for k,v in expected.items()}))
 '''
 
@@ -39,10 +39,14 @@ class ExecutionTests(unittest.TestCase):
         self.inputs = {}
         for name, value in values.items():
             self.inputs[name] = self.root/name
-            self.inputs[name].write_text(value)
+            if name in ("baseline", "candidate", "suite"):
+                self.inputs[name].mkdir()
+                (self.inputs[name]/"data.json").write_text(value)
+            else:
+                self.inputs[name].write_text(value)
         self.plan = dict(version=protocol.VERSION, experimentId="1"*64, discoveryEvidenceSha256="2"*64, discoverySuiteSha256="3"*64, verifierKeySha256=protocol.sha(self.pub), seed="9"*64, pairs=6, timeoutMs=2000, budgetMs=24000, familySize=1, objective="regression", thresholdBps=0, targetTest="test00", testIds=self.ids)
         for name, field in (("baseline", "baselineSha256"), ("candidate", "candidateSha256"), ("suite", "suiteSha256"), ("adapter", "evaluatorSha256"), ("environment", "environmentSha256")):
-            self.plan[field] = protocol.sha(self.inputs[name].read_bytes())
+            self.plan[field] = lab.runner.copy_and_digest(self.inputs[name], self.root/(name+"-pin")) if self.inputs[name].is_dir() else protocol.sha(self.inputs[name].read_bytes())
         p = self.plan
         original = dict(version="jani-lab/plan/v1", tenantId="local", scenarioLabel="discovery", hypothesis="fix test00", objective="stable_regression_fixed", sourceRunId="run-1", findingId="mir-"+"a"*24, keyId="verifier", image="rust@sha256:"+"e"*64, expectedTests=10, timeoutSeconds=60, baselineSha256=p["baselineSha256"], candidateSha256=p["candidateSha256"], suiteSha256=p["discoverySuiteSha256"], runnerSha256="d"*64)
         raw = registry.encode(original)
@@ -76,7 +80,7 @@ class ExecutionTests(unittest.TestCase):
             self.launch()
 
     def test_changed_input_refused_before_claim(self):
-        self.inputs["candidate"].write_text("changed")
+        (self.inputs["candidate"]/"data.json").write_text("changed")
         with self.assertRaisesRegex(lab.ExecutionError, "pinned"):
             self.launch()
         self.assertEqual(lab.history(self.db), [])
