@@ -32,6 +32,57 @@ class TrialError(Exception):
 def hex_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
+PLAN_VERSION = "jani-lab/plan/v1"
+MAX_PLAN_BYTES = 16 * 1024
+
+
+def _unique_json(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise TrialError("duplicate experiment plan field")
+        result[key] = value
+    return result
+
+
+def validate_plan(raw: bytes, expected_sha256: str, expected: dict) -> dict:
+    """Validate an operator-pinned preregistration without executing any code."""
+    if len(raw) > MAX_PLAN_BYTES:
+        raise TrialError("experiment plan exceeds 16 KiB")
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
+        raise TrialError("experiment plan pin must be a lowercase SHA-256")
+    if hex_digest(raw) != expected_sha256:
+        raise TrialError("experiment plan differs from operator-approved pin")
+    try:
+        plan = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json)
+    except (ValueError, UnicodeError, RecursionError) as error:
+        raise TrialError("invalid experiment plan JSON") from error
+    extra = {"version", "scenarioLabel", "hypothesis", "objective"}
+    if not isinstance(plan, dict) or set(plan) != set(expected) | extra:
+        raise TrialError("experiment plan must contain exactly the documented fields")
+    if plan["version"] != PLAN_VERSION:
+        raise TrialError("unknown experiment plan version")
+    for key, value in expected.items():
+        if type(plan[key]) is not type(value) or plan[key] != value:
+            raise TrialError(f"experiment plan mismatch: {key}")
+    for key, limit in (("scenarioLabel", 128), ("hypothesis", 2048)):
+        value = plan[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise TrialError(f"invalid experiment plan {key}")
+    if plan["objective"] not in (
+        "stable_regression_fixed", "stable_performance_improvement",
+    ):
+        raise TrialError("unsupported experiment objective")
+    return plan
+
+
+def trial_order(iteration: int, seed: str) -> tuple[str, str]:
+    """Alternate order to reduce systematic first-run/second-run timing bias."""
+    if (iteration + int(seed[0], 16)) % 2:
+        return ("candidate", "baseline")
+    return ("baseline", "candidate")
+
+
 def assert_external(path: Path, roots: list[Path], label: str) -> None:
     resolved = path.resolve(strict=True)
     for root in roots:
@@ -180,6 +231,8 @@ def read_args() -> argparse.Namespace:
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--expected-tests", required=True, type=int)
     parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--plan", type=Path, help="operator-preregistered experiment JSON")
+    parser.add_argument("--expected-plan-sha256", help="digest from the reviewed plan")
     return parser.parse_args()
 
 def main() -> int:
@@ -193,6 +246,14 @@ def main() -> int:
         for other in sources[i + 1:]:
             if path == other or path in other.parents or other in path.parents:
                 raise TrialError("baseline, candidate and external suite must be separate")
+    if (args.plan is None) != (args.expected_plan_sha256 is None):
+        raise TrialError("--plan and --expected-plan-sha256 must be supplied together")
+    if args.plan is not None:
+        assert_external(args.plan, sources, "preregistered experiment plan")
+        if args.scenario != args.expected_plan_sha256:
+            raise TrialError("scenario ID must equal the full approved plan digest")
+        if args.plan.resolve() == args.output.resolve():
+            raise TrialError("plan and output must be separate")
     key = args.signing_key.resolve(strict=True)
     output = args.output.resolve()
     assert_external(key, sources, "private signing key")
@@ -222,6 +283,23 @@ def main() -> int:
         suite_digest = copy_and_digest(sources[2], tmp / "suite")
         if rev_base == rev_candidate:
             raise TrialError("candidate source tree matches baseline")
+        plan = None
+        if args.plan is not None:
+            with args.plan.open("rb") as file:
+                raw = file.read(MAX_PLAN_BYTES + 1)
+            plan = validate_plan(raw, args.expected_plan_sha256, {
+                "tenantId": args.tenant,
+                "sourceRunId": args.source_run_id,
+                "findingId": args.finding_id,
+                "keyId": args.key_id,
+                "image": args.image,
+                "expectedTests": args.expected_tests,
+                "timeoutSeconds": args.timeout,
+                "baselineSha256": rev_base,
+                "candidateSha256": rev_candidate,
+                "suiteSha256": suite_digest,
+                "runnerSha256": actual_runner_digest,
+            })
         image_digest = hex_digest(
             (args.image + "|network=none|readonly|no-new-privileges|pids=256|mem=2g|cpus=2").encode()
         )
@@ -230,11 +308,14 @@ def main() -> int:
             "sourceRunId": args.source_run_id, "findingId": args.finding_id,
             "baseline": [], "candidate": [],
         }
+        inputs = {
+            "baseline": (rev_base, tmp / "baseline"),
+            "candidate": (rev_candidate, tmp / "candidate"),
+        }
+        seed = args.expected_plan_sha256 if plan is not None else rev_base
         for iteration in range(3):
-            for kind, revision, directory in (
-                ("baseline", rev_base, tmp / "baseline"),
-                ("candidate", rev_candidate, tmp / "candidate"),
-            ):
+            for kind in trial_order(iteration, seed):
+                revision, directory = inputs[kind]
                 passed, failed, skipped, duration_ms = run_trial(
                     directory, tmp / "suite", args.image,
                     args.expected_tests, args.timeout, iteration,
@@ -271,7 +352,10 @@ def main() -> int:
             if os.path.exists(name):
                 os.unlink(name)
     print(json.dumps({"status": "six_signed_trials", "output": str(output),
-                      "runnerSha256": actual_runner_digest, "autoApplied": False}))
+                      "runnerSha256": actual_runner_digest,
+                      "planSha256": args.expected_plan_sha256,
+                      "preregisteredObjective": plan["objective"] if plan else None,
+                      "autoApplied": False}))
     return 0
 
 if __name__ == "__main__":
