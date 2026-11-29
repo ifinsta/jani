@@ -193,6 +193,8 @@ fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
     if base_rev == candidate_rev {
         return Err("baseline and candidate revisions must differ".into());
     }
+    let expected_tests = first.proof.total()?;
+    let mut comparisons = Vec::with_capacity(REPEATS);
     let mut fixes_failure = true;
     let mut improves_speed = true;
     let mut baseline_clean = true;
@@ -203,11 +205,23 @@ fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
             || candidate.iteration as usize != i
             || &base.revision_sha256 != base_rev
             || &candidate.revision_sha256 != candidate_rev
-            || base.total()? != candidate.total()?
+            || base.total()? != expected_tests
+            || candidate.total()? != expected_tests
             || candidate.skipped > base.skipped
         {
             return Err("mismatched repetitions, revision or executed test coverage".into());
         }
+        comparisons.push(json!({
+            "iteration": i,
+            "baseline": {
+                "passed": base.passed, "failed": base.failed,
+                "skipped": base.skipped, "durationMs": base.duration_ms,
+            },
+            "candidate": {
+                "passed": candidate.passed, "failed": candidate.failed,
+                "skipped": candidate.skipped, "durationMs": candidate.duration_ms,
+            },
+        }));
         baseline_clean &= base.failed == 0;
         fixes_failure &= base.failed > 0 && candidate.failed == 0 && candidate.passed > base.passed;
         improves_speed &= base.failed == 0
@@ -247,6 +261,11 @@ fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
         "candidateRevision": candidate_rev,
         "verifierKeyId": first.key_id,
         "repetitions": REPEATS,
+        "expectedTestsPerTrial": expected_tests,
+        "suiteSha256": first.proof.suite_sha256,
+        "evaluatorSha256": first.proof.evaluator_sha256,
+        "environmentSha256": first.proof.environment_sha256,
+        "comparisons": comparisons,
         "decision": if recommended { "review_candidate" } else { "not_proven" },
         "reason": reason,
         "evidenceDigest": digest,
@@ -475,6 +494,32 @@ mod tests {
         let signed = s.candidate[0].proof.signing_bytes();
         s.candidate[0].signature = sign_hex(SECRET, &signed).unwrap();
         assert!(evaluate(&s, &roots()).is_err());
+    }
+
+    #[test]
+    fn coverage_must_match_across_all_six_trials() {
+        let mut s = submission(false);
+        for receipt in [&mut s.baseline[1], &mut s.candidate[1]] {
+            receipt.proof.passed = 21;
+            receipt.signature = sign_hex(SECRET, &receipt.proof.signing_bytes()).unwrap();
+        }
+        assert!(evaluate(&s, &roots()).is_err());
+    }
+
+    #[test]
+    fn review_exposes_the_signed_pair_measurements() {
+        let result = evaluate(&submission(false), &roots()).unwrap();
+        assert_eq!(result["expectedTestsPerTrial"], 20);
+        assert_eq!(result["suiteSha256"], digest('c'));
+        assert_eq!(result["evaluatorSha256"], digest('d'));
+        assert_eq!(result["environmentSha256"], digest('e'));
+        let pairs = result["comparisons"].as_array().unwrap();
+        assert_eq!(pairs.len(), REPEATS);
+        assert_eq!(pairs[1]["iteration"], 1);
+        assert_eq!(pairs[1]["baseline"]["durationMs"], 100);
+        assert_eq!(pairs[1]["candidate"]["durationMs"], 80);
+        assert_eq!(result["requiresHumanApproval"], true);
+        assert_eq!(result["autoApplied"], false);
     }
 
     #[test]

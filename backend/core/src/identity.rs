@@ -256,6 +256,43 @@ pub fn consume_assertion_nonce(
     })
 }
 
+/// Validate purpose-separated identity roots without policy fallback.
+pub fn trust_keys(cfg: &Config) -> Result<&[String], String> {
+    if cfg.identity_keys.is_empty() {
+        return Err("identity verification requires dedicated identity trust roots".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut identity_public = Vec::new();
+    for spec in &cfg.identity_keys {
+        let (id, key) = crypto::parse_key_spec(spec)?;
+        if !seen.insert(id) || identity_public.contains(&key.to_bytes()) {
+            return Err("duplicate identity trust key or identifier".into());
+        }
+        identity_public.push(key.to_bytes());
+    }
+    for spec in [
+        &cfg.policy_keys,
+        &cfg.plugin_keys,
+        &cfg.lab_keys,
+        &cfg.mcp_contract_keys,
+        &cfg.mcp_delegation_keys,
+        &cfg.mcp_receipt_keys,
+        &cfg.verifier_keys,
+        &cfg.update_keys,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let (_, key) = crypto::parse_key_spec(spec)?;
+        if identity_public.contains(&key.to_bytes()) {
+            return Err(
+                "identity trust key must not be reused for another authority domain".into(),
+            );
+        }
+    }
+    Ok(&cfg.identity_keys)
+}
+
 pub fn load(cfg: &Config) -> Result<VerifiedIdentity, String> {
     load_with_assertion(cfg).map(|(identity, _)| identity)
 }
@@ -277,6 +314,7 @@ pub fn load_with_assertion(
     }
     let assertion = load_assertion(path)?;
     assertion.verify_with_revoked(&cfg.identity_keys, &cfg.revoked_keys)?;
+    trust_keys(cfg)?;
     if assertion.tenant != cfg.tenant {
         return Err(format!(
             "identity tenant '{}' does not match requested tenant '{}'",
@@ -369,6 +407,8 @@ mod tests {
         assert!(load(&cfg).is_err());
 
         cfg.identity_keys = vec![format!("id-1:{public}")];
+        assert!(load(&cfg).is_err());
+        cfg.policy_keys.clear();
         let loaded = load(&cfg).unwrap();
         assert_eq!(loaded.roles, vec!["reviewer".to_string()]);
 
@@ -398,5 +438,40 @@ mod tests {
         a.expires_at = now_unix().saturating_sub(1);
         a.sign(&secret, "default").unwrap();
         assert!(a.verify(&[format!("default:{public}")]).is_err());
+    }
+    #[test]
+    fn explicit_identity_key_is_not_shared_authority() {
+        let mut cfg = Config::baseline();
+        let identity_secret = "11".repeat(32);
+        let policy_secret = "22".repeat(32);
+        let identity_public = public_key_hex(&identity_secret).unwrap();
+        cfg.identity_keys = vec![format!("identity:{identity_public}")];
+        cfg.policy_keys = vec![format!(
+            "policy:{}",
+            public_key_hex(&policy_secret).unwrap()
+        )];
+        let mut valid = assertion();
+        valid.sign(&identity_secret, "identity").unwrap();
+        assert!(valid.verify(trust_keys(&cfg).unwrap()).is_ok());
+        assert!(valid.verify(&cfg.policy_keys).is_err());
+        valid.sign(&policy_secret, "policy").unwrap();
+        assert!(valid.verify(trust_keys(&cfg).unwrap()).is_err());
+        for domain in 0..8 {
+            let mut invalid = cfg.clone();
+            let key = vec![format!("alias:{identity_public}")];
+            match domain {
+                0 => invalid.policy_keys = key,
+                1 => invalid.plugin_keys = key,
+                2 => invalid.lab_keys = key,
+                3 => invalid.mcp_contract_keys = key,
+                4 => invalid.mcp_delegation_keys = key,
+                5 => invalid.mcp_receipt_keys = key,
+                6 => invalid.verifier_keys = key,
+                _ => invalid.update_keys = key,
+            }
+            assert!(trust_keys(&invalid).is_err());
+        }
+        cfg.identity_keys.push(format!("alias:{identity_public}"));
+        assert!(trust_keys(&cfg).is_err());
     }
 }
