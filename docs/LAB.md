@@ -437,6 +437,133 @@ session, Rust CLI/Mirror integration, independently confined candidate
 execution, host attestation and a live holdout research experiment remain
 unverified. No statistical certification or deployment authorization follows.
 
+## Governed research planning and ecosystem adapters (phases 7–8, partial)
+
+`tools/lab_research.py` is an operator-side, standard-library companion.
+It does not register a native model tool, create or execute candidate code,
+start a worker, submit a deployment, transfer authority, merge or promote.
+It consumes the v2 execution registry's signature-rechecked local history,
+not untrusted model claims. Historical discovery evidence is not reverified
+by this planning read; the original run path still rechecks it before trials.
+
+### Bounded research drafts
+
+For each historical outcome, the planner creates two competing, fixed
+research alternatives: executor diagnosis or recovery audit for interrupted
+runs; failure inspection or inventory review for noncomparable runs;
+host-variation measurement or alternative evaluation for inconclusive runs;
+holdout or host replication for promising results. It retains up to 16
+alternatives, prioritizes diagnostics, then selects at most eight items and
+one per source experiment under an operator-chosen total pair allowance
+(0–80). Pair reservations are planning estimates, not enforceable runtime,
+token, CPU, memory or monetary budgets. Diagnostic items reserve zero pairs.
+
+```bash
+python tools/lab_research.py draft --registry /srv/lab/v2.sqlite3 \
+  --max-items 3 --max-pairs 24 > research-draft.json
+sha256sum research-draft.json
+python tools/lab_research.py review --registry /srv/lab/v2.sqlite3 \
+  --draft research-draft.json --sha256 REVIEWED_DRAFT_DIGEST
+```
+
+The second command checks exact reviewed bytes and reconstructs the draft
+from current history and the declared ranking and limits. Changed history,
+tampering and out-of-budget selections are refused. The returned handoff
+is advisory and instructs a human to diagnose or preregister a new experiment.
+A digest is not authenticated human consent, a signed task grant, a durable
+queue claim or proof of execution. No automatic dispatch or plan creation
+occurs. The operator must independently review the candidate, write scope,
+permissions, evidence and approved trial plan. Diagnostic work is not itself
+bounded by the pair allowance. Ranking is bounded taxonomy selection, not
+open-ended model-driven scientific discovery or autonomous code generation.
+
+### WebOps: optional inference-only ranking
+
+The inspected WebOps contract
+([public LLM API](https://github.com/DagiiM/webops/blob/main/docs/api/llm-public-api.md))
+supports text completions, not chat completions. An explicitly selected HTTPS
+origin and model may be added to `draft` with
+`--webops-origin https://YOUR_REVIEWED_PANEL --model REVIEWED_MODEL_ID`.
+Provide `WEBOPS_LLM_KEY` in the operator environment (inference-only
+`wops_llm_` token, not a deployment or MCP credential). Only slot numbers and
+fixed research-category labels are sent to
+`POST /api/llm/v1/completions`; no repository text, experiment IDs, paths,
+keys other than the transport credential, or signed receipts enter the prompt.
+The adapter sends one request with max_tokens 128 and temperature zero,
+disables proxy discovery and refuses redirects. It accepts only a complete
+permutation of the numbered alternatives from the completion text. The model
+can break priority ties; it cannot introduce tasks or widen budgets. Failures
+do not silently fall back to a purported successful model response. The
+operator must trust the supplied origin and model and account for inference
+usage. No live endpoint, key or provider response has been exercised.
+
+WebOps remote build workers are not independent research sandboxes: its
+[worker contract](https://github.com/DagiiM/webops/blob/main/docs/deployments/remote-workers.md)
+describes process-level isolation without network isolation. No worker API,
+GPU provisioning or deployment integration is introduced in this slice.
+
+### Hivewire: typed assignment observations
+
+The inspected [Hivewire agent contract](https://github.com/ifinsta/hivewire/blob/main/docs/agents.md)
+provides the operator-facing `dispatch-snapshot` command and protocol 2
+JSON envelope. The companion can invoke a reviewed local executable
+directly (no shell) or import the resulting JSON envelope:
+
+```bash
+python tools/lab_research.py snapshot-hivewire --binary /opt/trusted/bin/hivewire \
+  --binary-sha256 REVIEWED_EXECUTABLE_SHA256 --repo /srv/reviewed/project \
+  --task T1 --owner jani-observer --epoch 1
+# Alternatively inspect a separately retained fresh dispatch-snapshot JSON:
+python tools/lab_research.py observe-hivewire --snapshot snapshot.json \
+  --task T1 --owner jani-observer --epoch 1
+```
+
+The adapter checks the envelope, requested task/owner/epoch, eligible state,
+revision and contract digests, observation age (at most 60 seconds) and
+deadline. The output always carries `authority: none`. A snapshot can change
+immediately after observation; a local name is not authenticated identity.
+The original CLI may sweep liveness bookkeeping. Pinning the launcher does
+not independently attest its installed dependencies. No claims, messages,
+worker launches, leases, external-effect fencing or Jani contract issuance
+are performed by this bridge. The operator must own the local board and
+review the installed executable and configuration.
+
+### ifincyber: offline sandbox assurance observation
+
+The inspected [assurance contract](https://github.com/ifinsta/ifincyber/blob/main/docs/ASSURANCE.md)
+defines an artifact-bound offline verifier with DSSE signatures and evidence
+file auditing. A trusted operator can invoke that actual CLI through a reviewed
+absolute interpreter path and pinned executable digest. The interpreter must
+have the independently reviewed ifincyber package installed. It is not enough
+to hash only the interpreter and trust arbitrary imports.
+
+```bash
+python tools/lab_research.py verify-ifincyber --python /opt/trusted/bin/python \
+  --python-sha256 REVIEWED_EXECUTABLE_SHA256 --bundle envelope.json \
+  --policy policy.json --trusted-key verifier.pub --artifact-sha256 ARTIFACT_SHA256 \
+  --container-digest sha256:IMAGE_DIGEST --source-commit REVIEWED_SOURCE_DIGEST \
+  --evidence-root /srv/lab/security-evidence
+# Alternatively import a report as explicitly unverified context:
+python tools/lab_research.py observe-ifincyber --report verdict.json \
+  --artifact-sha256 ARTIFACT_SHA256
+```
+
+Only sandbox scope is supported. Exit 0 must agree with the upstream scoped
+release verdict, whose artifact and environment must match; exit 2 is
+retained as BLOCK or REVIEW_REQUIRED. This adapter never imports upstream
+promotion authority: even APPROVED_FOR_SCOPED_RELEASE yields
+`promotionAuthorized: false` in the Lab observation. An imported report is
+not fresh cryptographic verification. The local invocation uses the upstream
+verifier, but does not prove that its trust roots, policy or runtime were
+independent. No remote probes or production clearance are performed.
+
+Run `python -m unittest discover -s tools -p 'test_lab_research.py' -v`.
+Tests exercise local planner behavior and mocked HTTP/CLI response boundaries.
+A live model endpoint, actual Hivewire board, actual installed ifincyber
+verifier, signed cross-project grants, independent candidate executor and
+a real multi-project research campaign remain outstanding. Native Rust
+integration and full workspace CI must also pass before release.
+
 ## Scope of verification
 
 `jani lab evaluate` verifies cryptographic provenance and **reported** matched outcomes. The verifier-side runner executes actual tests, but cargo test summaries are not a replacement for a fully authenticated inventory of individual test IDs, mutation testing, adversarial workloads or signed build provenance. A malicious candidate may try to influence its test output. Treat its result as a useful engineering signal requiring independent review, not as a security clearance.
