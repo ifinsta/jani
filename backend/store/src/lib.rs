@@ -1,6 +1,7 @@
 //! Transactional single-host SQLite state and transition outbox.
 //! No network service or coordinator is required.
 //! External side effects are never claimed atomic with a SQLite commit.
+pub mod dispatch;
 pub mod mirror;
 pub mod tasks;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
