@@ -201,6 +201,66 @@ negative cases with a simulated Jani evaluator. They do not establish a working
 real Jani/OCI trial integration. A trusted compatible Rust build and a valid
 Mirror journal with independently signed trial receipts remain required.
 
+## Exploratory scientific evaluation (v1)
+
+The optional trusted operator companion `tools/lab_science.py` derives an
+advisory report from a single registered, freshly reverified experiment.
+It uses the same pinned Jani executable and original Mirror journal as the
+registry; it compares the new evaluation with the saved evaluation and checks
+the preregistered plan binding. It does not accept arbitrary unsigned result
+JSON through its CLI, modify the registry, run trials, change permissions,
+or promote candidates.
+
+```bash
+python /opt/trusted/jani/lab_science.py --registry /srv/lab/research.sqlite3 \
+  --expected-head RETAINED_HEAD_DIGEST --jani /opt/trusted/bin/jani \
+  --jani-sha256 APPROVED_JANI_BINARY_DIGEST --state-dir /srv/lab/source-state \
+  --lab-key verifier:ED25519_PUBLIC_KEY_HEX EVIDENCE_DIGEST
+```
+
+Replace placeholders with independently retained values. The head pin is
+optional, as with registry history. The existing local-tenant and trusted
+operator/environment limitations apply.
+
+The analysis validates all three paired measurement records and recomputes the
+v1 advisory verdict using integer arithmetic for the 10% duration-reduction
+threshold. It reports each pair's signed durations, failure and skip counts,
+mean and median percentage duration reduction, observed range, direction
+wins/losses/ties, regression-fix pairs and speed-gate pairs. The report
+distinguishes a favorable engineering verdict for a different objective from
+support for the preregistered objective.
+
+For clean pairs with equal skip counts, the report also includes a two-sided
+exact binomial sign test against a 50% probability of faster candidate
+completion, excluding tied durations, and a two-sided 95% Clopper-Pearson
+interval for the probability of a faster candidate among non-tied pairs.
+This is **not** a confidence interval for percentage speed improvement.
+When there are no non-tied pairs, both inferential values are null. Failed
+trials or unequal baseline/candidate skip counts suppress the entire
+inferential timing result; descriptive timing values remain visible.
+
+Three non-tied wins yield p = 0.25 and a 95% interval approximately
+[0.2924, 1.0]. This is illustrative mathematics, not a measured experiment.
+Under independent Bernoulli signs, the minimum possible two-sided p-value
+with three pairs is 0.25. Consequently the v1 report always sets
+`statisticalConfirmation: false`, even when every pair exceeds the engineering
+threshold. The interval and p-value are exploratory conditional on independence
+and a stable trial-generating process; v1 does not establish either. Alternating
+order is not random assignment, and the sign test is against no directional
+improvement, not against the 10% engineering threshold.
+
+No cross-experiment pooling or sample-size expansion is allowed by this
+companion. A later protocol needs preregistered sample sizes, independently
+authenticated test-ID inventories, explicit replication identity, randomized
+or counterbalanced execution, host instrumentation, multiplicity handling and
+separate confirmation data before claiming generalizable scientific results.
+Equal test counts alone do not prove that the same tests executed.
+
+Run `python -m unittest discover -s tools -p 'test_lab_science.py' -v`.
+These tests use synthetic measurements and a simulated Jani evaluator, not
+signed live experiments. A favorable result remains advisory and requires
+human approval; no report grants authority.
+
 ## Scope of verification
 
 `jani lab evaluate` verifies cryptographic provenance and **reported** matched outcomes. The verifier-side runner executes actual tests, but cargo test summaries are not a replacement for a fully authenticated inventory of individual test IDs, mutation testing, adversarial workloads or signed build provenance. A malicious candidate may try to influence its test output. Treat its result as a useful engineering signal requiring independent review, not as a security clearance.
