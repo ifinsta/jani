@@ -1048,7 +1048,7 @@ fn cancelling_during_acceptance_stops_later_checks_and_leaves_the_branch_uncommi
 }
 
 #[test]
-fn a_worker_that_dies_mid_task_is_replaced_and_the_conversation_comes_back() {
+fn a_worker_that_dies_mid_task_is_quarantined_without_model_replay() {
     let dir = fixture();
     let id = add(&dir, "make add() correct", &[]);
     // Round 1: a wrong fix, then the host's check fails; round 2's request never gets an answer.
@@ -1078,50 +1078,23 @@ fn a_worker_that_dies_mid_task_is_replaced_and_the_conversation_comes_back() {
         "round 1 was checkpointed before the crash"
     );
 
-    // After the lease lapses a new worker takes over, resumes, and finishes.
+    // The checkpoint is preserved, but is not permission to replay effects.
     std::thread::sleep(Duration::from_millis(3200));
-    let rescuer = start(vec![write(1, "calc.py", FIXED), say("Now it adds.")]);
+    let rescuer = start(vec![say("No new turn should run.")]);
     let out = jani(&dir, Some(&rescuer), &["work", "run"])
         .args(SCOPE)
         .env("JANI_WORK_LEASE_SECS", "2")
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let finished = show(&dir, &id);
-    assert_eq!(
-        (
-            finished["status"].as_str(),
-            finished["outcome"].as_str(),
-            finished["attempts"].as_u64()
-        ),
-        (Some("done"), Some("verified"), Some(2))
-    );
-    // The new worker's first request carries the dead worker's conversation and says it was interrupted.
-    let first = rescuer.requests.lock().unwrap()[0].to_string();
-    assert!(
-        first.contains("a * b") && first.contains("make add() correct"),
-        "the conversation was restored"
-    );
-    assert!(
-        first.contains("was interrupted") && first.contains("git status"),
-        "the agent is told to look before redoing"
-    );
-    // The same worktree and branch carried on.
-    let branch = finished["branch"].as_str().unwrap();
-    assert_eq!(
-        sh(&dir, "git", &["show", &format!("{branch}:calc.py")]),
-        FIXED
-    );
-    let history = finished["history"].to_string();
-    assert!(
-        history.contains("expired") && history.contains("attempt 2"),
-        "{history}"
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let held = show(&dir, &id);
+    assert_eq!(held["status"], "uncertain");
+    assert_eq!(held["attempts"], 1);
+    assert!(rescuer.requests.lock().unwrap().is_empty());
+    let retry = jani(&dir, None, &["work", "retry", &id]).output().unwrap();
+    assert!(!retry.status.success());
+    assert_eq!(show(&dir, &id)["status"], "uncertain");
+    assert!(held["history"].to_string().contains("quarantined"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
