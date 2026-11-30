@@ -414,6 +414,37 @@ mod tests {
     }
 
     #[test]
+    fn refuses_empty_duplicate_and_signed_command_checks() {
+        let dir = temp_dir("invalid");
+        let repo = dir.join("repo");
+        let state = dir.join("state");
+        fs::create_dir_all(&repo).unwrap();
+        let contract_path = dir.join("contract.json");
+        let key_path = dir.join("verifier.key");
+        fs::write(&key_path, "55".repeat(32)).unwrap();
+        let check = AcceptanceCheck {
+            id: "duplicate".into(), kind: "file_exists".into(), argv: vec![],
+            path: Some("fixture".into()), pattern: None, limit: None, timeout_secs: None,
+        };
+        let command = AcceptanceCheck {
+            id: "command".into(), kind: "command".into(), argv: vec!["unused-command".into()],
+            path: None, pattern: None, limit: None, timeout_secs: None,
+        };
+        for checks in [vec![], vec![check.clone(), check], vec![command]] {
+            let c = contract("task-invalid", &[], checks);
+            fs::write(&contract_path, serde_json::to_vec(&c).unwrap()).unwrap();
+            let result = verify_contract(&VerifyOptions {
+                root: &repo, state_dir: &state, contract_path: &contract_path,
+                signing_key_path: Some(&key_path), key_id: Some("reviewer"),
+                verifier_id: "reviewer", credential_env_names: &[], out_path: None,
+            });
+            assert!(result.is_err());
+            assert!(!verification_receipt_path(&state, "task-invalid").unwrap().exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn passes_valid_checks_signs_and_persists_receipt() {
         let dir = temp_dir("pass");
         let repo = dir.join("repo");
