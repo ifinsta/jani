@@ -593,16 +593,20 @@ describe("approvals by a designated approver", () => {
   const me = (page) => page.evaluate(async () => (await fetch("/cloud/me")).json());
   const aliceDir = () => join(own.data, "users", keyOf(aliceSub));
   const store = () => JSON.parse(readFileSync(join(aliceDir(), "state/approvals.json"), "utf8"));
+  const passkeySessions = new WeakMap();
   async function freshPasskey(page, returnTo = "/cloud/approver") {
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-      protocol: "ctap2", transport: "usb", hasResidentKey: true,
-      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
-    }});
-    await page.goto(own.ACCOUNTS + "/security");
-    await page.locator("#enroll").click();
-    await page.waitForFunction(() => document.getElementById("status")?.textContent.includes("registered successfully"));
+    if (!passkeySessions.has(page)) {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("WebAuthn.enable");
+      await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+        protocol: "ctap2", transport: "usb", hasResidentKey: true,
+        hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+      }});
+      await page.goto(own.ACCOUNTS + "/security");
+      await page.locator("#enroll").click();
+      await page.waitForFunction(() => document.getElementById("status")?.textContent.includes("registered successfully"));
+      passkeySessions.set(page, cdp);
+    }
     const query = new URLSearchParams({ intent: "step_up", acr: "urn:ifinsta:acr:2", max_age: "300", return_to: returnTo });
     await page.goto(own.APP + "/siwi/login?" + query);
     await page.waitForURL(u => u.origin === own.ACCOUNTS && u.pathname === "/oidc/step-up");
@@ -674,6 +678,11 @@ describe("approvals by a designated approver", () => {
       body: JSON.stringify({ user: keyOf(aliceSub), id: pendingId, approve: true }),
     });
     assert.equal(denied.status, 401, "password-only approver cannot decide");
+    const challenge = await denied.json();
+    assert.equal(challenge.error, "insufficient_user_authentication");
+    assert.equal(challenge.acr_values, "urn:ifinsta:acr:2");
+    assert.equal(challenge.max_age, 300);
+    assert.match(denied.headers.get("www-authenticate"), /insufficient_user_authentication/);
     assert.equal(store().find(r => r.approvalId === pendingId).status, "pending");
     await freshPasskey(bob);
     await bob.waitForSelector("[data-testid=approvals] table");
@@ -730,11 +739,13 @@ describe("approvals by a designated approver", () => {
   });
 
   test("deciding needs a same-origin request and a well-formed target", async () => {
+    await freshPasskey(bob);
     const cookie = await cookieOf(bob);
     const pending = store().find((r) => r.status === "pending");
     const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "x-siwi": "1", "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
     const ok = { user: keyOf(aliceSub), id: pending.approvalId, approve: false };
     assert.equal((await post({}, ok)).status, 403, "no Origin");
+    assert.equal((await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "content-type": "application/json" }, body: JSON.stringify(ok) })).status, 403, "no SIWI CSRF header");
     assert.equal((await post({ origin: "http://attacker.example" }, ok)).status, 403, "foreign Origin");
     assert.equal((await post({ origin: own.APP, "sec-fetch-site": "cross-site" }, ok)).status, 403);
     for (const bad of [{ ...ok, user: "../../etc" }, { ...ok, user: "z".repeat(24) }, { ...ok, id: "../x" }]) {
@@ -758,6 +769,7 @@ describe("approvals by a designated approver", () => {
   });
 
   test("emergency stop denies new workspace admission", async () => {
+    await freshPasskey(bob);
     const cookie = await cookieOf(bob);
     const response = await fetch(own.APP + "/cloud/kill-switch", {
       method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
