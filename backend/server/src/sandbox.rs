@@ -97,7 +97,7 @@ impl<'a> SandboxManager<'a> {
             SandboxMode::Bwrap => {
                 #[cfg(unix)]
                 {
-                    let path = find_bwrap()
+                    let path = find_trusted_bwrap(&self.cfg.root)
                         .ok_or("bubblewrap (bwrap) was requested but not found on PATH")?;
                     let version = bwrap_version(&path)?;
                     Ok(bwrap_plan(path, version, profile, network))
@@ -140,7 +140,7 @@ impl<'a> SandboxManager<'a> {
             SandboxMode::Auto => {
                 #[cfg(unix)]
                 {
-                    if let Some(path) = find_bwrap() {
+                    if let Some(path) = find_trusted_bwrap(&self.cfg.root) {
                         let version = bwrap_version(&path)?;
                         return Ok(bwrap_plan(path, version, profile, network));
                     }
@@ -475,23 +475,10 @@ fn effective_mode(cfg: &Config) -> SandboxMode {
 }
 
 #[cfg(unix)]
-fn find_bwrap() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        for name in ["bwrap", "bwrap.exe"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
 fn find_trusted_bwrap(worktree: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
 
+    let worktree = worktree.canonicalize().ok()?;
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         if !dir.is_absolute() {
@@ -500,7 +487,7 @@ fn find_trusted_bwrap(worktree: &Path) -> Option<PathBuf> {
         let Ok(candidate) = dir.join("bwrap").canonicalize() else {
             continue;
         };
-        if candidate.starts_with(worktree) {
+        if candidate.starts_with(&worktree) {
             continue;
         }
         let Ok(file) = candidate.metadata() else {
@@ -523,14 +510,13 @@ fn find_trusted_bwrap(worktree: &Path) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn bwrap_version(path: &Path) -> Result<String, String> {
-    let output = Command::new(path)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("cannot execute {}: {e}", path.display()))?;
-    if !output.status.success() {
+    let mut probe = Command::new(path);
+    probe.env_clear().arg("--version");
+    let output = crate::process::execute(&mut probe, Path::new("/"), 5)?;
+    if output.code != Some(0) || !output.stdout.starts_with("bubblewrap ") {
         return Err("bubblewrap --version failed".into());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout.trim().to_owned())
 }
 
 fn toolchain_caches() -> Vec<PathBuf> {
@@ -565,14 +551,14 @@ pub fn doctor() -> serde_json::Value {
     backends.push(json!({"name": "none", "available": true, "confinesFilesystem": false, "confinesNetwork": false}));
     #[cfg(unix)]
     {
-        let bwrap = find_bwrap();
+        let bwrap = std::env::current_dir().ok().and_then(|root| find_trusted_bwrap(&root));
         let version = bwrap.as_ref().and_then(|p| bwrap_version(p).ok());
         backends.push(json!({
             "name": "bubblewrap",
-            "available": bwrap.is_some(),
-            "version": version,
-            "confinesFilesystem": bwrap.is_some(),
-            "confinesNetwork": bwrap.is_some(),
+            "available": version.is_some(),
+            "version": version.clone(),
+            "confinesFilesystem": version.is_some(),
+            "confinesNetwork": version.is_some(),
         }));
     }
     #[cfg(windows)]
