@@ -502,6 +502,29 @@ fn bwrap_version(path: &Path) -> Result<String, String> {
     if output.timed_out || output.code != Some(0) || !output.stdout.starts_with("bubblewrap ") {
         return Err("bubblewrap --version failed".into());
     }
+    // A trusted executable and version banner are not evidence that the host
+    // actually permits namespaces. Fail closed before issuing an enforced plan.
+    let mut confinement = Command::new(path);
+    confinement.env_clear().args([
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-pid",
+        "--unshare-net",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--ro-bind",
+        "/",
+        "/",
+        "--",
+        "/bin/true",
+    ]);
+    let check = crate::process::execute(&mut confinement, Path::new("/"), 5)?;
+    if check.timed_out || check.code != Some(0) {
+        return Err(
+            "sandbox Bubblewrap namespace readiness probe failed; refusing confinement claim".into(),
+        );
+    }
     Ok(output.stdout.trim().to_owned())
 }
 
