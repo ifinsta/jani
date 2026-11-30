@@ -425,7 +425,10 @@ fn command_matches_argv(pattern: &str, argv: &[String], restrictive: bool) -> bo
 
 #[cfg(test)]
 fn command_matches(pattern: &str, line: &str) -> bool {
-    let argv = line.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let argv = line
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     command_matches_argv(pattern, &argv, false)
 }
 
