@@ -210,6 +210,42 @@ pub fn administer(scope: &Scope, operation: &str, input: &[u8]) -> Result<Value>
 mod tests {
     use super::*;
     #[test]
+    fn bound_scope_denies_foreign_members_and_rebinding() {
+        use jani_store::dispatch::Role;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let dir = std::env::temp_dir().join(format!("jani-org-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let scope = Scope::configure(&dir, "org-a", "risk", "https://issuer.test", "jani").unwrap();
+        let mut db = scope.open().unwrap();
+        let identity = ("https://issuer.test", "jani", "alice");
+        let alice = db.enroll_identity("org-a", "risk", identity, Role::Operator).unwrap();
+        db.enroll_identity("org-a", "sales", ("https://issuer.test", "jani", "bob"), Role::Supervisor).unwrap();
+        db.enroll_identity("org-b", "risk", ("https://issuer.test", "jani", "carol"), Role::Supervisor).unwrap();
+        db.enroll_identity("org-a", "risk", ("https://issuer.test", "other-rp", "dave"), Role::Supervisor).unwrap();
+        let person = |sub: &str| Person { sub: sub.into(), email: Some("same@example.test".into()), email_verified: true, name: None, degraded: false };
+        assert_eq!(scope.summary(&person("alice")).unwrap().unwrap()["role"], "operator");
+        assert!(scope.tasks(&person("alice"), "", 50).unwrap().is_some());
+        for sub in ["bob", "carol", "dave", "unknown"] {
+            assert!(scope.summary(&person(sub)).unwrap().is_none());
+            assert!(scope.tasks(&person(sub), "", 50).unwrap().is_none());
+        }
+        let mut degraded = person("alice");
+        degraded.degraded = true;
+        assert!(scope.summary(&degraded).is_err());
+        db.disable("org-a", "risk", &alice).unwrap();
+        assert!(scope.summary(&person("alice")).unwrap().is_none());
+        assert!(scope.tasks(&person("alice"), "", 50).unwrap().is_none());
+        for (tenant, department, rp) in [("org-b","risk","jani"), ("org-a","sales","jani"), ("org-a","risk","other-rp")] {
+            assert!(Scope::configure(&dir, tenant, department, "https://issuer.test", rp).is_err());
+        }
+        drop(db);
+        fs::remove_file(dir.join("management/dispatch.sqlite3")).unwrap();
+        assert!(Scope::configure(&dir, "org-a", "risk", "https://issuer.test", "jani").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rejects_unknown_scope_in_task_query() {
         assert!(serde_json::from_value::<TaskQuery>(json!({"tenant":"other","limit":50})).is_err());
         assert!(serde_json::from_value::<TaskQuery>(json!({"department":"other"})).is_err());
