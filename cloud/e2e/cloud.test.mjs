@@ -818,3 +818,53 @@ describe("opt-in local receipt inbox", { skip: (process.getuid?.() !== 0 || proc
     }
   });
 });
+
+
+describe("fixed organisation management scope", { skip: (process.getuid?.() !== 0 || process.env.E2E_NO_UID === "1") && "requires OS administration and dedicated UIDs" }, () => {
+  test("real identity, offline enrollment, no legacy execution and durable offboarding", async () => {
+    const own = await startStack({ gatewayEnv: { JANI_CLOUD_TENANT: "fixture-org", JANI_CLOUD_DEPARTMENT: "risk" } });
+    stack = own;
+    const b = await chromium.launch();
+    try {
+      const login = async email => {
+        const page = await (await b.newContext()).newPage();
+        await page.goto(own.APP + "/siwi/login?return_to=/");
+        await accountsLogin(page, email);
+        await page.waitForURL(own.APP + "/");
+        return page;
+      };
+      const get = (page, path) => page.context().request.get(own.APP + path);
+      let alice = await login(USERS.alice);
+      let bob = await login(USERS.bob);
+      const identity = await (await get(alice, "/cloud/identity")).json();
+      assert.equal(identity.issuer, own.ISSUER);
+      assert.equal((await get(alice, "/cloud/organisation")).status(), 403);
+      await own.stopGateway();
+      assert.equal(own.orgAdmin("enroll", { subject: identity.subject, role: "operator" }).role, "operator");
+      await own.startGateway();
+      alice = await login(USERS.alice);
+      bob = await login(USERS.bob);
+      const info = await get(alice, "/cloud/organisation");
+      assert.equal(info.status(), 200);
+      assert.deepEqual(await info.json(), { tenant: "fixture-org", department: "risk", role: "operator", executionEnabled: false, mode: "organisation_management_preview" });
+      assert.equal((await get(bob, "/cloud/organisation/tasks")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/tasks?tenant=foreign")).status(), 400);
+      assert.equal((await get(alice, "/cloud/organisation/tasks")).status(), 200);
+      for (const path of ["/api/overview", "/cloud/approvals", "/cloud/intake", "/cloud/me"]) {
+        assert.equal((await get(alice, path)).status(), 403);
+      }
+      assert.equal((await alice.context().request.post(own.APP + "/cloud/kill-switch", { data: {} })).status(), 403);
+      assert.equal(readdirSync(join(own.data, "users")).length, 0);
+      await own.stopGateway();
+      assert.equal(own.orgAdmin("offboard", { subject: identity.subject }).disabledMemberships, 1);
+      assert.throws(() => own.orgAdmin("enroll", { subject: identity.subject, role: "operator" }));
+      await own.startGateway();
+      alice = await login(USERS.alice);
+      assert.equal((await get(alice, "/cloud/organisation")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/tasks")).status(), 403);
+    } finally {
+      await b.close();
+      await own.stop();
+    }
+  });
+});
