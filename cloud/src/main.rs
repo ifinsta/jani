@@ -178,10 +178,19 @@ fn main() -> Result<()> {
         let data = std::fs::canonicalize(data)?;
         let _lock = organisation::instance_lock(&data)?;
         let tenant = std::env::var("JANI_CLOUD_TENANT").context("explicit tenant required")?;
-        let department = std::env::var("JANI_CLOUD_DEPARTMENT").context("explicit department required")?;
-        let scope = organisation::Scope::configure(&data, &tenant, &department, &config.issuer, &config.client_id)?;
+        let department =
+            std::env::var("JANI_CLOUD_DEPARTMENT").context("explicit department required")?;
+        let scope = organisation::Scope::configure(
+            &data,
+            &tenant,
+            &department,
+            &config.issuer,
+            &config.client_id,
+        )?;
         let mut input = Vec::new();
-        std::io::stdin().take(16 * 1024 + 1).read_to_end(&mut input)?;
+        std::io::stdin()
+            .take(16 * 1024 + 1)
+            .read_to_end(&mut input)?;
         println!("{}", organisation::administer(&scope, &args[2], &input)?);
         return Ok(());
     }
@@ -296,15 +305,25 @@ async fn run() -> Result<()> {
     };
     let organisation = match department {
         Some(department) => {
-            let tenant = std::env::var("JANI_CLOUD_TENANT").context("managed scope requires an explicit tenant")?;
+            let tenant = std::env::var("JANI_CLOUD_TENANT")
+                .context("managed scope requires an explicit tenant")?;
             if settings.uid_base.is_none() || !is_root() {
                 anyhow::bail!("managed scope requires dedicated Unix UIDs and a root gateway");
             }
-            Some(organisation::Scope::configure(&settings.data_dir, &tenant, &department, &config.issuer, &config.client_id)?)
+            Some(organisation::Scope::configure(
+                &settings.data_dir,
+                &tenant,
+                &department,
+                &config.issuer,
+                &config.client_id,
+            )?)
         }
         None => {
-            if production || std::fs::symlink_metadata(settings.data_dir.join("management")).is_ok() {
-                anyhow::bail!("production and existing managed data roots require an explicit department");
+            if production || std::fs::symlink_metadata(settings.data_dir.join("management")).is_ok()
+            {
+                anyhow::bail!(
+                    "production and existing managed data roots require an explicit department"
+                );
             }
             None
         }
@@ -354,7 +373,11 @@ async fn run() -> Result<()> {
         manager.halt();
         tracing::warn!("workspace admission is halted by persisted or unreadable stop state");
     }
-    let inbox_dir = if organisation.is_some() { None } else { intake::configure(&data_dir, uid_isolation)? };
+    let inbox_dir = if organisation.is_some() {
+        None
+    } else {
+        intake::configure(&data_dir, uid_isolation)?
+    };
     let app = Arc::new(App {
         manager,
         origin,
@@ -557,13 +580,24 @@ async fn gateway(
         };
     };
     if app.manager.is_halted()
-        || !matches!(jani_core::kill::is_killed(&app.data_dir, &app.tenant), Ok(None))
+        || !matches!(
+            jani_core::kill::is_killed(&app.data_dir, &app.tenant),
+            Ok(None)
+        )
     {
         app.manager.halt_and_stop().await;
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "workspace_admission_halted"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "workspace_admission_halted"})),
+        )
+            .into_response();
     }
     if user.degraded && req.method() != axum::http::Method::GET {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "fresh_session_required"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "fresh_session_required"})),
+        )
+            .into_response();
     }
     app.profiles.record(&workspace::user_key(&user.sub), &user);
     proxy::forward(&app, &user.sub, req).await
@@ -652,7 +686,11 @@ async fn reset(State(app): State<Arc<App>>, user: Person, req: Request) -> Respo
         return proxy::forbidden(why);
     }
     if app.uid_isolation {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "isolated_maintenance_required"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "isolated_maintenance_required"})),
+        )
+            .into_response();
     }
     match app.manager.reset(&user.sub).await {
         Ok(()) => Json(json!({"ok": true})).into_response(),
@@ -686,10 +724,16 @@ async fn me(State(app): State<Arc<App>>, person: Person) -> Response {
     let approver = app.approvers.is_approver(&person);
     let pending = if approver {
         let me = workspace::user_key(&person.sub);
-        approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant, app.uid_isolation)
-            .iter()
-            .filter(|v| v["own"] == false)
-            .count()
+        approvals::list_pending(
+            &app.data_dir,
+            &app.profiles,
+            &me,
+            &app.tenant,
+            app.uid_isolation,
+        )
+        .iter()
+        .filter(|v| v["own"] == false)
+        .count()
     } else {
         0
     };
@@ -722,16 +766,24 @@ async fn approvals_decide(
     headers: axum::http::HeaderMap,
     Json(body): Json<DecideBody>,
 ) -> Response {
-    if person.degraded || sensitive.user().sub != person.sub || !app.approvers.is_approver(&person) {
+    if person.degraded || sensitive.user().sub != person.sub || !app.approvers.is_approver(&person)
+    {
         return not_an_approver();
     }
     if let Err(why) = proxy::same_origin(&app, &headers) {
         return proxy::forbidden(why);
     }
     if app.manager.is_halted()
-        || !matches!(jani_core::kill::is_killed(&app.data_dir, &app.tenant), Ok(None))
+        || !matches!(
+            jani_core::kill::is_killed(&app.data_dir, &app.tenant),
+            Ok(None)
+        )
     {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "workspace_admission_halted"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "workspace_admission_halted"})),
+        )
+            .into_response();
     }
     if body.user == workspace::user_key(&person.sub) {
         return (StatusCode::CONFLICT, Json(json!({"error": "refused", "message": "separation of duties: requester cannot decide their own approval"}))).into_response();
@@ -742,8 +794,7 @@ async fn approvals_decide(
         app.uid_isolation,
         &app.tenant,
         &person,
-        &body.user,
-        &body.id,
+        (&body.user, &body.id),
         body.approve,
     )
     .await
@@ -864,26 +915,41 @@ async fn kill_switch(
     if let Err(why) = proxy::same_origin(&app, req.headers()) {
         return proxy::forbidden(why);
     }
-    if person.degraded || sensitive.user().sub != person.sub || !app.approvers.is_approver(&person) {
+    if person.degraded || sensitive.user().sub != person.sub || !app.approvers.is_approver(&person)
+    {
         return not_an_approver();
     }
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
         Ok(b) => b,
-        Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid body"}))).into_response(),
-    };
-    let Ok(parsed) = serde_json::from_slice::<KillSwitchBody>(&body_bytes) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid stop request"}))).into_response();
-    };
-    let reason = parsed.reason.as_deref().unwrap_or("cloud approver emergency kill switch");
-    // Refuse new admission even if the durable marker cannot be written.
-    app.manager.halt();
-    let persisted = match jani_core::kill::activate(&app.data_dir, Some(&app.tenant), &person.sub, reason) {
-        Ok(_) => true,
-        Err(e) => {
-            tracing::error!(error = %e, "kill switch persistence failed");
-            false
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "invalid body"})),
+            )
+                .into_response()
         }
     };
+    let Ok(parsed) = serde_json::from_slice::<KillSwitchBody>(&body_bytes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid stop request"})),
+        )
+            .into_response();
+    };
+    let reason = parsed
+        .reason
+        .as_deref()
+        .unwrap_or("cloud approver emergency kill switch");
+    // Refuse new admission even if the durable marker cannot be written.
+    app.manager.halt();
+    let persisted =
+        match jani_core::kill::activate(&app.data_dir, Some(&app.tenant), &person.sub, reason) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::error!(error = %e, "kill switch persistence failed");
+                false
+            }
+        };
     let (stopped, failed) = app.manager.halt_and_stop().await;
     // Do not traverse or mutate worker-owned directories as the gateway.
     // Local child termination is not proof of external effect containment.
@@ -892,15 +958,19 @@ async fn kill_switch(
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    (status, Json(json!({
-        "ok": persisted && failed == 0,
-        "admissionHalted": true,
-        "persisted": persisted,
-        "stopped": stopped,
-        "unconfirmedStops": failed,
-        "taskStateReconciled": false,
-        "containmentScope": "tracked_gateway_children_only",
-    }))).into_response()
+    (
+        status,
+        Json(json!({
+            "ok": persisted && failed == 0,
+            "admissionHalted": true,
+            "persisted": persisted,
+            "stopped": stopped,
+            "unconfirmedStops": failed,
+            "taskStateReconciled": false,
+            "containmentScope": "tracked_gateway_children_only",
+        })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -911,7 +981,9 @@ mod tests {
     async fn legacy_intake_never_acknowledges_work() {
         let response = intake::disabled();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"],
             "intake_temporarily_disabled"

@@ -271,13 +271,24 @@ impl Settings {
         if plan.sandbox != Sandbox::Bwrap || !plan.isolated_net || self.uid_base.is_none() {
             bail!("production requires bubblewrap, isolated networking and dedicated Unix UIDs");
         }
-        if self.quotas != cgroup::Mode::Require || plan.cgroups.is_none() || self.limits.memory_mb.is_none() || self.limits.pids.is_none() || self.limits.cpus.is_none() || self.limits.open_files.is_none() || self.limits.disk_mb.is_none() {
+        if self.quotas != cgroup::Mode::Require
+            || plan.cgroups.is_none()
+            || self.limits.memory_mb.is_none()
+            || self.limits.pids.is_none()
+            || self.limits.cpus.is_none()
+            || self.limits.open_files.is_none()
+            || self.limits.disk_mb.is_none()
+        {
             bail!("production requires enforced cgroups and nonzero CPU, memory, PID, file and disk ceilings");
         }
         if self.uid_base.is_some_and(|uid| uid < 10000) || self.max_active == 0 {
             bail!("production requires a reserved UID range and a nonzero workspace limit");
         }
-        if self.jani_args.iter().any(|arg| arg == "--allow-exec" || arg.starts_with("--allow-exec=")) {
+        if self
+            .jani_args
+            .iter()
+            .any(|arg| arg == "--allow-exec" || arg.starts_with("--allow-exec="))
+        {
             bail!("production shell execution remains disabled pending independent containment verification");
         }
         Ok(())
@@ -710,8 +721,7 @@ impl Manager {
             }
         };
         let ready = first.and_then(|line| {
-            parse_ready_line(&line)
-                .ok_or_else(|| anyhow!("invalid workspace readiness message"))
+            parse_ready_line(&line).ok_or_else(|| anyhow!("invalid workspace readiness message"))
         });
         let (inner_socket, token) = match ready {
             Ok(v) => v,
@@ -728,17 +738,27 @@ impl Manager {
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         // Socket lives in dedicated runtime directory outside `/work`.
         let socket = self.ui_run_dir(key).join("ui.sock");
-        let expected = if sandboxed { PathBuf::from("/run/jani/ui.sock") } else { socket.clone() };
-        if PathBuf::from(inner_socket) != expected {
+        let expected = if sandboxed {
+            PathBuf::from("/run/jani/ui.sock")
+        } else {
+            socket.clone()
+        };
+        if Path::new(&inner_socket) != expected {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            if let Some(t) = egress_task { t.abort(); }
+            if let Some(t) = egress_task {
+                t.abort();
+            }
             Cgroups::remove(&joined);
             bail!("workspace reported an unexpected runtime socket");
         }
         Ok(Running {
             child,
-            endpoint: Endpoint { socket, token, expected_uid: uid },
+            endpoint: Endpoint {
+                socket,
+                token,
+                expected_uid: uid,
+            },
             last_used: Instant::now(),
             joined,
             egress: egress_task,
@@ -873,7 +893,9 @@ impl Manager {
             // Both parents are gateway-owned; initialize fresh directories before handing them off.
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new().mode(0o700).create(user_dir)?;
-            std::fs::DirBuilder::new().mode(0o700).create(self.ui_run_dir(key))?;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(self.ui_run_dir(key))?;
         }
         let repo = user_dir.join("repo");
         let fresh = !repo.exists();
@@ -955,8 +977,13 @@ impl Manager {
         let mut allocated = HashSet::new();
         let mut existing = None;
         for entry in std::fs::read_dir(&dir)? {
-            let name = entry?.file_name().into_string().map_err(|_| anyhow!("invalid UID registry name"))?;
-            if name == "next" { continue; }
+            let name = entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow!("invalid UID registry name"))?;
+            if name == "next" {
+                continue;
+            }
             if name.is_empty() || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
                 bail!("unexpected UID registry entry; operator reconciliation required");
             }
@@ -964,28 +991,47 @@ impl Manager {
             if uid < base || uid == u32::MAX || !allocated.insert(uid) {
                 bail!("invalid or duplicate workspace UID mapping");
             }
-            if name == key { existing = Some(uid); }
+            if name == key {
+                existing = Some(uid);
+            }
         }
         let next = match read("next")? {
             Some(n) => n,
             None if allocated.is_empty() => 0,
             None => bail!("missing UID high-water mark; operator reconciliation required"),
         };
-        let uid = base.checked_add(next).filter(|v| *v < u32::MAX).context("UID range exhausted")?;
+        let uid = base
+            .checked_add(next)
+            .filter(|v| *v < u32::MAX)
+            .context("UID range exhausted")?;
         if allocated.iter().any(|v| *v >= uid) {
             bail!("UID high-water mark is inconsistent");
         }
-        if let Some(uid) = existing { return Ok(uid); }
+        if let Some(uid) = existing {
+            return Ok(uid);
+        }
         // Persist the high-water mark before publishing the mapping. A crash may
         // leave a gap, but cannot make a previously reserved UID reusable.
         let tmp = dir.join(".next-pending");
-        let mut counter = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        write!(counter, "{}", next.checked_add(1).context("UID range exhausted")?)?;
+        let mut counter = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        write!(
+            counter,
+            "{}",
+            next.checked_add(1).context("UID range exhausted")?
+        )?;
         counter.sync_all()?;
         drop(counter);
         std::fs::rename(&tmp, dir.join("next"))?;
         root.sync_all()?;
-        let mut mapping = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join(key))?;
+        let mut mapping = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join(key))?;
         write!(mapping, "{uid}")?;
         mapping.sync_all()?;
         root.sync_all()?;
@@ -1014,7 +1060,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let kind = entry.file_type()?;
         let target = to.join(entry.file_name());
         // Symlinks are skipped: a template must not be able to point out of the workspace.
-        if entry.file_name() == ".git" { continue; }
+        if entry.file_name() == ".git" {
+            continue;
+        }
         if kind.is_dir() {
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
@@ -1251,7 +1299,10 @@ mod tests {
             "stable per person"
         );
         std::fs::write(dir.join("uids/ccc"), a.to_string()).unwrap();
-        assert!(m.uid_for(50000, "ddd").await.is_err(), "duplicate mapping refused");
+        assert!(
+            m.uid_for(50000, "ddd").await.is_err(),
+            "duplicate mapping refused"
+        );
         std::fs::remove_file(dir.join("uids/ccc")).unwrap();
         std::fs::write(dir.join("uids/next"), "0").unwrap();
         assert!(m.uid_for(50000, "ddd").await.is_err(), "rollback refused");

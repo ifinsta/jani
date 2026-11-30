@@ -77,7 +77,9 @@ async fn call(
             .await
             .map_err(|e| format!("connect: {e}"))?;
         if let Some(uid) = expected_uid {
-            let peer = stream.peer_cred().map_err(|_| "cannot verify workspace peer identity".to_string())?;
+            let peer = stream
+                .peer_cred()
+                .map_err(|_| "cannot verify workspace peer identity".to_string())?;
             if peer.uid() != uid {
                 return Err("workspace peer identity mismatch".to_string());
             }
@@ -173,7 +175,8 @@ pub async fn forward(app: &App, sub: &str, req: Request) -> Response {
         )
             .into_response();
     };
-    let (status, headers, body) = match call(&endpoint.socket, endpoint.expected_uid, request).await {
+    let (status, headers, body) = match call(&endpoint.socket, endpoint.expected_uid, request).await
+    {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, "workspace did not answer");

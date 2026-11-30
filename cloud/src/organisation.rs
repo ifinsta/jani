@@ -1,13 +1,27 @@
 //! Fixed-scope, read-only enterprise management gateway. No legacy workspace
 //! or flat-approver authority is reachable from this router.
-use crate::{auth::{MaybePerson, Person}, headers, login_page, App};
+use crate::{
+    auth::{MaybePerson, Person},
+    headers, login_page, App,
+};
 use anyhow::{bail, Context, Result};
-use axum::{extract::{Query, State}, http::StatusCode, response::{IntoResponse, Response}, Json};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use jani_store::dispatch::{principal_ref, DispatchStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use siwi::Siwi;
-use std::{fs, io::Write, os::unix::fs::{MetadataExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -25,18 +39,32 @@ pub struct Scope {
 }
 
 fn valid_id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 impl Scope {
     /// A dedicated data root is permanently bound to one tenant, department
     /// and exact RP. Do not migrate a legacy workspace into this profile.
-    pub fn configure(data: &Path, tenant: &str, department: &str, issuer: &str, client_id: &str) -> Result<Self> {
+    pub fn configure(
+        data: &Path,
+        tenant: &str,
+        department: &str,
+        issuer: &str,
+        client_id: &str,
+    ) -> Result<Self> {
         if !valid_id(tenant) || !valid_id(department) {
             bail!("invalid organisation scope");
         }
         principal_ref(issuer, client_id, "scope-validation").map_err(anyhow::Error::msg)?;
-        let binding = Binding { tenant: tenant.into(), department: department.into(), issuer: issuer.into(), client_id: client_id.into() };
+        let binding = Binding {
+            tenant: tenant.into(),
+            department: department.into(),
+            issuer: issuer.into(),
+            client_id: client_id.into(),
+        };
         let dir = data.join("management");
         crate::secure_fs::control_dir(&dir, true)?;
         let root = crate::secure_fs::open_dir(&dir)?;
@@ -45,25 +73,41 @@ impl Scope {
         match crate::secure_fs::read_owned(&root, Path::new("scope.json"), uid, 8192) {
             Ok(bytes) => {
                 let saved: Binding = serde_json::from_slice(&bytes)?;
-                if saved != binding { bail!("management data root is bound to a different scope or RP"); }
+                if saved != binding {
+                    bail!("management data root is bound to a different scope or RP");
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Refuse to adopt a previously populated or partially initialized store.
-                if fs::read_dir(&dir)?.next().is_some() { bail!("unbound management directory requires operator reconciliation"); }
+                if fs::read_dir(&dir)?.next().is_some() {
+                    bail!("unbound management directory requires operator reconciliation");
+                }
                 for name in ["users", "run", "uids", "profiles", "audit", "receipt-inbox"] {
                     let path = data.join(name);
                     match fs::read_dir(&path) {
-                        Ok(mut entries) if entries.next().is_some() => bail!("legacy state requires a fresh management data root"),
-                        Ok(_) => {}
+                        Ok(mut entries) => {
+                            if entries.next().is_some() {
+                                bail!("legacy state requires a fresh management data root");
+                            }
+                        }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(e.into()),
                     }
                 }
-                let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("scope.json"))?;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(dir.join("scope.json"))?;
                 file.write_all(&serde_json::to_vec(&binding)?)?;
                 file.sync_all()?;
                 root.sync_all()?;
-                fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&db)?.sync_all()?;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&db)?
+                    .sync_all()?;
                 root.sync_all()?;
             }
             Err(e) => return Err(e.into()),
@@ -78,37 +122,65 @@ impl Scope {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let path = self.db.with_file_name(format!("dispatch.sqlite3{suffix}"));
             match fs::symlink_metadata(path) {
-                Ok(m) if m.is_file() && m.uid() == owner && m.nlink() == 1 && m.mode() & 0o077 == 0 => {}
+                Ok(m)
+                    if m.is_file()
+                        && m.uid() == owner
+                        && m.nlink() == 1
+                        && m.mode() & 0o077 == 0 => {}
                 Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {}
-                _ => bail!("management database missing or has unexpected ownership or permissions"),
+                _ => {
+                    bail!("management database missing or has unexpected ownership or permissions")
+                }
             }
         }
         DispatchStore::open(&self.db).map_err(anyhow::Error::msg)
     }
 
     fn principal(&self, person: &Person) -> Result<String> {
-        if person.degraded { bail!("live identity required"); }
-        principal_ref(&self.binding.issuer, &self.binding.client_id, &person.sub).map_err(anyhow::Error::msg)
+        if person.degraded {
+            bail!("live identity required");
+        }
+        principal_ref(&self.binding.issuer, &self.binding.client_id, &person.sub)
+            .map_err(anyhow::Error::msg)
     }
 
     fn summary(&self, person: &Person) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
-        let role = self.open()?.membership_role(&principal, &self.binding.tenant, &self.binding.department).map_err(anyhow::Error::msg)?;
-        Ok(role.map(|role| json!({
-            "tenant":self.binding.tenant, "department":self.binding.department,
-            "role":role, "executionEnabled":false, "mode":"organisation_management_preview"
-        })))
+        let role = self
+            .open()?
+            .membership_role(&principal, &self.binding.tenant, &self.binding.department)
+            .map_err(anyhow::Error::msg)?;
+        Ok(role.map(|role| {
+            json!({
+                "tenant":self.binding.tenant, "department":self.binding.department,
+                "role":role, "executionEnabled":false, "mode":"organisation_management_preview"
+            })
+        }))
     }
 
     fn tasks(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
         let mut db = self.open()?;
-        if db.membership_role(&principal, &self.binding.tenant, &self.binding.department).map_err(anyhow::Error::msg)?.is_none() {
+        if db
+            .membership_role(&principal, &self.binding.tenant, &self.binding.department)
+            .map_err(anyhow::Error::msg)?
+            .is_none()
+        {
             return Ok(None);
         }
         // Re-checks membership and role within the transaction that reads tasks.
-        let tasks = db.scope_tasks(&principal, &self.binding.tenant, &self.binding.department, after, limit).map_err(anyhow::Error::msg)?;
-        Ok(Some(json!({"tenant":self.binding.tenant,"department":self.binding.department,"tasks":tasks,"executionEnabled":false})))
+        let tasks = db
+            .scope_tasks(
+                &principal,
+                &self.binding.tenant,
+                &self.binding.department,
+                after,
+                limit,
+            )
+            .map_err(anyhow::Error::msg)?;
+        Ok(Some(
+            json!({"tenant":self.binding.tenant,"department":self.binding.department,"tasks":tasks,"executionEnabled":false}),
+        ))
     }
 }
 
@@ -119,22 +191,45 @@ fn reply(status: StatusCode, body: Value) -> Response {
 fn result(result: Result<Option<Value>>) -> Response {
     match result {
         Ok(Some(value)) => reply(StatusCode::OK, value),
-        Ok(None) => reply(StatusCode::FORBIDDEN, json!({"error":"organisation_scope_denied"})),
-        Err(_) => reply(StatusCode::SERVICE_UNAVAILABLE, json!({"error":"organisation_authority_unavailable"})),
+        Ok(None) => reply(
+            StatusCode::FORBIDDEN,
+            json!({"error":"organisation_scope_denied"}),
+        ),
+        Err(_) => reply(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"organisation_authority_unavailable"}),
+        ),
     }
 }
 
 /// Self-only RP identity for out-of-band onboarding. No membership, role or
 /// permission is granted by obtaining this reference.
 pub async fn identity(State(app): State<Arc<App>>, person: Person) -> Response {
-    let Some(scope) = app.organisation.as_ref() else { return unavailable().await };
-    if person.degraded { return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"})); }
-    reply(StatusCode::OK, json!({"issuer":scope.binding.issuer,"clientId":scope.binding.client_id,"subject":person.sub,"executionEnabled":false}))
+    let Some(scope) = app.organisation.as_ref() else {
+        return unavailable().await;
+    };
+    if person.degraded {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
+    }
+    reply(
+        StatusCode::OK,
+        json!({"issuer":scope.binding.issuer,"clientId":scope.binding.client_id,"subject":person.sub,"executionEnabled":false}),
+    )
 }
 
 pub async fn summary(State(app): State<Arc<App>>, person: Person) -> Response {
-    let Some(scope) = app.organisation.clone() else { return unavailable().await };
-    if person.degraded { return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"})); }
+    let Some(scope) = app.organisation.clone() else {
+        return unavailable().await;
+    };
+    if person.degraded {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
+    }
     match tokio::task::spawn_blocking(move || scope.summary(&person)).await {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
@@ -149,21 +244,39 @@ pub struct TaskQuery {
     #[serde(default = "default_limit")]
     limit: u32,
 }
-fn default_limit() -> u32 { 50 }
+fn default_limit() -> u32 {
+    50
+}
 
-pub async fn tasks(State(app): State<Arc<App>>, person: Person, Query(query): Query<TaskQuery>) -> Response {
-    let Some(scope) = app.organisation.clone() else { return unavailable().await };
-    if person.degraded { return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"})); }
-    if !(1..=100).contains(&query.limit) || (!query.after.is_empty() && !valid_id(&query.after)) {
-        return reply(StatusCode::BAD_REQUEST,json!({"error":"invalid_page"}));
+pub async fn tasks(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Query(query): Query<TaskQuery>,
+) -> Response {
+    let Some(scope) = app.organisation.clone() else {
+        return unavailable().await;
+    };
+    if person.degraded {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
-    match tokio::task::spawn_blocking(move || scope.tasks(&person, &query.after, query.limit)).await {
+    if !(1..=100).contains(&query.limit) || (!query.after.is_empty() && !valid_id(&query.after)) {
+        return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
+    }
+    match tokio::task::spawn_blocking(move || scope.tasks(&person, &query.after, query.limit)).await
+    {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
 }
 
-pub async fn root(State(app): State<Arc<App>>, State(siwi): State<Arc<Siwi>>, MaybePerson(person): MaybePerson) -> Response {
+pub async fn root(
+    State(app): State<Arc<App>>,
+    State(siwi): State<Arc<Siwi>>,
+    MaybePerson(person): MaybePerson,
+) -> Response {
     match person {
         Some(person) => summary(State(app), person).await,
         None => login_page(&siwi).await,
@@ -171,43 +284,74 @@ pub async fn root(State(app): State<Arc<App>>, State(siwi): State<Arc<Siwi>>, Ma
 }
 
 pub async fn unavailable() -> Response {
-    reply(StatusCode::FORBIDDEN, json!({"error":"legacy_execution_disabled_in_managed_scope","executionEnabled":false}))
+    reply(
+        StatusCode::FORBIDDEN,
+        json!({"error":"legacy_execution_disabled_in_managed_scope","executionEnabled":false}),
+    )
 }
 
 /// Hold this lock before configuring or mutating a managed data root.
 pub fn instance_lock(data: &Path) -> Result<fs::File> {
-    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(data.join(".lock"))?;
-    if !lock.metadata()?.is_file() { bail!("invalid instance lock"); }
-    lock.try_lock().context("stop the gateway before offline administration")?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(data.join(".lock"))?;
+    if !lock.metadata()?.is_file() {
+        bail!("invalid instance lock");
+    }
+    lock.try_lock()
+        .context("stop the gateway before offline administration")?;
     Ok(lock)
 }
 
 /// Offline OS administrator only. The caller must hold the instance lock
 /// before scope configuration and throughout this operation.
 pub fn administer(scope: &Scope, operation: &str, input: &[u8]) -> Result<Value> {
-    if unsafe { libc::geteuid() } != 0 { bail!("organisation administration requires root"); }
-    if input.len() > 16 * 1024 { bail!("administration request too large"); }
+    if unsafe { libc::geteuid() } != 0 {
+        bail!("organisation administration requires root");
+    }
+    if input.len() > 16 * 1024 {
+        bail!("administration request too large");
+    }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Request { subject: String, role: Option<jani_store::dispatch::Role> }
+    struct Request {
+        subject: String,
+        role: Option<jani_store::dispatch::Role>,
+    }
     let req: Request = serde_json::from_slice(input)?;
     let b = &scope.binding;
-    let identity = (b.issuer.as_str(), b.client_id.as_str(), req.subject.as_str());
+    let identity = (
+        b.issuer.as_str(),
+        b.client_id.as_str(),
+        req.subject.as_str(),
+    );
     let mut db = scope.open()?;
     match operation {
         "enroll" => {
             let role = req.role.context("enrollment requires role")?;
-            let principal = db.enroll_identity(&b.tenant, &b.department, identity, role).map_err(anyhow::Error::msg)?;
-            Ok(json!({"principal":principal,"role":role,"tenant":b.tenant,"department":b.department}))
+            let principal = db
+                .enroll_identity(&b.tenant, &b.department, identity, role)
+                .map_err(anyhow::Error::msg)?;
+            Ok(
+                json!({"principal":principal,"role":role,"tenant":b.tenant,"department":b.department}),
+            )
         }
         "disable" if req.role.is_none() => {
-            let principal = principal_ref(identity.0, identity.1, identity.2).map_err(anyhow::Error::msg)?;
-            db.disable(&b.tenant, &b.department, &principal).map_err(anyhow::Error::msg)?;
+            let principal =
+                principal_ref(identity.0, identity.1, identity.2).map_err(anyhow::Error::msg)?;
+            db.disable(&b.tenant, &b.department, &principal)
+                .map_err(anyhow::Error::msg)?;
             Ok(json!({"disabled":true}))
         }
         "offboard" if req.role.is_none() => {
-            let count = db.offboard_identity(&b.tenant, identity).map_err(anyhow::Error::msg)?;
+            let count = db
+                .offboard_identity(&b.tenant, identity)
+                .map_err(anyhow::Error::msg)?;
             Ok(json!({"disabledMemberships":count}))
         }
         _ => bail!("invalid organisation administration command"),
@@ -221,18 +365,53 @@ mod tests {
     fn bound_scope_denies_foreign_members_and_rebinding() {
         use jani_store::dispatch::Role;
         use std::time::{SystemTime, UNIX_EPOCH};
-        let dir = std::env::temp_dir().join(format!("jani-org-{}-{}", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "jani-org-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir(&dir).unwrap();
         let scope = Scope::configure(&dir, "org-a", "risk", "https://issuer.test", "jani").unwrap();
         let mut db = scope.open().unwrap();
         let identity = ("https://issuer.test", "jani", "alice");
-        let alice = db.enroll_identity("org-a", "risk", identity, Role::Operator).unwrap();
-        db.enroll_identity("org-a", "sales", ("https://issuer.test", "jani", "bob"), Role::Supervisor).unwrap();
-        db.enroll_identity("org-b", "risk", ("https://issuer.test", "jani", "carol"), Role::Supervisor).unwrap();
-        db.enroll_identity("org-a", "risk", ("https://issuer.test", "other-rp", "dave"), Role::Supervisor).unwrap();
-        let person = |sub: &str| Person { sub: sub.into(), email: Some("same@example.test".into()), email_verified: true, name: None, degraded: false };
-        assert_eq!(scope.summary(&person("alice")).unwrap().unwrap()["role"], "operator");
+        let alice = db
+            .enroll_identity("org-a", "risk", identity, Role::Operator)
+            .unwrap();
+        db.enroll_identity(
+            "org-a",
+            "sales",
+            ("https://issuer.test", "jani", "bob"),
+            Role::Supervisor,
+        )
+        .unwrap();
+        db.enroll_identity(
+            "org-b",
+            "risk",
+            ("https://issuer.test", "jani", "carol"),
+            Role::Supervisor,
+        )
+        .unwrap();
+        db.enroll_identity(
+            "org-a",
+            "risk",
+            ("https://issuer.test", "other-rp", "dave"),
+            Role::Supervisor,
+        )
+        .unwrap();
+        let person = |sub: &str| Person {
+            sub: sub.into(),
+            email: Some("same@example.test".into()),
+            email_verified: true,
+            name: None,
+            degraded: false,
+        };
+        assert_eq!(
+            scope.summary(&person("alice")).unwrap().unwrap()["role"],
+            "operator"
+        );
         assert!(scope.tasks(&person("alice"), "", 50).unwrap().is_some());
         for sub in ["bob", "carol", "dave", "unknown"] {
             assert!(scope.summary(&person(sub)).unwrap().is_none());
@@ -244,7 +423,11 @@ mod tests {
         db.disable("org-a", "risk", &alice).unwrap();
         assert!(scope.summary(&person("alice")).unwrap().is_none());
         assert!(scope.tasks(&person("alice"), "", 50).unwrap().is_none());
-        for (tenant, department, rp) in [("org-b","risk","jani"), ("org-a","sales","jani"), ("org-a","risk","other-rp")] {
+        for (tenant, department, rp) in [
+            ("org-b", "risk", "jani"),
+            ("org-a", "sales", "jani"),
+            ("org-a", "risk", "other-rp"),
+        ] {
             assert!(Scope::configure(&dir, tenant, department, "https://issuer.test", rp).is_err());
         }
         drop(db);
