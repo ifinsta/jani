@@ -10,6 +10,7 @@ mod cgroup;
 mod egress;
 mod intake;
 mod proxy;
+mod secure_fs;
 mod workspace;
 
 use anyhow::{Context, Result};
@@ -201,15 +202,44 @@ async fn run() -> Result<()> {
     let origin = config.redirect_uri.origin().ascii_serialization();
     let settings = settings_from_env()?;
     let plan = settings.plan(is_root())?;
+    let production = match std::env::var("JANI_CLOUD_PROFILE").as_deref() {
+        Ok("production") => true,
+        Ok("development") | Err(_) => false,
+        Ok(_) => anyhow::bail!("JANI_CLOUD_PROFILE must be production or development"),
+    };
+    if production {
+        settings.require_production(&plan)?;
+        if !config.secure_cookies() {
+            anyhow::bail!("production requires secure SIWI cookies");
+        }
+        if std::env::var("JANI_CLOUD_ALLOW_CONSENT").as_deref() == Ok("1") {
+            anyhow::bail!("production forbids direct command consent");
+        }
+    } else {
+        tracing::warn!("development isolation profile; not a production deployment");
+    }
     std::fs::create_dir_all(&settings.data_dir)?;
+    secure_fs::control_dir(&settings.data_dir, false)?;
+    for name in ["users", "run"] {
+        secure_fs::control_dir(&settings.data_dir.join(name), false)?;
+    }
+    for name in ["uids", "profiles", "over-quota", "audit"] {
+        secure_fs::control_dir(&settings.data_dir.join(name), true)?;
+    }
     let _instance_lock = {
+        use std::os::unix::fs::OpenOptionsExt;
         let lock_file = std::fs::OpenOptions::new()
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(settings.data_dir.join(".lock"))
             .context("cannot open jani-cloud startup lock")?;
+        if !lock_file.metadata()?.is_file() {
+            anyhow::bail!("startup lock must be a regular file");
+        }
         lock_file
             .try_lock()
             .context("another jani-cloud instance already owns data_dir")?;
