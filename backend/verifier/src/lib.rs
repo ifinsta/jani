@@ -42,12 +42,17 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .open(&tmp)
         .map_err(|e| format!("cannot stage {}: {e}", tmp.display()))?;
     f.write_all(bytes).map_err(|e| e.to_string())?;
-    let _ = f.sync_all();
+    f.sync_all().map_err(|e| e.to_string())?;
     drop(f);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("cannot replace {}: {e}", path.display())
-    })
+    })?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 const MAX_CONTENT_CHECK_BYTES: u64 = 4 * 1024 * 1024;
@@ -298,6 +303,18 @@ pub fn verify_contract(opts: &VerifyOptions<'_>) -> Result<VerificationReceipt, 
     let canon_root = fs::canonicalize(opts.root)
         .map_err(|e| format!("cannot resolve repo root {}: {e}", opts.root.display()))?;
     let contract = WorkContract::load(opts.contract_path)?;
+    if contract.spec.acceptance_checks.is_empty() {
+        return Err("verification requires explicit acceptance checks".into());
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    if contract.spec.acceptance_checks.iter().any(|check| check.id.trim().is_empty() || !ids.insert(&check.id)) {
+        return Err("acceptance check IDs must be unique and nonempty".into());
+    }
+    // A repository-controlled command must never execute alongside a private
+    // signing key. Use an isolated verifier runner and external attestation.
+    if opts.signing_key_path.is_some() && contract.spec.acceptance_checks.iter().any(|check| check.kind == "command") {
+        return Err("signed command checks require an independent isolated verifier".into());
+    }
     for wp in &contract.spec.write_paths {
         validate_relative(Path::new(wp))?;
     }
@@ -320,7 +337,8 @@ pub fn verify_contract(opts: &VerifyOptions<'_>) -> Result<VerificationReceipt, 
         ));
     }
 
-    let passed = out_of_scope_files.is_empty() && checks.iter().all(|c| c.passed);
+    let after = collect_changed_files(&canon_root, opts.credential_env_names)?;
+    let passed = changed_files == after && out_of_scope_files.is_empty() && checks.iter().all(|c| c.passed);
     let mut receipt = VerificationReceipt {
         api_version: "jani.dev/v1alpha1".into(),
         kind: "VerificationReceipt".into(),
