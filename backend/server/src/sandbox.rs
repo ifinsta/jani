@@ -203,18 +203,10 @@ impl<'a> SandboxManager<'a> {
                 return Err("sidecar worktree overlaps a system runtime mount".into());
             }
             let path = find_trusted_bwrap(&root).ok_or("sidecar requires Bubblewrap in a trusted absolute PATH directory outside the worktree")?;
-            let mut probe = Command::new(&path);
-            probe.env_clear().arg("--version");
-            let output = crate::process::execute(&mut probe, Path::new("/"), 5)?;
-            if output.timed_out
-                || output.code != Some(0)
-                || !output.stdout.starts_with("bubblewrap ")
-            {
-                return Err("sidecar Bubblewrap version probe failed".into());
-            }
+            let version = bwrap_version(&path)?;
             return Ok(bwrap_plan(
                 path,
-                output.stdout.trim().to_owned(),
+                version,
                 profile,
                 NetworkPolicy::Deny,
             ));
@@ -493,12 +485,12 @@ fn find_trusted_bwrap(worktree: &Path) -> Option<PathBuf> {
         let Ok(file) = candidate.metadata() else {
             continue;
         };
-        let owner = unsafe { libc::geteuid() };
         if file.is_file()
+            && file.uid() == 0
             && file.mode() & 0o111 != 0
             && candidate.ancestors().all(|path| {
                 path.metadata().is_ok_and(|metadata| {
-                    (metadata.uid() == 0 || metadata.uid() == owner) && metadata.mode() & 0o022 == 0
+                    metadata.uid() == 0 && metadata.mode() & 0o022 == 0
                 })
             })
         {
@@ -513,7 +505,7 @@ fn bwrap_version(path: &Path) -> Result<String, String> {
     let mut probe = Command::new(path);
     probe.env_clear().arg("--version");
     let output = crate::process::execute(&mut probe, Path::new("/"), 5)?;
-    if output.code != Some(0) || !output.stdout.starts_with("bubblewrap ") {
+    if output.timed_out || output.code != Some(0) || !output.stdout.starts_with("bubblewrap ") {
         return Err("bubblewrap --version failed".into());
     }
     Ok(output.stdout.trim().to_owned())
@@ -551,7 +543,9 @@ pub fn doctor() -> serde_json::Value {
     backends.push(json!({"name": "none", "available": true, "confinesFilesystem": false, "confinesNetwork": false}));
     #[cfg(unix)]
     {
-        let bwrap = std::env::current_dir().ok().and_then(|root| find_trusted_bwrap(&root));
+        let bwrap = std::env::current_dir()
+            .ok()
+            .and_then(|root| find_trusted_bwrap(&root));
         let version = bwrap.as_ref().and_then(|p| bwrap_version(p).ok());
         backends.push(json!({
             "name": "bubblewrap",
