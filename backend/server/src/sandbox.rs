@@ -204,12 +204,7 @@ impl<'a> SandboxManager<'a> {
             }
             let path = find_trusted_bwrap(&root).ok_or("sidecar requires Bubblewrap in a trusted absolute PATH directory outside the worktree")?;
             let version = bwrap_version(&path)?;
-            return Ok(bwrap_plan(
-                path,
-                version,
-                profile,
-                NetworkPolicy::Deny,
-            ));
+            return Ok(bwrap_plan(path, version, profile, NetworkPolicy::Deny));
         }
         self.prepare(profile, NetworkPolicy::Deny)
     }
@@ -489,9 +484,8 @@ fn find_trusted_bwrap(worktree: &Path) -> Option<PathBuf> {
             && file.uid() == 0
             && file.mode() & 0o111 != 0
             && candidate.ancestors().all(|path| {
-                path.metadata().is_ok_and(|metadata| {
-                    metadata.uid() == 0 && metadata.mode() & 0o022 == 0
-                })
+                path.metadata()
+                    .is_ok_and(|metadata| metadata.uid() == 0 && metadata.mode() & 0o022 == 0)
             })
         {
             return Some(candidate);
