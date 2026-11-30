@@ -502,10 +502,7 @@ mod tests {
         use std::os::unix::process::CommandExt;
 
         assert_eq!(unsafe { libc::geteuid() }, 0, "run this gate as root");
-        let dir = std::env::temp_dir().join(format!(
-            "jani-egress-uid-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("jani-egress-uid-test-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let socket_a = dir.join("workspace-a.sock");
