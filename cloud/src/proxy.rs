@@ -214,6 +214,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adversarial_encoded_path_matrix() {
+        let mut cases = 0;
+        for byte in 0..=255u8 {
+            for path in [
+                format!("/api/%{byte:02x}/overview"),
+                format!("/api/overview/%{byte:02x}"),
+            ] {
+                assert!(!allowed_path(&path), "{path}");
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 512);
+        println!("adversarial proxy path matrix: {cases} cases");
+    }
+
+    #[test]
     fn only_the_page_and_the_api_are_forwarded() {
         for ok in ["/", "/api/overview", "/api/session"] {
             assert!(allowed_path(ok), "{ok}");
