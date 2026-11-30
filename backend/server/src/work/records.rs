@@ -4,6 +4,8 @@ use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
+const MAX_TASK_BYTES: u64 = 4 * 1024 * 1024;
+
 pub(super) fn dir(state: &Path) -> PathBuf {
     state.join("work").join("tasks")
 }
@@ -155,7 +157,7 @@ pub(super) fn read(path: &Path, id: &str) -> JResult<Task> {
     if !valid_id(id) {
         return Err(format!("'{id}' is not a task id"));
     }
-    let mut file = record_options().read(true).open(path).map_err(|e| {
+    let file = record_options().read(true).open(path).map_err(|e| {
         if e.kind() == ErrorKind::NotFound {
             format!("no task {id}")
         } else {
@@ -165,12 +167,15 @@ pub(super) fn read(path: &Path, id: &str) -> JResult<Task> {
     let metadata = file
         .metadata()
         .map_err(|e| format!("cannot stat task {id}: {e}"))?;
-    if !regular(&metadata) {
-        return Err(format!("task {id} is not a regular file"));
+    if !regular(&metadata) || metadata.len() > MAX_TASK_BYTES {
+        return Err(format!("task {id} is not a bounded regular file"));
     }
     let mut raw = String::new();
-    file.read_to_string(&mut raw)
+    file.take(MAX_TASK_BYTES + 1).read_to_string(&mut raw)
         .map_err(|e| format!("cannot read task {id}: {e}"))?;
+    if raw.len() as u64 > MAX_TASK_BYTES {
+        return Err(format!("task {id} exceeds record size limit"));
+    }
     let value = serde_json::from_str(&raw).map_err(|e| format!("invalid task {id}: {e}"))?;
     Task::from_json(&value)
         .filter(|task| task.id == id)
@@ -192,6 +197,9 @@ pub(super) fn write(state: &Path, task: &Task) -> JResult<()> {
     let temporary = path.with_extension("json.tmp");
     let publish = || -> JResult<()> {
         let bytes = serde_json::to_vec_pretty(&task.to_json()).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_TASK_BYTES {
+            return Err("task record exceeds size limit".into());
+        }
         // An interrupted writer can leave a staging file under the queue lock.
         match fs::symlink_metadata(&temporary) {
             Ok(metadata) if regular(&metadata) => {
@@ -201,17 +209,22 @@ pub(super) fn write(state: &Path, task: &Task) -> JResult<()> {
             Err(e) if e.kind() == ErrorKind::NotFound => (),
             Err(e) => return Err(e.to_string()),
         }
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)
-            .map_err(|e| e.to_string())?;
-        let written = file.write_all(&bytes);
+        let mut options = record_options();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
+        let written = file.write_all(&bytes).and_then(|_| file.sync_all());
         drop(file);
         if let Err(e) = written.and_then(|()| fs::rename(&temporary, &path)) {
             let _ = fs::remove_file(&temporary);
             return Err(e.to_string());
         }
+        #[cfg(unix)]
+        File::open(dir(state)).and_then(|parent| parent.sync_all()).map_err(|e| e.to_string())?;
         Ok(())
     };
     publish().map_err(|e| format!("cannot write task {}: {e}", task.id))
