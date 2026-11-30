@@ -293,3 +293,57 @@ atomic approval/audit persistence, verified process-tree/cgroup teardown,
 egress policy enforcement, OS UID reservation, adversarial mount and race
 tests, full runtime and independent evidence. No production release is
 approved by this change.
+
+
+## Phase 7: fixed organisation management scope (preview)
+
+Production now requires an explicit `JANI_CLOUD_TENANT` and
+`JANI_CLOUD_DEPARTMENT`. In development, setting the department also selects
+the managed preview. Use a fresh, private gateway data root per deployment;
+it is permanently bound to the exact tenant, department, SIWI issuer and
+client ID. Existing legacy workspaces are not migrated into it. Do not run
+older binaries against the new membership database.
+
+Managed mode is intentionally **read-only over HTTP** except for SIWI's
+authentication protocol. No workspace proxy, legacy approval, intake,
+reset or emergency-stop HTTP route is exposed. Signed assignment/dispatch
+admission is not yet wired to this router; the execution flag is always false.
+One deployment serves one department, not a dynamically selected tenant.
+
+Routes:
+
+- GET /cloud/identity: the authenticated caller's own RP tuple for offline
+  onboarding; no role or permission granted.
+- GET /cloud/organisation: exact live membership in the configured scope.
+- GET /cloud/organisation/tasks: bounded redacted native dispatch summaries
+  with membership rechecked inside the read transaction; operators see
+  only their own assignments. Optional `after` and `limit` (1–100).
+- The SIWI login/logout routes, health and sign-in assets remain available.
+
+An unenrolled, disabled, foreign-tenant or foreign-department principal has
+no management access; the gateway does not infer membership from an email,
+domain, browser-supplied scope or IdP role. Degraded sessions cannot read
+management data. Unknown legacy paths are denied.
+
+Offline administration: stop the gateway and use the same trusted deployment
+environment as root. Provide a previously independently verified pairwise RP
+subject through stdin. The command takes the instance lock before any
+configuration or mutation. Examples (synthetic subjects only):
+
+```sh
+printf '%s' '{"subject":"fixture-subject","role":"operator"}' | jani-cloud org-admin enroll
+printf '%s' '{"subject":"fixture-subject"}' | jani-cloud org-admin disable
+printf '%s' '{"subject":"fixture-subject"}' | jani-cloud org-admin offboard
+```
+
+Roles are manager, supervisor, operator, reviewer and auditor.
+The SQLite dispatch store is the only membership authority. Offboarding
+atomically disables the tenant's memberships, revokes affected unclaimed
+session intents and writes a durable tombstone preventing silent reenrollment.
+It does not cancel already claimed intents or running work, terminate Accounts
+sessions, or automatically synchronize multiple deployment databases.
+This preview intentionally has no worker admission. Federation, SCIM,
+live revocation delivery, organization-wide coordination across instances,
+mission policies, budgets and signed dispatch integration are future gates.
+Do not claim production readiness without Rust, browser, independent
+containment and review evidence.
