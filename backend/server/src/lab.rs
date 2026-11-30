@@ -140,6 +140,7 @@ fn validate_receipt(
     receipt: &SignedTrial,
     submission: &Submission,
     keys: &[String],
+    revoked: &[String],
 ) -> JResult<()> {
     receipt.proof.validate()?;
     if receipt.proof.tenant_id != submission.tenant_id
@@ -149,8 +150,9 @@ fn validate_receipt(
     {
         return Err("trial is not bound to the authorized tenant and Mirror finding".into());
     }
-    crypto::verify_signature(
+    crypto::verify_signature_with_revoked(
         keys,
+        revoked,
         &receipt.key_id,
         &receipt.proof.signing_bytes(),
         &receipt.signature,
@@ -158,7 +160,7 @@ fn validate_receipt(
     .map_err(|e| format!("independent trial signature rejected: {e}"))
 }
 
-fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
+fn evaluate(submission: &Submission, keys: &[String], revoked: &[String]) -> JResult<Value> {
     if submission.version != VERSION
         || !types::valid_id(&submission.tenant_id, 128)
         || !types::valid_id(&submission.source_run_id, 128)
@@ -176,7 +178,7 @@ fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
     let first = &submission.baseline[0];
     let mut unique_signatures = BTreeSet::new();
     for receipt in submission.baseline.iter().chain(&submission.candidate) {
-        validate_receipt(receipt, submission, keys)?;
+        validate_receipt(receipt, submission, keys, revoked)?;
         let proof = &receipt.proof;
         if proof.scenario_id != first.proof.scenario_id
             || proof.suite_sha256 != first.proof.suite_sha256
@@ -222,10 +224,12 @@ fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
                 "skipped": candidate.skipped, "durationMs": candidate.duration_ms,
             },
         }));
-        baseline_clean &= base.failed == 0;
-        fixes_failure &= base.failed > 0 && candidate.failed == 0 && candidate.passed > base.passed;
+        baseline_clean &= base.failed == 0 && base.skipped == 0;
+        fixes_failure &= base.failed > 0 && base.skipped == 0 && candidate.failed == 0 && candidate.skipped == 0 && candidate.passed > base.passed;
         improves_speed &= base.failed == 0
             && candidate.failed == 0
+            && base.skipped == 0
+            && candidate.skipped == 0
             && (candidate.duration_ms as u128) * 100 <= (base.duration_ms as u128) * 90;
     }
     let reason = if fixes_failure {
@@ -272,6 +276,8 @@ fn evaluate(submission: &Submission, keys: &[String]) -> JResult<Value> {
         "signatureVerified": true,
         "requiresHumanApproval": true,
         "autoApplied": false,
+        "artifactEvidenceVerified": false,
+        "promotionAuthorized": false,
         "note": "A signed independent comparison is advisory; no source, policy, deployment or approval is modified."
     }))
 }
@@ -361,7 +367,7 @@ pub fn command(cfg: &Config) -> JResult<Value> {
             {
                 return Err("Lab finding is not backed by current verified audit evidence".into());
             }
-            evaluate(&submission, &cfg.lab_keys)
+            evaluate(&submission, &cfg.lab_keys, &cfg.revoked_keys)
         }
         _ => Err("lab commands: propose RUN_ID | evaluate SIGNED_TRIALS.json".into()),
     }
@@ -416,14 +422,14 @@ mod tests {
     }
     #[test]
     fn signed_regression_fix_is_only_a_review_proposal() {
-        let result = evaluate(&submission(true), &roots()).unwrap();
+        let result = evaluate(&submission(true), &roots(), &[]).unwrap();
         assert_eq!(result["decision"], "review_candidate");
         assert_eq!(result["reason"], "stable_regression_fixed");
         assert_eq!(result["autoApplied"], false);
     }
     #[test]
     fn signed_performance_comparison_never_auto_applies() {
-        let result = evaluate(&submission(false), &roots()).unwrap();
+        let result = evaluate(&submission(false), &roots(), &[]).unwrap();
         assert_eq!(result["reason"], "stable_performance_improvement");
         assert_eq!(result["requiresHumanApproval"], true);
     }
@@ -431,28 +437,28 @@ mod tests {
     fn altered_result_or_incorrect_signer_is_rejected() {
         let mut s = submission(true);
         s.candidate[2].proof.failed = 1;
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
         let mut s = submission(true);
         s.candidate[0].key_id = "candidate".into();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
     #[test]
     fn swapped_suite_or_missing_repetition_is_rejected() {
         let mut s = submission(false);
         s.candidate.pop();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
         let mut s = submission(false);
         s.candidate[1].proof.suite_sha256 = digest('f');
         let signed = s.candidate[1].proof.signing_bytes();
         s.candidate[1].signature = sign_hex(SECRET, &signed).unwrap();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
     #[test]
     fn missing_trust_root_or_cross_tenant_receipt_is_rejected() {
-        assert!(evaluate(&submission(true), &[]).is_err());
+        assert!(evaluate(&submission(true), &[], &[]).is_err());
         let mut s = submission(true);
         s.tenant_id = "other-tenant".into();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
 
     #[test]
@@ -462,7 +468,7 @@ mod tests {
             receipt.proof.revision_sha256 = digest('a');
             receipt.signature = sign_hex(SECRET, &receipt.proof.signing_bytes()).unwrap();
         }
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
 
     #[test]
@@ -472,14 +478,32 @@ mod tests {
         s.candidate[0].proof.passed = 19;
         let bytes = s.candidate[0].proof.signing_bytes();
         s.candidate[0].signature = sign_hex(SECRET, &bytes).unwrap();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
+    }
+
+    #[test]
+    fn revoked_signer_cannot_support_improvement() {
+        assert!(evaluate(&submission(true), &roots(), &["verifier".into()]).is_err());
+    }
+
+    #[test]
+    fn equally_skipped_tests_cannot_support_improvement() {
+        let mut s = submission(false);
+        for r in s.baseline.iter_mut().chain(&mut s.candidate) {
+            r.proof.passed -= 1;
+            r.proof.skipped = 1;
+            r.signature = sign_hex(SECRET, &r.proof.signing_bytes()).unwrap();
+        }
+        let result = evaluate(&s, &roots(), &[]).unwrap();
+        assert_eq!(result["decision"], "not_proven");
+        assert_eq!(result["promotionAuthorized"], false);
     }
 
     #[test]
     fn replayed_trial_proof_cannot_replace_a_repetition() {
         let mut s = submission(false);
         s.candidate[2] = s.candidate[1].clone();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
 
     #[test]
@@ -488,12 +512,12 @@ mod tests {
         s.candidate[0].proof.passed = 9;
         let signed = s.candidate[0].proof.signing_bytes();
         s.candidate[0].signature = sign_hex(SECRET, &signed).unwrap();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
         let mut s = submission(false);
         s.candidate[0].proof.completed = false;
         let signed = s.candidate[0].proof.signing_bytes();
         s.candidate[0].signature = sign_hex(SECRET, &signed).unwrap();
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
 
     #[test]
@@ -503,12 +527,12 @@ mod tests {
             receipt.proof.passed = 21;
             receipt.signature = sign_hex(SECRET, &receipt.proof.signing_bytes()).unwrap();
         }
-        assert!(evaluate(&s, &roots()).is_err());
+        assert!(evaluate(&s, &roots(), &[]).is_err());
     }
 
     #[test]
     fn review_exposes_the_signed_pair_measurements() {
-        let result = evaluate(&submission(false), &roots()).unwrap();
+        let result = evaluate(&submission(false), &roots(), &[]).unwrap();
         assert_eq!(result["expectedTestsPerTrial"], 20);
         assert_eq!(result["suiteSha256"], digest('c'));
         assert_eq!(result["evaluatorSha256"], digest('d'));
@@ -529,6 +553,6 @@ mod tests {
             c.proof.duration_ms = 100;
             c.signature = sign_hex(SECRET, &c.proof.signing_bytes()).unwrap();
         }
-        assert_eq!(evaluate(&s, &roots()).unwrap()["decision"], "not_proven");
+        assert_eq!(evaluate(&s, &roots(), &[]).unwrap()["decision"], "not_proven");
     }
 }
