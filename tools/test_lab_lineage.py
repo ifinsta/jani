@@ -47,6 +47,7 @@ class LineageTests(unittest.TestCase):
         bundle = lab.encode(b)
         self.experiments.execute("INSERT INTO experiments(id,pin,plan,status,bundle,signature,public_key) VALUES(?,?,?,'completed',?,?,?)", (eid,pin,raw,bundle,self.sign(bundle,key),self.keys[key][1]))
         self.experiments.executemany("INSERT INTO trials VALUES(?,?)", [(t["trialId"],eid) for t in b["trials"]])
+        self.experiments.execute("INSERT INTO external_reservation VALUES (?,?)", (eid,pin))
         return eid
 
     def state(self):
@@ -123,6 +124,13 @@ class LineageTests(unittest.TestCase):
         self.db.execute("UPDATE reviews SET payload=? WHERE seq=1",(b"{}",))
         with self.assertRaises(lab.LineageError):
             self.state()
+
+    def test_legacy_completed_record_cannot_advance_research_baseline(self):
+        a,b=self.pair()
+        self.experiments.execute("DELETE FROM external_reservation WHERE experiment=?", (a,))
+        with self.assertRaisesRegex(lab.LineageError, "external reservation"):
+            self.prepare("accept",a,b)
+        self.assertEqual(self.state()["events"],0)
 
     def test_trial_index_tamper_blocks_evidence(self):
         a,b=self.pair()
