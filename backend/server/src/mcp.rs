@@ -116,7 +116,7 @@ fn parse_reply(body: &str, mime: &str, rpc_id: &Value) -> JResult<Value> {
     Err("MCP_RPC_MISSING_FINAL_RESPONSE".into())
 }
 
-pub fn send(
+fn send(
     contract: &McpContract,
     grant: &Delegation,
     call: &jani_mcp::AuthorizedCall,
@@ -125,6 +125,8 @@ pub fn send(
     // Never use caller-selected endpoints or cross-host redirects.
     // No automatic retries: a timeout after prepare is ambiguous.
     let client = crate::http::client_builder()
+        .no_proxy()
+        .retry(reqwest::retry::never())
         .timeout(RPC_TIMEOUT)
         .build()
         .map_err(|_| "MCP_HTTP_CLIENT_UNAVAILABLE")?;
@@ -220,6 +222,63 @@ fn verified_release(
     Ok(verified)
 }
 
+// Trust domains are independently provisioned. Reject key-material reuse
+// across contract, delegation and receipt domains, even under another ID.
+fn verify_signing_domains(cfg: &Config, contract: &McpContract, grant: &Delegation) -> JResult<()> {
+    let mut keys = std::collections::BTreeSet::new();
+    for domain in [&cfg.mcp_contract_keys, &cfg.mcp_delegation_keys, &cfg.mcp_receipt_keys] {
+        for spec in domain {
+            let (_, key) = jani_core::crypto::parse_key_spec(spec)?;
+            if !keys.insert(key.to_bytes()) {
+                return Err("MCP_TRUST_DOMAIN_KEY_REUSE".into());
+            }
+        }
+    }
+    let contract_sig = contract.signature.as_ref().ok_or("CONTRACT_SIGNATURE_MISSING")?;
+    let grant_sig = grant.signature.as_ref().ok_or("DELEGATION_SIGNATURE_MISSING")?;
+    jani_core::crypto::verify_signature_with_revoked(
+        &cfg.mcp_contract_keys, &cfg.revoked_keys, &contract_sig.key_id,
+        &contract.signing_bytes()?, &contract_sig.value,
+    )?;
+    jani_core::crypto::verify_signature_with_revoked(
+        &cfg.mcp_delegation_keys, &cfg.revoked_keys, &grant_sig.key_id,
+        &grant.signing_bytes()?, &grant_sig.value,
+    )?;
+    Ok(())
+}
+
+fn verify_receipt_not_revoked(cfg: &Config, response: &Value) -> JResult<()> {
+    let receipt: jani_mcp::ResponseReceipt = serde_json::from_value(
+        response["result"]["_meta"][jani_mcp::RECEIPT_META].clone(),
+    ).map_err(|_| "MCP_RECEIPT_MALFORMED")?;
+    let sig = receipt.signature.as_ref().ok_or("MCP_RECEIPT_UNSIGNED")?;
+    jani_core::crypto::verify_signature_with_revoked(
+        &cfg.mcp_receipt_keys, &cfg.revoked_keys, &sig.key_id, &receipt.signing_bytes()?, &sig.value,
+    )
+}
+
+fn require_live_authority(cfg: &Config, who: &identity::VerifiedIdentity, grant: &Delegation) -> JResult<()> {
+    let now = now_unix();
+    if who.expires_at.is_none_or(|expiry| expiry <= now) || grant.expires_at <= now {
+        return Err("MCP_AUTHORITY_EXPIRED".into());
+    }
+    if !matches!(jani_core::kill::is_killed(&cfg.state_dir, &who.tenant), Ok(None)) {
+        return Err("MCP_EXECUTION_HALTED".into());
+    }
+    Ok(())
+}
+
+fn invocation_key(contract: &McpContract, call: &jani_mcp::AuthorizedCall) -> JResult<String> {
+    // Exclude renewable credentials, agent labels and contract revisions:
+    // rotating those cannot reset a logical task's exact request fence.
+    let value = json!({
+        "tenant":call.tenant,"task":call.task_id,"server":call.server_id,
+        "audience":contract.server.audience,"operation":call.operation,
+        "resource":call.resource,"arguments":call.arguments,
+    });
+    Ok(sha256_hex(&jani_core::crypto::canonical_json(&value)?))
+}
+
 pub fn command(cfg: &Config) -> JResult<Value> {
     let result = command_inner(cfg);
     if let Err(error) = &result {
@@ -270,6 +329,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     };
     contract.verify(ctx.contract_keys)?;
     delegation.verify(&ctx, &contract.server)?;
+    verify_signing_domains(cfg, &contract, &delegation)?;
     if sub == "verify" {
         return Ok(json!({
             "valid":true,"server":contract.server.id,"operations":contract.operations.keys().collect::<Vec<_>>(),
@@ -295,6 +355,12 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     if spec.mode == Mode::UserCommit {
         return Err("USER_COMMIT_REQUIRED: final submission cannot be performed by Jani".into());
     }
+    let args = json_file(
+        cfg.mcp_input_path
+            .as_deref()
+            .ok_or("CONTRACT_ARGUMENTS_MISSING: --mcp-arguments")?,
+        MAX_ARGS,
+    )?;
     let engine = PolicyEngine::load(cfg)?;
     let effect = if spec.mode == Mode::Read {
         Effect::Read
@@ -315,7 +381,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         } else {
             RiskTier::R2
         },
-        arguments_digest: sha256_hex(format!("{op}:{resource}").as_bytes()),
+        arguments_digest: sha256_hex(&jani_core::crypto::canonical_json(&args)?),
         idempotency_key: None,
     };
     if engine.evaluate(cfg, &request).decision != Decision::Permit {
@@ -323,12 +389,6 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
             "PERMISSION_DENIED: organization policy did not authorize MCP operation".into(),
         );
     }
-    let args = json_file(
-        cfg.mcp_input_path
-            .as_deref()
-            .ok_or("CONTRACT_ARGUMENTS_MISSING: --mcp-arguments")?,
-        MAX_ARGS,
-    )?;
     // No secrets can enter the MCP request through arguments. An organizational
     // source classification is a floor; detected PII may elevate it.
     let data_policy = engine.data_policy();
@@ -382,6 +442,8 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
                 .ok_or("CONTRACT_RESPONSE_MISSING: --mcp-response")?,
             MAX_JSON,
         )?;
+        require_live_authority(cfg, &identity, &delegation)?;
+        verify_receipt_not_revoked(cfg, &response)?;
         let result = verified_release(
             &governance,
             &contract,
@@ -393,14 +455,22 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         audit(cfg, &action, true, "MCP_RESPONSE_VERIFIED_OFFLINE")?;
         return Ok(result);
     }
-    // Prior durable audit is mandatory before network access, including prepare.
-    audit(cfg, &action, true, "MCP_REQUEST_AUTHORIZED_INTENT")?;
     let token = token_file(
         cfg.mcp_token_path
             .as_deref()
             .ok_or("MCP_OAUTH_TOKEN_REQUIRED: --mcp-token-file")?,
     )?;
+    // Reserve the logical invocation before transport. No automatic retry,
+    // even after a timeout or a differently signed delegation for the same effect.
+    let effect_key = invocation_key(&contract, &call)?;
+    let mut ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
+    require_live_authority(cfg, &identity, &delegation)?;
+    audit(cfg, &action, true, "MCP_REQUEST_AUTHORIZED_INTENT")?;
+    ledger.reserve(&effect_key, &call.request_digest)?;
+    require_live_authority(cfg, &identity, &delegation)?;
     let response = send(&contract, &delegation, &call, &token)?;
+    require_live_authority(cfg, &identity, &delegation)?;
+    verify_receipt_not_revoked(cfg, &response)?;
     let result = verified_release(
         &governance,
         &contract,
@@ -410,6 +480,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         &cfg.mcp_receipt_keys,
     )?;
     audit(cfg, &action, true, "MCP_RESPONSE_VERIFIED")?;
+    ledger.verified(&effect_key, &call.request_digest)?;
     Ok(result)
 }
 
