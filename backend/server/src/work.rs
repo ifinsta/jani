@@ -57,6 +57,7 @@ pub struct Task {
     pub attempts: u64,
     interruptions: u64,
     resume_on_claim: bool,
+    finalization_only: bool,
     delivery_generation: u64,
     pub created: u64,
     pub updated: u64,
@@ -102,6 +103,7 @@ impl Task {
             "repairRounds": self.repair_rounds, "status": self.status,
             "attempts": self.attempts, "interruptions": self.interruptions,
             "resumeOnClaim": self.resume_on_claim,
+            "finalizationOnly": self.finalization_only,
             "deliveryGeneration": self.delivery_generation,
             "created": self.created, "updated": self.updated,
             "leaseUntil": self.lease_until_ms.div_ceil(1000),
@@ -160,6 +162,7 @@ impl Task {
             }),
             resume_on_claim: field(v, "resumeOnClaim")?
                 .unwrap_or_else(|| history.iter().any(|(_, event)| retried(event))),
+            finalization_only: field(v, "finalizationOnly")?.unwrap_or_else(|| history.iter().any(|(_, event)| event.starts_with("lease of ") && event.ends_with(" expired; back in the queue"))),
             delivery_generation: field(v, "deliveryGeneration")?.unwrap_or_default(),
             created: field(v, "created")??,
             updated: field(v, "updated")?.unwrap_or_default(),
@@ -263,6 +266,7 @@ pub fn add(
             attempts: 0,
             interruptions: 0,
             resume_on_claim: false,
+            finalization_only: false,
             delivery_generation: 0,
             created: created_ms,
             updated: now,
@@ -313,6 +317,7 @@ fn expire(state: &Path, task: &mut Task) -> JResult<()> {
     if has_finalization(state, task)? {
         task.status = "queued".into();
         task.resume_on_claim = true;
+        task.finalization_only = true;
         task.note("lease expired; sealed finalization recovery only");
     } else {
         task.status = "uncertain".into();
@@ -366,6 +371,20 @@ fn claim(state: &Path, owner: &str, lease: u64, deferred: &HashSet<String>) -> J
                 scan.issues
                     .insert(format!("task {id} changed during queue scan"));
                 continue;
+            }
+            if task.finalization_only {
+                match has_finalization(state, &task) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        task.status = "uncertain".into();
+                        task.error = Some("finalization evidence missing; execution quarantined".into());
+                        task.clear_lease();
+                        task.note("missing finalization; execution quarantined");
+                        scan.observe(write(state, &task));
+                        continue;
+                    }
+                    Err(e) => { scan.issues.insert(e); continue; }
+                }
             }
             let accept = match acceptance(&task.accept) {
                 Ok(accept) => accept,
@@ -535,6 +554,10 @@ pub fn retry(state: &Path, id: &str) -> JResult<Task> {
         }
         let unfinished = task.status == "cancelled" || task.outcome.is_none();
         let resume_finalization = unfinished && has_finalization(state, &task)?;
+        if task.finalization_only && !resume_finalization {
+            return Err("missing sealed finalization; source reconciliation required".into());
+        }
+        task.finalization_only = resume_finalization;
         task.status = "queued".into();
         if !resume_finalization {
             next_delivery_generation(&mut task)?;
@@ -649,7 +672,7 @@ fn process(
                 }
             }
         };
-        let result = deliver::deliver_with_guard(cfg, catalog, &spec, None, &check_claim);
+        let result = deliver::deliver_with_guard(cfg, catalog, &spec, None, &check_claim, task.finalization_only);
         drop(stop);
         let renewal = renewer
             .join()
@@ -756,6 +779,7 @@ pub fn summary(t: &Task) -> Value {
         "id": t.id, "status": t.status, "outcome": t.outcome, "attempts": t.attempts,
         "interruptions": t.interruptions,
         "reconciliationRequired": t.status == "uncertain",
+        "finalizationOnly": t.finalization_only,
         "independentlyCertified": false,
         "safeToAutoReplay": false,
         "branch": t.branch, "commit": t.commit, "report": t.report, "error": t.error,
