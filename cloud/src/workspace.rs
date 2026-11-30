@@ -1123,6 +1123,19 @@ mod tests {
     }
 
     #[test]
+    fn production_refuses_development_isolation_plan() {
+        let s = settings(&std::env::temp_dir());
+        let plan = Plan {
+            sandbox: Sandbox::Off,
+            isolated_net: false,
+            egress: Arc::new(Allow::default()),
+            cgroups: None,
+            notes: vec![],
+        };
+        assert!(s.require_production(&plan).is_err());
+    }
+
+    #[test]
     fn no_isolation_is_refused_unless_explicitly_allowed() {
         let dir = std::env::temp_dir();
         let s = settings(&dir);
@@ -1236,6 +1249,11 @@ mod tests {
             50000,
             "stable per person"
         );
+        std::fs::write(dir.join("uids/ccc"), a.to_string()).unwrap();
+        assert!(m.uid_for(50000, "ddd").await.is_err(), "duplicate mapping refused");
+        std::fs::remove_file(dir.join("uids/ccc")).unwrap();
+        std::fs::write(dir.join("uids/next"), "0").unwrap();
+        assert!(m.uid_for(50000, "ddd").await.is_err(), "rollback refused");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
