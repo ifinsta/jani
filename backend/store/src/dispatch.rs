@@ -135,6 +135,9 @@ impl DispatchStore {
             tenant TEXT NOT NULL, department TEXT NOT NULL, principal TEXT NOT NULL,
             role TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY(tenant,department,principal));
+        CREATE TABLE IF NOT EXISTS tenant_offboarding(
+            tenant TEXT NOT NULL, principal TEXT NOT NULL,
+            PRIMARY KEY(tenant,principal));
         CREATE TABLE IF NOT EXISTS lease(
             tenant TEXT NOT NULL,task TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,
             maker TEXT NOT NULL,approver TEXT,evidence TEXT,PRIMARY KEY(tenant,task));
@@ -160,13 +163,23 @@ impl DispatchStore {
         if ![tenant, department, principal].iter().all(|v| id(v)) {
             return Err("invalid member".into());
         }
-        self.db
-            .execute(
-                "INSERT INTO member(tenant,department,principal,role) VALUES(?1,?2,?3,?4)",
-                params![tenant, department, principal, role.name()],
+        let tx = self.tx()?;
+        let offboarded: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tenant_offboarding WHERE tenant=?1 AND principal=?2)",
+                params![tenant, principal],
+                |r| r.get(0),
             )
             .map_err(sql)?;
-        Ok(())
+        if offboarded {
+            return Err("principal offboarded from tenant".into());
+        }
+        tx.execute(
+            "INSERT INTO member(tenant,department,principal,role) VALUES(?1,?2,?3,?4)",
+            params![tenant, department, principal, role.name()],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
     /// Offline privileged enrollment. No email, display name, or role claim
     /// is used. A disabled membership cannot be silently re-enrolled.
@@ -341,6 +354,56 @@ impl DispatchStore {
         .map_err(sql)?;
         tx.commit().map_err(sql)
     }
+    /// Privileged organisation offboarding; never exposed to an agent or browser.
+    /// The durable tombstone also blocks enrollment into a new department.
+    /// Repeating a completed offboarding is safe and returns zero changed rows.
+    /// Claimed intents and running work are not cancelled by this method.
+    pub fn offboard_identity(
+        &mut self,
+        tenant: &str,
+        identity: (&str, &str, &str),
+    ) -> Result<usize> {
+        if !id(tenant) {
+            return Err("invalid tenant".into());
+        }
+        let principal = principal_ref(identity.0, identity.1, identity.2)?;
+        let tx = self.tx()?;
+        let known: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM member WHERE tenant=?1 AND principal=?2)",
+                params![tenant, principal],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if !known {
+            return Err("unknown tenant member".into());
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO tenant_offboarding(tenant,principal) VALUES(?1,?2)",
+            params![tenant, principal],
+        )
+        .map_err(sql)?;
+        let changed = tx
+            .execute(
+                "UPDATE member SET enabled=0 WHERE tenant=?1 AND principal=?2 AND enabled=1",
+                params![tenant, principal],
+            )
+            .map_err(sql)?;
+        tx.execute(
+            "UPDATE session_intent SET state='revoked'
+             WHERE tenant=?1 AND state='issued'
+             AND (principal=?2 OR EXISTS (
+                  SELECT 1 FROM lease
+                  WHERE lease.tenant=session_intent.tenant
+                    AND lease.task=session_intent.task
+                    AND (lease.maker=?2 OR lease.approver=?2)))",
+            params![tenant, principal],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(changed)
+    }
+
     fn tx(&mut self) -> Result<Transaction<'_>> {
         self.db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -869,6 +932,40 @@ mod dashboard_tests {
             .enroll_identity("bank-a", "risk", (ISS, RP, "subject"), Role::Manager)
             .is_err());
     }
+    #[test]
+    fn organisation_offboarding_is_durable_idempotent_and_tenant_scoped() {
+        let temp = Temp::new();
+        let path = temp.0.join("dispatch.sqlite");
+        let mut db = DispatchStore::open(&path).unwrap();
+        let identity = (ISS, RP, "subject");
+        let p = enroll(&mut db, "bank-a", "risk", "subject", Role::Manager);
+        enroll(&mut db, "bank-a", "sales", "subject", Role::Auditor);
+        enroll(&mut db, "bank-b", "risk", "subject", Role::Operator);
+        let other = enroll(&mut db, "bank-a", "risk", "other", Role::Operator);
+        assert!(db
+            .offboard_identity("bank-a", (ISS, "other-rp", "subject")).is_err());
+        assert!(db
+            .offboard_identity("../bank-a", identity).is_err());
+        assert_eq!(db.offboard_identity("bank-a", identity).unwrap(), 2);
+        assert_eq!(db.offboard_identity("bank-a", identity).unwrap(), 0);
+        drop(db);
+        let mut db = DispatchStore::open(&path).unwrap();
+        assert_eq!(
+            db.memberships(&p).unwrap(),
+            vec![MembershipSummary {
+                tenant: "bank-b".into(),
+                department: "risk".into(),
+                role: Role::Operator
+            }]
+        );
+        assert_eq!(db.memberships(&other).unwrap().len(), 1);
+        assert!(db
+            .enroll_identity("bank-a", "new", identity, Role::Manager).is_err());
+        assert!(db.provision("bank-a", "new", &p, Role::Manager).is_err());
+        assert!(db
+            .enroll_identity("bank-b", "new", identity, Role::Manager).is_ok());
+    }
+
     #[test]
     fn dashboard_scope_owner_redaction_and_paging() {
         let temp = Temp::new();
