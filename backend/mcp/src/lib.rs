@@ -180,8 +180,10 @@ impl McpContract {
         if self.operations.is_empty() || self.operations.len() > 128 {
             return Err("CONTRACT_OPERATIONS_INVALID".into());
         }
+        let mut tools = std::collections::BTreeSet::new();
         for (name, operation) in &self.operations {
-            if !identifier(name)
+            if !tools.insert(&operation.tool)
+                || !identifier(name)
                 || !identifier(&operation.tool)
                 || operation.required_roles.is_empty()
                 || operation.required_entitlements.is_empty()
@@ -254,12 +256,14 @@ impl Delegation {
             || self.entitlements.is_empty()
             || self.resources.is_empty()
             || self.operations.is_empty()
+            || [self.roles.len(), self.entitlements.len(), self.resources.len(), self.operations.len()]
+                .iter().any(|count| *count > 128)
             || self.roles.iter().any(|x| !identifier(x))
             || self.entitlements.iter().any(|x| !identifier(x))
             || self
                 .resources
                 .iter()
-                .any(|x| x.is_empty() || x.len() > 180 || x.contains('*'))
+                .any(|x| x.is_empty() || x.len() > 180 || x.contains('*') || x.chars().any(char::is_control))
             || self.operations.iter().any(|x| !identifier(x))
         {
             return Err("DELEGATION_ENTITLEMENT_PROOF_MISSING".into());
@@ -421,7 +425,7 @@ pub fn authorize(
     if object.get("resource").and_then(Value::as_str) != Some(resource) {
         return Err("CONTRACT_RESOURCE_ARGUMENT_MISMATCH".into());
     }
-    if resource.is_empty() || resource.len() > 180 || resource.contains('*') {
+    if resource.is_empty() || resource.len() > 180 || resource.contains('*') || resource.chars().any(char::is_control) {
         return Err("CONTRACT_RESOURCE_INVALID".into());
     }
     let mut call = AuthorizedCall {
@@ -692,6 +696,15 @@ mod tests {
             Classification::Internal,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn contract_rejects_tool_alias_between_read_and_user_commit() {
+        let (mut contract, _) = sample();
+        let commit_tool = contract.operations["records.update"].tool.clone();
+        contract.operations.get_mut("organization.news.read").unwrap().tool = commit_tool;
+        resign_contract(&mut contract);
+        assert!(contract.verify(&trust(0x11, "contract")).is_err());
     }
 
     #[test]
