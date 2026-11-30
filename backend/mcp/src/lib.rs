@@ -289,47 +289,76 @@ fn schema_is_closed(value: &Value, depth: usize) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
     };
-    if obj.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "type"
-                | "properties"
-                | "required"
-                | "additionalProperties"
-                | "items"
-                | "enum"
-                | "minimum"
-                | "maximum"
-        )
-    }) {
+    let Some(kind) = obj.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    let allowed = match kind {
+        "object" => &["type", "properties", "required", "additionalProperties", "enum"][..],
+        "array" => &["type", "items", "enum"][..],
+        "integer" | "number" => &["type", "minimum", "maximum", "enum"][..],
+        "string" | "boolean" | "null" => &["type", "enum"][..],
+        _ => return false,
+    };
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
         return false;
     }
-    if let Some(properties) = obj.get("properties") {
-        let Some(props) = properties.as_object() else {
+    if let Some(values) = obj.get("enum") {
+        let Some(values) = values.as_array() else {
             return false;
         };
-        if props.len() > 64 || props.values().any(|v| !schema_is_closed(v, depth + 1)) {
+        if values.is_empty() || values.len() > 128 {
+            return false;
+        }
+        let mut typed = value.clone();
+        typed.as_object_mut().unwrap().remove("enum");
+        if values.iter().any(|v| jani_core::schema::validate(v, &typed).is_err()) {
             return false;
         }
     }
-    if let Some(items) = obj.get("items") {
-        if !schema_is_closed(items, depth + 1) {
-            return false;
+    match kind {
+        "object" => {
+            let Some(props) = obj.get("properties").and_then(Value::as_object) else {
+                return false;
+            };
+            if obj.get("additionalProperties") != Some(&Value::Bool(false))
+                || props.len() > 64
+                || props.values().any(|v| !schema_is_closed(v, depth + 1))
+            {
+                return false;
+            }
+            if let Some(required) = obj.get("required") {
+                let Some(required) = required.as_array() else {
+                    return false;
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                if required.iter().any(|v| {
+                    v.as_str().is_none_or(|s| !props.contains_key(s) || !seen.insert(s))
+                }) {
+                    return false;
+                }
+            }
         }
-    }
-    if let Some(required) = obj.get("required") {
-        if required
-            .as_array()
-            .is_none_or(|r| r.iter().any(|v| !v.is_string()))
-        {
-            return false;
+        "array" => {
+            if !obj.get("items").is_some_and(|v| schema_is_closed(v, depth + 1)) {
+                return false;
+            }
         }
-    }
-    if obj
-        .get("additionalProperties")
-        .is_some_and(|v| v != &Value::Bool(false))
-    {
-        return false;
+        "integer" | "number" => {
+            for name in ["minimum", "maximum"] {
+                if obj.get(name).is_some_and(|v| v.as_f64().is_none()) {
+                    return false;
+                }
+            }
+            if let (Some(min), Some(max)) = (
+                obj.get("minimum").and_then(Value::as_f64),
+                obj.get("maximum").and_then(Value::as_f64),
+            ) {
+                if min > max {
+                    return false;
+                }
+            }
+        }
+        _ => {}
     }
     true
 }
@@ -663,6 +692,26 @@ mod tests {
             Classification::Internal,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn strict_schema_rejects_untyped_nested_and_malformed_constraints() {
+        for schema in [
+            json!({}),
+            json!({"type":"object","properties":{}}),
+            json!({"type":"object","properties":{"nested":{}},"additionalProperties":false}),
+            json!({"type":"array"}),
+            json!({"type":"string","enum":"not-an-array"}),
+            json!({"type":"integer","minimum":"1"}),
+            json!({"type":"integer","minimum":10,"maximum":1}),
+            json!({"type":"object","properties":{},"additionalProperties":false,"required":["unknown"]}),
+        ] {
+            assert!(!schema_is_closed(&schema, 0), "{schema}");
+        }
+        let valid = json!({"type":"object","properties":{"nested":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer","minimum":1}},"required":["n"],"additionalProperties":false}}},"required":["nested"],"additionalProperties":false});
+        assert!(schema_is_closed(&valid, 0));
+        assert!(jani_core::schema::validate(&json!({"nested":[{"n":1}]}), &valid).is_ok());
+        assert!(jani_core::schema::validate(&json!({"nested":[{"n":1,"extra":true}]}), &valid).is_err());
     }
 
     #[test]
