@@ -374,11 +374,15 @@ fn command_matches_argv(pattern: &str, argv: &[String], restrictive: bool) -> bo
     if pattern == "*" {
         return true;
     }
-    let (pattern, colon_prefix) = pattern
+    let colon_prefix = pattern
+        .strip_suffix(":*")
+        .or_else(|| pattern.strip_suffix(" *"))
+        .is_some_and(|prefix| !prefix.contains('*'));
+    let (pattern, colon_suffix) = pattern
         .strip_suffix(":*")
         .map_or((pattern, false), |prefix| (prefix, true));
     let mut tokens: Vec<&str> = pattern.split_whitespace().collect();
-    if colon_prefix {
+    if colon_suffix {
         tokens.push("*");
     }
     if restrictive && tokens.last().is_some_and(|token| token.starts_with("--")) {
@@ -421,10 +425,7 @@ fn command_matches_argv(pattern: &str, argv: &[String], restrictive: bool) -> bo
 
 #[cfg(test)]
 fn command_matches(pattern: &str, line: &str) -> bool {
-    let argv = line
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    let argv = line.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     command_matches_argv(pattern, &argv, false)
 }
 
