@@ -69,12 +69,19 @@ const FORWARD_RESPONSE: [HeaderName; 6] = [
 
 async fn call(
     socket: &Path,
+    expected_uid: Option<u32>,
     request: hyper::Request<Full<Bytes>>,
 ) -> Result<(StatusCode, HeaderMap, Bytes), String> {
     let work = async {
         let stream = UnixStream::connect(socket)
             .await
             .map_err(|e| format!("connect: {e}"))?;
+        if let Some(uid) = expected_uid {
+            let peer = stream.peer_cred().map_err(|_| "cannot verify workspace peer identity".to_string())?;
+            if peer.uid() != uid {
+                return Err("workspace peer identity mismatch".to_string());
+            }
+        }
         let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|e| format!("handshake: {e}"))?;
@@ -166,7 +173,7 @@ pub async fn forward(app: &App, sub: &str, req: Request) -> Response {
         )
             .into_response();
     };
-    let (status, headers, body) = match call(&endpoint.socket, request).await {
+    let (status, headers, body) = match call(&endpoint.socket, endpoint.expected_uid, request).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, "workspace did not answer");
