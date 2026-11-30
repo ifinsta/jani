@@ -240,3 +240,20 @@ live MCP/OAuth conformance, provenance-aware result handling and independent
 runtime verification. Direct MCP access in the model's tool palette
 remains disabled: signed results are data, not instructions or authority.
 The managed cloud profile still cannot launch workers.
+
+
+## Phase 9: independent clearance hardening
+
+The clearance author, signing reviewer and accepting authenticated human must
+be distinct identifiers for review acceptance. The CLI checks configured key
+revocations, identity/clearance expiry and the local kill switch. The nonce
+reservation is durably synchronized on Unix before returning acceptance.
+The expected context and public trust roots must be independently provisioned
+by the host; CLI flags alone are not an immutable trust boundary.
+
+A verified clearance is a signed claim, not evidence that Jani independently
+ran the tests. The result explicitly reports artifactEvidenceVerified=false
+and outcomeVerified=false. The clearance path does not commit, publish,
+or mutate a native dispatch assignment. Independent artifact validation,
+immutable acceptance baselines, and an authority-backed dispatch acceptance
+transaction remain release gates.
