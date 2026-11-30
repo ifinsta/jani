@@ -462,21 +462,46 @@ mod tests {
         let mut db = DispatchStore::open(&tmp.db()).unwrap();
         let (_, _, operator, _) = setup(&mut db, "T1");
         let signed = assertion(&operator, 150);
-        db.issue_session(issue("offboard-op", "T1", "operator-T1", &operator, &signed), 102)
-            .unwrap();
+        db.issue_session(
+            issue("offboard-op", "T1", "operator-T1", &operator, &signed),
+            102,
+        )
+        .unwrap();
         let (_, checker, other, _) = setup(&mut db, "T2");
         let signed = assertion(&other, 150);
-        db.issue_session(issue("offboard-checker", "T2", "operator-T2", &other, &signed), 102)
-            .unwrap();
+        db.issue_session(
+            issue("offboard-checker", "T2", "operator-T2", &other, &signed),
+            102,
+        )
+        .unwrap();
         db.enroll_identity("bank-a", "sales", (ISS, RP, "supervisor-T2"), Role::Auditor)
             .unwrap();
-        db.enroll_identity("bank-b", "risk", (ISS, RP, "supervisor-T2"), Role::Supervisor)
-            .unwrap();
-        assert_eq!(db.offboard_identity("bank-a", (ISS, RP, "operator-T1")).unwrap(), 1);
+        db.enroll_identity(
+            "bank-b",
+            "risk",
+            (ISS, RP, "supervisor-T2"),
+            Role::Supervisor,
+        )
+        .unwrap();
+        assert_eq!(
+            db.offboard_identity("bank-a", (ISS, RP, "operator-T1"))
+                .unwrap(),
+            1
+        );
         assert_eq!(db.pending_session("offboard-op").unwrap().state, "revoked");
-        assert_eq!(db.pending_session("offboard-checker").unwrap().state, "issued");
-        assert_eq!(db.offboard_identity("bank-a", (ISS, RP, "supervisor-T2")).unwrap(), 2);
-        assert_eq!(db.pending_session("offboard-checker").unwrap().state, "revoked");
+        assert_eq!(
+            db.pending_session("offboard-checker").unwrap().state,
+            "issued"
+        );
+        assert_eq!(
+            db.offboard_identity("bank-a", (ISS, RP, "supervisor-T2"))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.pending_session("offboard-checker").unwrap().state,
+            "revoked"
+        );
         assert!(db.claim_session("offboard-op", HASH, 103).is_err());
         assert!(db.claim_session("offboard-checker", HASH, 103).is_err());
         assert_eq!(db.memberships(&checker).unwrap()[0].tenant, "bank-b");

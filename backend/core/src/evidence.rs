@@ -17,7 +17,14 @@ pub fn receipt_with_verifier_keys(
 ) -> Result<Value, String> {
     let events = journal::read_verified_events(&state_dir.join(journal::JOURNAL_FILE))?;
     let mut out = receipt_from_verified_events(&events, run_id)?;
-    attach_run_certification(state_dir, &events, run_id, verifier_keys, revoked_keys, &mut out)?;
+    attach_run_certification(
+        state_dir,
+        &events,
+        run_id,
+        verifier_keys,
+        revoked_keys,
+        &mut out,
+    )?;
     let Some(task_id) = out.get("taskId").and_then(Value::as_str).map(str::to_owned) else {
         return Ok(out);
     };
@@ -44,7 +51,10 @@ pub fn receipt_with_verifier_keys(
             map.insert("verificationSigned".into(), json!(vr.signature.is_some()));
             map.insert("verificationReceipt".into(), json!(vr));
             if verifier_keys.is_empty() {
-                map.insert("verificationUnverifiedReason".into(), json!("legacy receipt has no run binding"));
+                map.insert(
+                    "verificationUnverifiedReason".into(),
+                    json!("legacy receipt has no run binding"),
+                );
                 map.insert(
                     "legacyVerificationUnverifiedReason".into(),
                     json!("no --verifier-key configured to verify receipt signature"),
@@ -56,7 +66,7 @@ pub fn receipt_with_verifier_keys(
                         map.insert("verificationUnverifiedReason".into(), json!("legacy task receipt does not bind the exact run, source or acceptance baseline"));
                     }
                     Err(err) => {
-                            map.insert("verificationError".into(), json!(err));
+                        map.insert("verificationError".into(), json!(err));
                     }
                 }
             }
@@ -108,12 +118,16 @@ impl RunCertification {
 }
 
 fn digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A digest-derived filename never embeds an untrusted run ID.
 pub fn certification_path(state: &Path, run: &str) -> std::path::PathBuf {
-    state.join("run-certifications").join(format!("{}.json", types::sha256_hex(run.as_bytes())))
+    state
+        .join("run-certifications")
+        .join(format!("{}.json", types::sha256_hex(run.as_bytes())))
 }
 
 fn attach_run_certification(
@@ -134,32 +148,58 @@ fn attach_run_certification(
         return Err("invalid run certification file".into());
     }
     let mut bytes = Vec::new();
-    fs::File::open(path).map_err(|_| "cannot open run certification")?
-        .take(64 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| "cannot read run certification")?;
+    fs::File::open(path)
+        .map_err(|_| "cannot open run certification")?
+        .take(64 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read run certification")?;
     if bytes.len() > 64 * 1024 {
         return Err("run certification exceeds size limit".into());
     }
-    let cert: RunCertification = serde_json::from_slice(&bytes).map_err(|_| "invalid run certification")?;
+    let cert: RunCertification =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid run certification")?;
     let now = types::now_unix();
     let run_events: Vec<_> = events.iter().filter(|e| e.run_id == run).collect();
     let last = run_events.last().ok_or("missing run events")?;
-    let independent = !cert.reviewer.is_empty() && cert.reviewer.len() <= 128
-        && !run_events.iter().any(|e| e.actor_id == cert.reviewer || e.worker_id == cert.reviewer);
+    let independent = !cert.reviewer.is_empty()
+        && cert.reviewer.len() <= 128
+        && !run_events
+            .iter()
+            .any(|e| e.actor_id == cert.reviewer || e.worker_id == cert.reviewer);
     let valid = cert.version == "jani.run-certification/v1"
-        && cert.tenant == last.tenant_id && cert.task == last.task_id && cert.run == run
+        && cert.tenant == last.tenant_id
+        && cert.task == last.task_id
+        && cert.run == run
         && cert.journal_tail == last.event_digest
         && out["modelStatus"] == "recorded_model_complete"
         && independent
-        && [&cert.journal_tail, &cert.source_sha256, &cert.acceptance_sha256, &cert.runtime_sha256, &cert.regression_sha256].iter().all(|s| digest(s))
-        && cert.checks_executed > 0 && cert.checks_executed == cert.checks_passed
+        && [
+            &cert.journal_tail,
+            &cert.source_sha256,
+            &cert.acceptance_sha256,
+            &cert.runtime_sha256,
+            &cert.regression_sha256,
+        ]
+        .iter()
+        .all(|s| digest(s))
+        && cert.checks_executed > 0
+        && cert.checks_executed == cert.checks_passed
         && cert.issued_at >= last.timestamp
-        && cert.issued_at <= now && cert.expires_at > now
+        && cert.issued_at <= now
+        && cert.expires_at > now
         && cert.expires_at.saturating_sub(cert.issued_at) <= 86_400;
-    let verified = valid && cert.signature.as_ref().is_some_and(|sig| {
-        sig.key_id == cert.reviewer && crate::crypto::verify_signature_with_revoked(
-            keys, revoked, &sig.key_id, &cert.signing_bytes().unwrap_or_default(), &sig.value,
-        ).is_ok()
-    });
+    let verified = valid
+        && cert.signature.as_ref().is_some_and(|sig| {
+            sig.key_id == cert.reviewer
+                && crate::crypto::verify_signature_with_revoked(
+                    keys,
+                    revoked,
+                    &sig.key_id,
+                    &cert.signing_bytes().unwrap_or_default(),
+                    &sig.value,
+                )
+                .is_ok()
+        });
     out["runCertificationPresent"] = json!(true);
     out["independentAttestationVerified"] = json!(verified);
     // The signed artifact digests are reviewer assertions. This reader has
@@ -281,28 +321,50 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let mut journal = Journal::open(&root).unwrap();
         for run in ["run-a", "run-b"] {
-            journal.record(EventInput {
-                tenant_id: "tenant", task_id: "task", run_id: run,
-                invocation_id: "run", actor_id: "worker", worker_id: "worker",
-                action: "agent.run", resource_digest: "digest", decision: "completed",
-                reason_code: "fixture", policy_revision: "runtime", approval_id: None,
-                sandbox_receipt_id: None, data_classification: Classification::Internal,
-            }).unwrap();
+            journal
+                .record(EventInput {
+                    tenant_id: "tenant",
+                    task_id: "task",
+                    run_id: run,
+                    invocation_id: "run",
+                    actor_id: "worker",
+                    worker_id: "worker",
+                    action: "agent.run",
+                    resource_digest: "digest",
+                    decision: "completed",
+                    reason_code: "fixture",
+                    policy_revision: "runtime",
+                    approval_id: None,
+                    sandbox_receipt_id: None,
+                    data_classification: Classification::Internal,
+                })
+                .unwrap();
         }
         drop(journal);
         let events = journal::read_verified_events(&root.join(journal::JOURNAL_FILE)).unwrap();
         let observed = receipt_from_verified_events(&events, "run-a").unwrap();
         let key = SigningKey::from_bytes(&[0x42; 32]);
-        let trust = vec![format!("reviewer:{}", hex::encode(key.verifying_key().to_bytes()))];
+        let trust = vec![format!(
+            "reviewer:{}",
+            hex::encode(key.verifying_key().to_bytes())
+        )];
         let now = types::now_unix();
         let mut cert = RunCertification {
-            version: "jani.run-certification/v1".into(), tenant: "tenant".into(),
-            task: "task".into(), run: "run-a".into(),
+            version: "jani.run-certification/v1".into(),
+            tenant: "tenant".into(),
+            task: "task".into(),
+            run: "run-a".into(),
             journal_tail: observed["lastRunEventDigest"].as_str().unwrap().into(),
-            reviewer: "reviewer".into(), source_sha256: "a".repeat(64),
-            acceptance_sha256: "b".repeat(64), runtime_sha256: "c".repeat(64),
-            regression_sha256: "d".repeat(64), checks_executed: 3, checks_passed: 3,
-            issued_at: now, expires_at: now + 300, signature: None,
+            reviewer: "reviewer".into(),
+            source_sha256: "a".repeat(64),
+            acceptance_sha256: "b".repeat(64),
+            runtime_sha256: "c".repeat(64),
+            regression_sha256: "d".repeat(64),
+            checks_executed: 3,
+            checks_passed: 3,
+            issued_at: now,
+            expires_at: now + 300,
+            signature: None,
         };
         let sign = |cert: &mut RunCertification| {
             cert.signature = Some(types::VerificationSignature {
@@ -313,27 +375,47 @@ mod tests {
         sign(&mut cert);
         let path = certification_path(&root, "run-a");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let save = |cert: &RunCertification| fs::write(&path, serde_json::to_vec(cert).unwrap()).unwrap();
+        let save =
+            |cert: &RunCertification| fs::write(&path, serde_json::to_vec(cert).unwrap()).unwrap();
         save(&cert);
         let result = receipt_with_verifier_keys(&root, "run-a", &trust, &[]).unwrap();
         assert_eq!(result["independentAttestationVerified"], true);
         assert_eq!(result["outcomeVerified"], false);
         let replay = certification_path(&root, "run-b");
         fs::copy(&path, replay).unwrap();
-        assert_eq!(receipt_with_verifier_keys(&root, "run-b", &trust, &[]).unwrap()["independentAttestationVerified"], false);
-        assert_eq!(receipt_with_verifier_keys(&root, "run-a", &trust, &["reviewer".into()]).unwrap()["independentAttestationVerified"], false);
+        assert_eq!(
+            receipt_with_verifier_keys(&root, "run-b", &trust, &[]).unwrap()
+                ["independentAttestationVerified"],
+            false
+        );
+        assert_eq!(
+            receipt_with_verifier_keys(&root, "run-a", &trust, &["reviewer".into()]).unwrap()
+                ["independentAttestationVerified"],
+            false
+        );
         let mut invalid = cert.clone();
         invalid.checks_executed = 0;
         invalid.checks_passed = 0;
         sign(&mut invalid);
         save(&invalid);
-        assert_eq!(receipt_with_verifier_keys(&root, "run-a", &trust, &[]).unwrap()["independentAttestationVerified"], false);
+        assert_eq!(
+            receipt_with_verifier_keys(&root, "run-a", &trust, &[]).unwrap()
+                ["independentAttestationVerified"],
+            false
+        );
         let mut self_review = cert.clone();
         self_review.reviewer = "worker".into();
         sign(&mut self_review);
         save(&self_review);
-        let self_trust = vec![format!("worker:{}", hex::encode(key.verifying_key().to_bytes()))];
-        assert_eq!(receipt_with_verifier_keys(&root, "run-a", &self_trust, &[]).unwrap()["independentAttestationVerified"], false);
+        let self_trust = vec![format!(
+            "worker:{}",
+            hex::encode(key.verifying_key().to_bytes())
+        )];
+        assert_eq!(
+            receipt_with_verifier_keys(&root, "run-a", &self_trust, &[]).unwrap()
+                ["independentAttestationVerified"],
+            false
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

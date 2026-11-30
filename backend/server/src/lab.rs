@@ -225,7 +225,11 @@ fn evaluate(submission: &Submission, keys: &[String], revoked: &[String]) -> JRe
             },
         }));
         baseline_clean &= base.failed == 0 && base.skipped == 0;
-        fixes_failure &= base.failed > 0 && base.skipped == 0 && candidate.failed == 0 && candidate.skipped == 0 && candidate.passed > base.passed;
+        fixes_failure &= base.failed > 0
+            && base.skipped == 0
+            && candidate.failed == 0
+            && candidate.skipped == 0
+            && candidate.passed > base.passed;
         improves_speed &= base.failed == 0
             && candidate.failed == 0
             && base.skipped == 0
@@ -553,6 +557,9 @@ mod tests {
             c.proof.duration_ms = 100;
             c.signature = sign_hex(SECRET, &c.proof.signing_bytes()).unwrap();
         }
-        assert_eq!(evaluate(&s, &roots(), &[]).unwrap()["decision"], "not_proven");
+        assert_eq!(
+            evaluate(&s, &roots(), &[]).unwrap()["decision"],
+            "not_proven"
+        );
     }
 }

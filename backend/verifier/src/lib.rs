@@ -50,7 +50,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })?;
     #[cfg(unix)]
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -307,12 +309,23 @@ pub fn verify_contract(opts: &VerifyOptions<'_>) -> Result<VerificationReceipt, 
         return Err("verification requires explicit acceptance checks".into());
     }
     let mut ids = std::collections::BTreeSet::new();
-    if contract.spec.acceptance_checks.iter().any(|check| check.id.trim().is_empty() || !ids.insert(&check.id)) {
+    if contract
+        .spec
+        .acceptance_checks
+        .iter()
+        .any(|check| check.id.trim().is_empty() || !ids.insert(&check.id))
+    {
         return Err("acceptance check IDs must be unique and nonempty".into());
     }
     // A repository-controlled command must never execute alongside a private
     // signing key. Use an isolated verifier runner and external attestation.
-    if opts.signing_key_path.is_some() && contract.spec.acceptance_checks.iter().any(|check| check.kind == "command") {
+    if opts.signing_key_path.is_some()
+        && contract
+            .spec
+            .acceptance_checks
+            .iter()
+            .any(|check| check.kind == "command")
+    {
         return Err("signed command checks require an independent isolated verifier".into());
     }
     for wp in &contract.spec.write_paths {
@@ -338,7 +351,8 @@ pub fn verify_contract(opts: &VerifyOptions<'_>) -> Result<VerificationReceipt, 
     }
 
     let after = collect_changed_files(&canon_root, opts.credential_env_names)?;
-    let passed = changed_files == after && out_of_scope_files.is_empty() && checks.iter().all(|c| c.passed);
+    let passed =
+        changed_files == after && out_of_scope_files.is_empty() && checks.iter().all(|c| c.passed);
     let mut receipt = VerificationReceipt {
         api_version: "jani.dev/v1alpha1".into(),
         kind: "VerificationReceipt".into(),
@@ -423,23 +437,40 @@ mod tests {
         let key_path = dir.join("verifier.key");
         fs::write(&key_path, "55".repeat(32)).unwrap();
         let check = AcceptanceCheck {
-            id: "duplicate".into(), kind: "file_exists".into(), argv: vec![],
-            path: Some("fixture".into()), pattern: None, limit: None, timeout_secs: None,
+            id: "duplicate".into(),
+            kind: "file_exists".into(),
+            argv: vec![],
+            path: Some("fixture".into()),
+            pattern: None,
+            limit: None,
+            timeout_secs: None,
         };
         let command = AcceptanceCheck {
-            id: "command".into(), kind: "command".into(), argv: vec!["unused-command".into()],
-            path: None, pattern: None, limit: None, timeout_secs: None,
+            id: "command".into(),
+            kind: "command".into(),
+            argv: vec!["unused-command".into()],
+            path: None,
+            pattern: None,
+            limit: None,
+            timeout_secs: None,
         };
         for checks in [vec![], vec![check.clone(), check], vec![command]] {
             let c = contract("task-invalid", &[], checks);
             fs::write(&contract_path, serde_json::to_vec(&c).unwrap()).unwrap();
             let result = verify_contract(&VerifyOptions {
-                root: &repo, state_dir: &state, contract_path: &contract_path,
-                signing_key_path: Some(&key_path), key_id: Some("reviewer"),
-                verifier_id: "reviewer", credential_env_names: &[], out_path: None,
+                root: &repo,
+                state_dir: &state,
+                contract_path: &contract_path,
+                signing_key_path: Some(&key_path),
+                key_id: Some("reviewer"),
+                verifier_id: "reviewer",
+                credential_env_names: &[],
+                out_path: None,
             });
             assert!(result.is_err());
-            assert!(!verification_receipt_path(&state, "task-invalid").unwrap().exists());
+            assert!(!verification_receipt_path(&state, "task-invalid")
+                .unwrap()
+                .exists());
         }
         fs::remove_dir_all(dir).unwrap();
     }

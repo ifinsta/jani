@@ -243,12 +243,16 @@ impl DispatchStore {
         if !digest(principal) || !id(tenant) || !id(department) {
             return Err("invalid membership scope".into());
         }
-        let role: Option<String> = self.db.query_row(
-            "SELECT role FROM member WHERE principal=?1 AND tenant=?2
+        let role: Option<String> = self
+            .db
+            .query_row(
+                "SELECT role FROM member WHERE principal=?1 AND tenant=?2
              AND department=?3 AND enabled=1",
-            params![principal, tenant, department],
-            |row| row.get(0),
-        ).optional().map_err(sql)?;
+                params![principal, tenant, department],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
         role.as_deref().map(Role::parse).transpose()
     }
 
@@ -804,7 +808,8 @@ impl DispatchStore {
         tx.execute(
             "UPDATE lease SET state='uncertain' WHERE tenant=?1 AND task=?2",
             params![scope.0, task],
-        ).map_err(sql)?;
+        )
+        .map_err(sql)?;
         Self::event(&tx, &l.offer, actor, "uncertain", None, now)?;
         tx.commit().map_err(sql)
     }
@@ -949,8 +954,13 @@ mod dashboard_tests {
     #[test]
     fn exact_scope_role_denies_foreign_department_and_revocation() {
         let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
-        let p = db.enroll_identity("org-a", "risk", (ISS, RP, "alice"), Role::Supervisor).unwrap();
-        assert_eq!(db.membership_role(&p, "org-a", "risk").unwrap(), Some(Role::Supervisor));
+        let p = db
+            .enroll_identity("org-a", "risk", (ISS, RP, "alice"), Role::Supervisor)
+            .unwrap();
+        assert_eq!(
+            db.membership_role(&p, "org-a", "risk").unwrap(),
+            Some(Role::Supervisor)
+        );
         assert_eq!(db.membership_role(&p, "org-a", "sales").unwrap(), None);
         assert_eq!(db.membership_role(&p, "org-b", "risk").unwrap(), None);
         let foreign = principal_ref(ISS, "foreign-rp", "alice").unwrap();
@@ -1005,9 +1015,9 @@ mod dashboard_tests {
         enroll(&mut db, "bank-b", "risk", "subject", Role::Operator);
         let other = enroll(&mut db, "bank-a", "risk", "other", Role::Operator);
         assert!(db
-            .offboard_identity("bank-a", (ISS, "other-rp", "subject")).is_err());
-        assert!(db
-            .offboard_identity("../bank-a", identity).is_err());
+            .offboard_identity("bank-a", (ISS, "other-rp", "subject"))
+            .is_err());
+        assert!(db.offboard_identity("../bank-a", identity).is_err());
         assert_eq!(db.offboard_identity("bank-a", identity).unwrap(), 2);
         assert_eq!(db.offboard_identity("bank-a", identity).unwrap(), 0);
         drop(db);
@@ -1022,10 +1032,12 @@ mod dashboard_tests {
         );
         assert_eq!(db.memberships(&other).unwrap().len(), 1);
         assert!(db
-            .enroll_identity("bank-a", "new", identity, Role::Manager).is_err());
+            .enroll_identity("bank-a", "new", identity, Role::Manager)
+            .is_err());
         assert!(db.provision("bank-a", "new", &p, Role::Manager).is_err());
         assert!(db
-            .enroll_identity("bank-b", "new", identity, Role::Manager).is_ok());
+            .enroll_identity("bank-b", "new", identity, Role::Manager)
+            .is_ok());
     }
 
     #[test]
@@ -1238,23 +1250,38 @@ mod dashboard_tests {
         let mut plan = offer("bank-a", "risk", "T1", &o);
         plan.context = PLANNING_CONTEXT.into();
         db.propose(&m, &plan, 100).unwrap();
-        db.approve_planning(("bank-a", "risk"), "T1", 1, &s, 101).unwrap();
+        db.approve_planning(("bank-a", "risk"), "T1", 1, &s, 101)
+            .unwrap();
         db.promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| {
             Ok(promoted(p, "nonce-quarantine"))
-        }).unwrap();
+        })
+        .unwrap();
         let mut peer = DispatchStore::open(&path).unwrap();
-        assert!(peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 103).is_err());
-        assert!(peer.quarantine_expired(("bank-a", "sales"), "T1", 1, &s, 201).is_err());
-        assert!(peer.quarantine_expired(("bank-a", "risk"), "T1", 2, &s, 201).is_err());
-        assert!(peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &o, 201).is_err());
-        peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 201).unwrap();
+        assert!(peer
+            .quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 103)
+            .is_err());
+        assert!(peer
+            .quarantine_expired(("bank-a", "sales"), "T1", 1, &s, 201)
+            .is_err());
+        assert!(peer
+            .quarantine_expired(("bank-a", "risk"), "T1", 2, &s, 201)
+            .is_err());
+        assert!(peer
+            .quarantine_expired(("bank-a", "risk"), "T1", 1, &o, 201)
+            .is_err());
+        peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 201)
+            .unwrap();
         assert_eq!(db.audit("bank-a", "T1", &a).unwrap().0.state, "uncertain");
-        assert!(db.submit("bank-a", "T1", 1, &o, &"a".repeat(64), 202).is_err());
+        assert!(db
+            .submit("bank-a", "T1", 1, &o, &"a".repeat(64), 202)
+            .is_err());
         let mut replacement = offer("bank-a", "risk", "T1", &o);
         replacement.epoch = 2;
         replacement.expires = 300;
         assert!(db.propose(&m, &replacement, 202).is_err());
-        assert!(db.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 202).is_err());
+        assert!(db
+            .quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 202)
+            .is_err());
     }
 
     #[test]

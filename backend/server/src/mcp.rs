@@ -49,7 +49,11 @@ fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if secret && (meta.permissions().mode() & 0o077 != 0 || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() }) {
+        if secret
+            && (meta.permissions().mode() & 0o077 != 0
+                || meta.nlink() != 1
+                || meta.uid() != unsafe { libc::geteuid() })
+        {
             return Err("MCP_TOKEN_FILE_MUST_BE_PRIVATE_AND_OWNED".into());
         }
     }
@@ -65,7 +69,9 @@ fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
         }
     }
     let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "MCP_FILE_UNAVAILABLE")?;
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "MCP_FILE_UNAVAILABLE")?;
     if bytes.len() as u64 > limit {
         return Err("MCP_FILE_UNSAFE_OR_TOO_LARGE".into());
     }
@@ -255,7 +261,11 @@ fn verified_release(
 // across contract, delegation and receipt domains, even under another ID.
 fn verify_signing_domains(cfg: &Config, contract: &McpContract, grant: &Delegation) -> JResult<()> {
     let mut keys = std::collections::BTreeSet::new();
-    for domain in [&cfg.mcp_contract_keys, &cfg.mcp_delegation_keys, &cfg.mcp_receipt_keys] {
+    for domain in [
+        &cfg.mcp_contract_keys,
+        &cfg.mcp_delegation_keys,
+        &cfg.mcp_receipt_keys,
+    ] {
         for spec in domain {
             let (_, key) = jani_core::crypto::parse_key_spec(spec)?;
             if !keys.insert(key.to_bytes()) {
@@ -263,35 +273,58 @@ fn verify_signing_domains(cfg: &Config, contract: &McpContract, grant: &Delegati
             }
         }
     }
-    let contract_sig = contract.signature.as_ref().ok_or("CONTRACT_SIGNATURE_MISSING")?;
-    let grant_sig = grant.signature.as_ref().ok_or("DELEGATION_SIGNATURE_MISSING")?;
+    let contract_sig = contract
+        .signature
+        .as_ref()
+        .ok_or("CONTRACT_SIGNATURE_MISSING")?;
+    let grant_sig = grant
+        .signature
+        .as_ref()
+        .ok_or("DELEGATION_SIGNATURE_MISSING")?;
     jani_core::crypto::verify_signature_with_revoked(
-        &cfg.mcp_contract_keys, &cfg.revoked_keys, &contract_sig.key_id,
-        &contract.signing_bytes()?, &contract_sig.value,
+        &cfg.mcp_contract_keys,
+        &cfg.revoked_keys,
+        &contract_sig.key_id,
+        &contract.signing_bytes()?,
+        &contract_sig.value,
     )?;
     jani_core::crypto::verify_signature_with_revoked(
-        &cfg.mcp_delegation_keys, &cfg.revoked_keys, &grant_sig.key_id,
-        &grant.signing_bytes()?, &grant_sig.value,
+        &cfg.mcp_delegation_keys,
+        &cfg.revoked_keys,
+        &grant_sig.key_id,
+        &grant.signing_bytes()?,
+        &grant_sig.value,
     )?;
     Ok(())
 }
 
 fn verify_receipt_not_revoked(cfg: &Config, response: &Value) -> JResult<()> {
-    let receipt: jani_mcp::ResponseReceipt = serde_json::from_value(
-        response["result"]["_meta"][jani_mcp::RECEIPT_META].clone(),
-    ).map_err(|_| "MCP_RECEIPT_MALFORMED")?;
+    let receipt: jani_mcp::ResponseReceipt =
+        serde_json::from_value(response["result"]["_meta"][jani_mcp::RECEIPT_META].clone())
+            .map_err(|_| "MCP_RECEIPT_MALFORMED")?;
     let sig = receipt.signature.as_ref().ok_or("MCP_RECEIPT_UNSIGNED")?;
     jani_core::crypto::verify_signature_with_revoked(
-        &cfg.mcp_receipt_keys, &cfg.revoked_keys, &sig.key_id, &receipt.signing_bytes()?, &sig.value,
+        &cfg.mcp_receipt_keys,
+        &cfg.revoked_keys,
+        &sig.key_id,
+        &receipt.signing_bytes()?,
+        &sig.value,
     )
 }
 
-fn require_live_authority(cfg: &Config, who: &identity::VerifiedIdentity, grant: &Delegation) -> JResult<()> {
+fn require_live_authority(
+    cfg: &Config,
+    who: &identity::VerifiedIdentity,
+    grant: &Delegation,
+) -> JResult<()> {
     let now = now_unix();
     if who.expires_at.is_none_or(|expiry| expiry <= now) || grant.expires_at <= now {
         return Err("MCP_AUTHORITY_EXPIRED".into());
     }
-    if !matches!(jani_core::kill::is_killed(&cfg.state_dir, &who.tenant), Ok(None)) {
+    if !matches!(
+        jani_core::kill::is_killed(&cfg.state_dir, &who.tenant),
+        Ok(None)
+    ) {
         return Err("MCP_EXECUTION_HALTED".into());
     }
     Ok(())
@@ -555,7 +588,9 @@ fn consume_review_once(
         .map_err(|_| "REVIEW_STATE_WRITE_FAILED")?;
     file.sync_all().map_err(|_| "REVIEW_STATE_SYNC_FAILED")?;
     #[cfg(unix)]
-    fs::File::open(&target).and_then(|dir| dir.sync_all()).map_err(|_| "REVIEW_STATE_SYNC_FAILED")?;
+    fs::File::open(&target)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| "REVIEW_STATE_SYNC_FAILED")?;
     Ok(())
 }
 
@@ -629,15 +664,26 @@ fn verify_review_clearance(cfg: &Config, accept: bool) -> JResult<Value> {
     if accept && (identity.principal == receipt.author || identity.principal == receipt.reviewer) {
         return Err("REVIEW_INDEPENDENT_ACCEPTOR_REQUIRED".into());
     }
-    if identity.expires_at.is_none_or(|expiry| expiry <= now_unix())
-        || !matches!(jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant), Ok(None))
+    if identity
+        .expires_at
+        .is_none_or(|expiry| expiry <= now_unix())
+        || !matches!(
+            jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant),
+            Ok(None)
+        )
     {
         return Err("REVIEW_AUTHORITY_EXPIRED_OR_HALTED".into());
     }
-    let sig = receipt.signature.as_ref().ok_or("REVIEW_SIGNATURE_MISSING")?;
+    let sig = receipt
+        .signature
+        .as_ref()
+        .ok_or("REVIEW_SIGNATURE_MISSING")?;
     jani_core::crypto::verify_signature_with_revoked(
-        &cfg.mcp_receipt_keys, &cfg.revoked_keys, &sig.key_id,
-        &jani_mcp::review::signing_bytes(&receipt)?, &sig.value,
+        &cfg.mcp_receipt_keys,
+        &cfg.revoked_keys,
+        &sig.key_id,
+        &jani_mcp::review::signing_bytes(&receipt)?,
+        &sig.value,
     )?;
     let evidence_digest = jani_mcp::review::verify(
         &receipt,
@@ -663,8 +709,14 @@ fn verify_review_clearance(cfg: &Config, accept: bool) -> JResult<Value> {
         "REVIEW_SIGNATURE_VERIFIED",
     )?;
     if accept {
-        if identity.expires_at.is_none_or(|expiry| expiry <= now_unix()) || receipt.expires_at <= now_unix()
-            || !matches!(jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant), Ok(None))
+        if identity
+            .expires_at
+            .is_none_or(|expiry| expiry <= now_unix())
+            || receipt.expires_at <= now_unix()
+            || !matches!(
+                jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant),
+                Ok(None)
+            )
         {
             return Err("REVIEW_AUTHORITY_EXPIRED_OR_HALTED".into());
         }
@@ -723,8 +775,12 @@ mod tests {
     fn credential_reader_refuses_symlink_hardlink_and_public_permissions() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = std::env::temp_dir().join(format!(
-            "jani-mcp-token-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            "jani-mcp-token-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("token");

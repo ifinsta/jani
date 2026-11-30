@@ -175,12 +175,20 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     };
     let run = |op: &str, resource: &str| run_with(op, resource, &[]);
     for revoked in ["contract", "authorization"] {
-        let denied = run_with("organization.news.read", "organization:news", &["--revoked-key", revoked]);
+        let denied = run_with(
+            "organization.news.read",
+            "organization:news",
+            &["--revoked-key", revoked],
+        );
         assert!(!denied.status.success(), "revoked {revoked} accepted");
         assert!(String::from_utf8_lossy(&denied.stderr).contains("revoked"));
     }
     let reused = key(0x22, "receipt-alias");
-    let denied = run_with("organization.news.read", "organization:news", &["--mcp-receipt-key", &reused]);
+    let denied = run_with(
+        "organization.news.read",
+        "organization:news",
+        &["--mcp-receipt-key", &reused],
+    );
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("MCP_TRUST_DOMAIN_KEY_REUSE"));
     let permitted = run("organization.news.read", "organization:news");
