@@ -16,9 +16,7 @@ use jani_core::{
     approvals::ApprovalStore,
     data::redact_text,
     journal::{self, EventInput, Journal},
-    types::{
-        now_unix, ApprovalRequest, ApprovalStatus, Classification,
-    },
+    types::{now_unix, ApprovalRequest, ApprovalStatus, Classification},
 };
 use serde_json::{json, Value};
 use std::{
@@ -171,13 +169,23 @@ fn is_key(s: &str) -> bool {
 /// Unexpired pending requests in the configured deployment tenant.
 /// Only descriptor-bound, owner-checked approval files are read here.
 /// Do not open worker-controlled SQLite databases from the gateway.
-pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str, tenant: &str, uid_isolation: bool) -> Vec<Value> {
+pub fn list_pending(
+    data_dir: &Path,
+    profiles: &Profiles,
+    me: &str,
+    tenant: &str,
+    uid_isolation: bool,
+) -> Vec<Value> {
     let mut out = Vec::new();
-    let Ok(users) = std::fs::read_dir(data_dir.join("users")) else { return out };
+    let Ok(users) = std::fs::read_dir(data_dir.join("users")) else {
+        return out;
+    };
     let now = now_unix();
     for user in users.flatten() {
         let key = user.file_name().to_string_lossy().into_owned();
-        if !is_key(&key) { continue; }
+        if !is_key(&key) {
+            continue;
+        }
         let uid = if uid_isolation {
             match registered_uid(data_dir, &key) {
                 Ok(uid) => uid,
@@ -186,11 +194,24 @@ pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str, tenant: &str
         } else {
             unsafe { libc::geteuid() }
         };
-        let Ok(root) = crate::secure_fs::open_dir(&user.path()) else { continue };
-        let Ok(bytes) = crate::secure_fs::read_owned(&root, Path::new("state/approvals.json"), uid, 1024 * 1024) else { continue };
-        let Ok(list) = serde_json::from_slice::<Vec<ApprovalRequest>>(&bytes) else { continue };
+        let Ok(root) = crate::secure_fs::open_dir(&user.path()) else {
+            continue;
+        };
+        let Ok(bytes) = crate::secure_fs::read_owned(
+            &root,
+            Path::new("state/approvals.json"),
+            uid,
+            1024 * 1024,
+        ) else {
+            continue;
+        };
+        let Ok(list) = serde_json::from_slice::<Vec<ApprovalRequest>>(&bytes) else {
+            continue;
+        };
         for r in list {
-            if r.tenant_id != tenant || r.status != ApprovalStatus::Pending || r.expires_at <= now { continue; }
+            if r.tenant_id != tenant || r.status != ApprovalStatus::Pending || r.expires_at <= now {
+                continue;
+            }
             let (resource_preview, redacted_count) = redact_text(&r.resource);
             out.push(json!({
                 "user": key, "own": key == me,
@@ -208,11 +229,15 @@ pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str, tenant: &str
 }
 
 fn registered_uid(data_dir: &Path, key: &str) -> Result<u32> {
-    if !is_key(key) { bail!("invalid workspace key"); }
+    if !is_key(key) {
+        bail!("invalid workspace key");
+    }
     let dir = crate::secure_fs::open_dir(&data_dir.join("uids"))?;
     let bytes = crate::secure_fs::read_owned(&dir, Path::new(key), unsafe { libc::geteuid() }, 32)?;
     let uid: u32 = std::str::from_utf8(&bytes)?.trim().parse()?;
-    if uid < 10000 { bail!("invalid workspace UID"); }
+    if uid < 10000 {
+        bail!("invalid workspace UID");
+    }
     Ok(uid)
 }
 
@@ -254,10 +279,10 @@ pub async fn decide(
     uid_base_enabled: bool,
     tenant: &str,
     approver: &Person,
-    user: &str,
-    id: &str,
+    target: (&str, &str),
     approve: bool,
 ) -> Result<Value> {
+    let (user, id) = target;
     if approver.degraded {
         bail!("approval decisions require a live identity provider session, not outage grace mode");
     }

@@ -4,21 +4,37 @@ use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
     io::{self, Read},
-    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+    },
     path::{Component, Path},
 };
 
 pub fn open_dir(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true)
+    OpenOptions::new()
+        .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
 }
 
 fn open_child(parent: &File, name: &std::ffi::OsStr, flags: libc::c_int) -> io::Result<File> {
-    let name = CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let name =
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // The parent descriptor pins the directory inode, regardless of renames.
-    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
-    if fd < 0 { return Err(io::Error::last_os_error()); }
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -46,7 +62,9 @@ pub fn read_owned(root: &File, relative: &Path, uid: u32, max: usize) -> io::Res
         let mut file = File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))?;
         let mut bytes = Vec::new();
         file.by_ref().take(max as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > max { return Err(io::Error::from(io::ErrorKind::InvalidData)); }
+        if bytes.len() > max {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
         return Ok(bytes);
     }
     Err(io::Error::from(io::ErrorKind::InvalidInput))
@@ -55,7 +73,10 @@ pub fn read_owned(root: &File, relative: &Path, uid: u32, max: usize) -> io::Res
 /// A control directory is owned by the gateway, never writable by workers.
 pub fn control_dir(path: &Path, private: bool) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    match fs::DirBuilder::new().mode(if private { 0o700 } else { 0o711 }).create(path) {
+    match fs::DirBuilder::new()
+        .mode(if private { 0o700 } else { 0o711 })
+        .create(path)
+    {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
@@ -81,8 +102,16 @@ pub fn disk_usage(path: &Path) -> io::Result<u64> {
     let device = root.metadata()?.dev();
     let mut seen = HashSet::new();
     let mut remaining = 100_000usize;
-    fn walk(dir: &File, device: u64, depth: usize, seen: &mut HashSet<(u64, u64)>, remaining: &mut usize) -> io::Result<u64> {
-        if depth > 128 { return Err(io::Error::from(io::ErrorKind::InvalidData)); }
+    fn walk(
+        dir: &File,
+        device: u64,
+        depth: usize,
+        seen: &mut HashSet<(u64, u64)>,
+        remaining: &mut usize,
+    ) -> io::Result<u64> {
+        if depth > 128 {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
         let mut total = 0u64;
         for entry in fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
             *remaining = remaining.checked_sub(1).ok_or(io::ErrorKind::InvalidData)?;
@@ -93,9 +122,15 @@ pub fn disk_usage(path: &Path) -> io::Result<u64> {
                 Err(e) => return Err(e),
             };
             let meta = pinned.metadata()?;
-            if meta.file_type().is_symlink() { continue; }
-            if meta.dev() != device { return Err(io::Error::from(io::ErrorKind::PermissionDenied)); }
-            if !seen.insert((meta.dev(), meta.ino())) { continue; }
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.dev() != device {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            if !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
             total = total.saturating_add(meta.blocks().saturating_mul(512));
             if meta.is_dir() {
                 total = total.saturating_add(walk(&pinned, device, depth + 1, seen, remaining)?);
@@ -123,11 +158,21 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let fd = open_dir(&root).unwrap();
         let uid = unsafe { libc::geteuid() };
-        for name in ["state/link", "state/hard", "state/good", "state/fifo", "state/large", "../outside"] {
+        for name in [
+            "state/link",
+            "state/hard",
+            "state/good",
+            "state/fifo",
+            "state/large",
+            "../outside",
+        ] {
             assert!(read_owned(&fd, Path::new(name), uid, 4).is_err(), "{name}");
         }
         fs::remove_file(root.join("state/hard")).unwrap();
-        assert_eq!(read_owned(&fd, Path::new("state/good"), uid, 4).unwrap(), b"good");
+        assert_eq!(
+            read_owned(&fd, Path::new("state/good"), uid, 4).unwrap(),
+            b"good"
+        );
         fs::rename(root.join("state"), root.join("moved")).unwrap();
         symlink("moved", root.join("state")).unwrap();
         assert!(read_owned(&fd, Path::new("state/good"), uid, 4).is_err());

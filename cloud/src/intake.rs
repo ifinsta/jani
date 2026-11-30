@@ -11,7 +11,11 @@ use jani_store::cloud_intake::{Inbox, ReceiptOutcome, ReceiptRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use siwi::Siwi;
-use std::{fs, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub fn configure(data_dir: &Path, uid_isolation: bool) -> anyhow::Result<Option<PathBuf>> {
     match std::env::var("JANI_CLOUD_INBOX_ENABLED").as_deref() {
@@ -58,13 +62,22 @@ fn reply(status: StatusCode, body: Value) -> Response {
     headers((status, Json(body)).into_response(), None)
 }
 fn denied() -> Response {
-    reply(StatusCode::FORBIDDEN, json!({"error":"intake_scope_denied"}))
+    reply(
+        StatusCode::FORBIDDEN,
+        json!({"error":"intake_scope_denied"}),
+    )
 }
 fn unavailable() -> Response {
-    reply(StatusCode::SERVICE_UNAVAILABLE, json!({"error":"intake_unavailable"}))
+    reply(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"error":"intake_unavailable"}),
+    )
 }
 pub fn disabled() -> Response {
-    reply(StatusCode::SERVICE_UNAVAILABLE, json!({"error":"intake_temporarily_disabled"}))
+    reply(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"error":"intake_temporarily_disabled"}),
+    )
 }
 fn valid(payload: &Submission) -> bool {
     jani_core::types::valid_id(&payload.source, 64)
@@ -84,9 +97,14 @@ pub async fn submit(
     MaybePerson(person): MaybePerson,
     req: Request,
 ) -> Response {
-    let Some(dir) = app.inbox_dir.clone() else { return disabled() };
+    let Some(dir) = app.inbox_dir.clone() else {
+        return disabled();
+    };
     let Some(person) = person.filter(|p| !p.degraded) else {
-        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     };
     if req.headers().get("x-siwi").is_none_or(|v| v != "1")
         || proxy::same_origin(&app, req.headers()).is_err()
@@ -94,7 +112,10 @@ pub async fn submit(
         return denied();
     }
     if app.manager.is_halted()
-        || !matches!(jani_core::kill::is_killed(&app.data_dir, &app.tenant), Ok(None))
+        || !matches!(
+            jani_core::kill::is_killed(&app.data_dir, &app.tenant),
+            Ok(None)
+        )
     {
         return unavailable();
     }
@@ -111,8 +132,12 @@ pub async fn submit(
         return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_intake"}));
     }
     let Ok(principal) = jani_store::dispatch::principal_ref(
-        &siwi.config().issuer, &siwi.config().client_id, &person.sub,
-    ) else { return denied() };
+        &siwi.config().issuer,
+        &siwi.config().client_id,
+        &person.sub,
+    ) else {
+        return denied();
+    };
     let digest = jani_core::types::sha256_hex(&bytes);
     let tenant = app.tenant.clone();
     let (reference, _) = jani_core::data::redact_text(&payload.reference);
@@ -123,15 +148,31 @@ pub async fn submit(
     });
     let result = tokio::task::spawn_blocking(move || {
         Inbox::open(&dir)?.accept(ReceiptRequest {
-            tenant: &tenant, principal: &principal, source: &payload.source,
-            delivery: &payload.delivery_id, digest: &digest, envelope: &envelope,
+            tenant: &tenant,
+            principal: &principal,
+            source: &payload.source,
+            delivery: &payload.delivery_id,
+            digest: &digest,
+            envelope: &envelope,
         })
-    }).await;
+    })
+    .await;
     match result {
-        Ok(Ok(ReceiptOutcome::Accepted(id))) => reply(StatusCode::CREATED, json!({"receiptId":id,"received":true,"executionEnabled":false})),
-        Ok(Ok(ReceiptOutcome::Duplicate(id))) => reply(StatusCode::OK, json!({"receiptId":id,"received":true,"deduplicated":true,"executionEnabled":false})),
-        Ok(Ok(ReceiptOutcome::Conflict)) => reply(StatusCode::CONFLICT, json!({"error":"delivery_conflict"})),
-        Ok(Ok(ReceiptOutcome::Full)) => reply(StatusCode::SERVICE_UNAVAILABLE, json!({"error":"inbox_full"})),
+        Ok(Ok(ReceiptOutcome::Accepted(id))) => reply(
+            StatusCode::CREATED,
+            json!({"receiptId":id,"received":true,"executionEnabled":false}),
+        ),
+        Ok(Ok(ReceiptOutcome::Duplicate(id))) => reply(
+            StatusCode::OK,
+            json!({"receiptId":id,"received":true,"deduplicated":true,"executionEnabled":false}),
+        ),
+        Ok(Ok(ReceiptOutcome::Conflict)) => {
+            reply(StatusCode::CONFLICT, json!({"error":"delivery_conflict"}))
+        }
+        Ok(Ok(ReceiptOutcome::Full)) => reply(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"inbox_full"}),
+        ),
         _ => unavailable(),
     }
 }
@@ -141,16 +182,28 @@ pub async fn list(
     State(siwi): State<Arc<Siwi>>,
     MaybePerson(person): MaybePerson,
 ) -> Response {
-    let Some(dir) = app.inbox_dir.clone() else { return disabled() };
+    let Some(dir) = app.inbox_dir.clone() else {
+        return disabled();
+    };
     let Some(person) = person.filter(|p| !p.degraded) else {
-        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     };
     let Ok(principal) = jani_store::dispatch::principal_ref(
-        &siwi.config().issuer, &siwi.config().client_id, &person.sub,
-    ) else { return denied() };
+        &siwi.config().issuer,
+        &siwi.config().client_id,
+        &person.sub,
+    ) else {
+        return denied();
+    };
     let tenant = app.tenant.clone();
     match tokio::task::spawn_blocking(move || Inbox::open(&dir)?.list(&tenant, &principal)).await {
-        Ok(Ok(rows)) => reply(StatusCode::OK, json!({"receipts":rows,"executionEnabled":false})),
+        Ok(Ok(rows)) => reply(
+            StatusCode::OK,
+            json!({"receipts":rows,"executionEnabled":false}),
+        ),
         _ => unavailable(),
     }
 }
