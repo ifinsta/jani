@@ -4,6 +4,7 @@ This is a component gate, not a substitute for the full jani-cloud integration.
 Use --cross-uid on a disposable Linux runner with root or passwordless sudo.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -32,14 +33,21 @@ def main():
             'tokio={version="1",features=["full"]}\ntracing="0.1"\n'
             'serde={version="1",features=["derive"]}\nserde_json="1"\n'
         )
-        subprocess.run(["cargo", "test", "--", "--test-threads=1"], cwd=root, check=True)
+        # Use Cargo's artifact metadata instead of guessing target paths or names.
+        command = ["cargo", "+1.95.0", "test", "--target-dir", str(root / "target")]
+        build = subprocess.run(command + ["--no-run", "--message-format=json"], cwd=root,
+                               check=True, text=True, stdout=subprocess.PIPE)
+        artifacts = [json.loads(line) for line in build.stdout.splitlines() if line.startswith("{")]
+        candidates = [a["executable"] for a in artifacts
+                      if a.get("reason") == "compiler-artifact" and a.get("executable")
+                      and a.get("profile", {}).get("test")
+                      and a.get("target", {}).get("name") == "jani_cloud_boundary"]
+        if len(candidates) != 1:
+            raise RuntimeError(f"could not identify exact compiled test binary: {len(candidates)}")
+        subprocess.run([candidates[0], "--test-threads=1"], check=True)
         if args.cross_uid:
-            candidates = [p for p in (root / "target/debug/deps").glob("jani_cloud_boundary-*")
-                          if p.is_file() and os.access(p, os.X_OK)]
-            if len(candidates) != 1:
-                raise RuntimeError("could not identify exact compiled test binary")
             prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
-            subprocess.run(prefix + [str(candidates[0]), "cross_workspace_socket_isolation_is_enforced",
+            subprocess.run(prefix + [candidates[0], "cross_workspace_socket_isolation_is_enforced",
                                       "--ignored", "--nocapture"], check=True)
 
 
