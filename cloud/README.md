@@ -155,13 +155,13 @@ Jani's approvals need a *different* person to decide. In the cloud that person i
 - **The flow.** The person's assistant asks to do something the settings file says needs approval (for example `Write(./src/**)`). It is held, and their workspace says it is waiting for an approver. An approver opens **Approvals** (a link appears in their header when something is waiting), sees who asked, the action, the place and the risk, and decides with two clicks. The requester then attaches the decision with one button, and the action runs once.
 - **Separation of duties is Jani's own.** The decision is made by Jani's approval store, which enforces the role, expiry and the rule that a requester can never approve their own action. An approver who is also the requester is refused with the store's own message.
 - **The write is made as the requester's Unix user**, by a helper process, so the gateway never writes into a user-controlled directory with its own privileges. The file stays theirs.
-- **Every decision is journaled** by the gateway in `data/audit` as a hash-chained record (who, which approval, which digest, approve or reject). `jani audit verify --state-dir data/audit` checks it.
+- **Decision audit:** the gateway attempts to record each decision in `data/audit` as a hash-chained record. The approval mutation and audit write are not atomic; audit failure requires reconciliation. `jani audit verify --state-dir data/audit` checks the recorded chain, not missing events.
 
 **What this does not protect against.**
 
 - **Approvers see what is being done and where, not the content.** Jani records a digest of the payload, not the payload.
 - **The approval store is a file in the person's own directory.** A person who can run arbitrary commands as their own Unix user can edit it, so approvals are a control on the *assistant and the UI session*, not on a person with a shell. Keep `--allow-exec` off, or accept that.
-- A degraded identity session (provider outage grace window) is still accepted for approving; there is no step-up requirement yet.
+- Approval decisions and emergency stop require SIWI same-origin POST, `X-Siwi: 1`, a non-degraded session and ACR2 step-up within 300 seconds. After step-up the approver must explicitly confirm again; no automatic retry. The deployment approver list still provides the separate local role check.
 - The approver list is not tied to accounts roles; if accounts gains them, map them here.
 
 ## Tests
@@ -209,3 +209,44 @@ Not verified:
 - A live model provider (tests use a scripted one), load, or abuse resistance.
 - Back-channel logout end to end (siwi's own suite covers it).
 - Windows and macOS, and the production accounts deployment.
+
+
+## Security remediation preview (2026-11-30)
+
+The legacy token-based intake path is retired. `/cloud/intake` is disabled
+by default (503). An operator may explicitly enable the **receipt-only**
+local inbox with `JANI_CLOUD_INBOX_ENABLED=1` after reviewing and testing
+the candidate. This requires separate per-workspace Unix UIDs and a
+gateway-owned, private receipt database outside worker mounts. The old
+`JANI_CLOUD_INTAKE_TOKEN` is ignored.
+
+- A fresh SIWI browser session may submit only to its own exact subject,
+  with a same-origin POST and `X-Siwi: 1`. Tenant and RP principal are
+  resolved server-side. Service-token intake is not supported.
+- A successful POST returns a durable SQLite receipt, not a queued
+  executable task. Retries with the same source/delivery and exact body
+  return the existing receipt; changed bodies conflict. A storage failure
+  cannot produce a success acknowledgement. GET returns only the signed-in
+  principal's most recent 50 receipts, with no execution grant.
+- The inbox is bounded (1,000 receipts per principal, 10,000 total), has
+  no automatic retention cleanup and is not an external webhook verifier
+  or production processing pipeline. User-supplied provenance is untrusted;
+  redaction is best-effort, not a guarantee. Do not use with real sensitive
+  records until independent privacy review.
+- Approval listings are restricted to the configured deployment tenant and
+  no longer expose the original unredacted resource field. The deployment
+  approver list remains flat; native department-level RBAC is not yet wired.
+- Emergency stop closes workspace admission in memory and persists a
+  gateway stop marker. Tracked child termination is checked and incomplete
+  stopping is reported. Restart reads the marker and refuses admission
+  when it is active or unreadable. A persistence failure keeps the current
+  process halted; do not restart until a trusted operator has reconciled
+  and persisted containment.
+- Emergency stop does not write task state in worker-owned directories
+  with gateway privileges. Task reconciliation, descendants outside
+  containment, already-issued external effects, approval races and
+  distributed worker acknowledgement remain separate release gates.
+
+These changes require native and hosted regression tests, genuine Accounts
+passkey journeys, sandbox fault injection, and independent review before
+any production claim. No production deployment is approved.
