@@ -766,3 +766,49 @@ describe("approvals by a designated approver", () => {
     assert.equal((await fetch(own.APP + "/api/overview", { headers: { cookie } })).status, 503);
   });
 });
+
+
+describe("opt-in local receipt inbox", { skip: (process.getuid?.() !== 0 || process.env.E2E_NO_UID === "1") && "requires separate per-workspace UIDs" }, () => {
+  test("owner scope, exact replay and durable receipt acknowledgement", async () => {
+    const own = await startStack({ gatewayEnv: { JANI_CLOUD_INBOX_ENABLED: "1" } });
+    stack = own;
+    const b = await chromium.launch();
+    try {
+      const alice = await signInByRedirect(await b.newContext(), USERS.alice);
+      const bob = await signInByRedirect(await b.newContext(), USERS.bob);
+      const me = page => page.evaluate(async () => (await fetch("/cloud/me")).json());
+      const cookie = async page => (await page.context().cookies(own.APP)).map(c => c.name + "=" + c.value).join("; ");
+      const a = (await me(alice)).sub;
+      const bSub = (await me(bob)).sub;
+      const payload = { user: a, source: "fixture", event: "review", reference: "synthetic-record", deliveryId: "d1", prompt: "synthetic" };
+      const post = async (page, body) => fetch(own.APP + "/cloud/intake", {
+        method: "POST",
+        headers: { cookie: await cookie(page), origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const list = async page => (await fetch(own.APP + "/cloud/intake", { headers: { cookie: await cookie(page) } })).json();
+      assert.notEqual(a, bSub);
+      assert.equal((await post(bob, payload)).status, 403);
+      assert.equal((await post(alice, { ...payload, tenant: "foreign" })).status, 400);
+      const accepted = await post(alice, payload);
+      assert.equal(accepted.status, 201);
+      const receipt = await accepted.json();
+      assert.equal(receipt.received, true);
+      assert.equal(receipt.executionEnabled, false);
+      assert.equal(receipt.queued, undefined);
+      const replay = await post(alice, payload);
+      assert.equal(replay.status, 200);
+      assert.equal((await replay.json()).receiptId, receipt.receiptId);
+      assert.equal((await post(alice, { ...payload, prompt: "different" })).status, 409);
+      assert.equal((await list(alice)).receipts.length, 1);
+      assert.equal((await list(bob)).receipts.length, 0);
+      assert.ok(!existsSync(join(own.data, "users", keyOf(a), "state/intake")));
+      assert.equal((await post(bob, { ...payload, user: bSub })).status, 201);
+      assert.equal((await list(bob)).receipts.length, 1);
+      assert.equal((await list(alice)).receipts.length, 1);
+    } finally {
+      await b.close();
+      await own.stop();
+    }
+  });
+});
