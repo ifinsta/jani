@@ -554,6 +554,8 @@ fn consume_review_once(
     file.write_all(&serde_json::to_vec(&record).map_err(|_| "REVIEW_RECORD_INVALID")?)
         .map_err(|_| "REVIEW_STATE_WRITE_FAILED")?;
     file.sync_all().map_err(|_| "REVIEW_STATE_SYNC_FAILED")?;
+    #[cfg(unix)]
+    fs::File::open(&target).and_then(|dir| dir.sync_all()).map_err(|_| "REVIEW_STATE_SYNC_FAILED")?;
     Ok(())
 }
 
@@ -622,6 +624,21 @@ fn verify_review_clearance(cfg: &Config, accept: bool) -> JResult<Value> {
     if engine.evaluate(cfg, &request).decision != Decision::Permit {
         return Err("REVIEW_POLICY_DENIED".into());
     }
+    // A separate authenticated human accepts clearance, never the author.
+    // The signing reviewer is also distinct from the accepting human.
+    if accept && (identity.principal == receipt.author || identity.principal == receipt.reviewer) {
+        return Err("REVIEW_INDEPENDENT_ACCEPTOR_REQUIRED".into());
+    }
+    if identity.expires_at.is_none_or(|expiry| expiry <= now_unix())
+        || !matches!(jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant), Ok(None))
+    {
+        return Err("REVIEW_AUTHORITY_EXPIRED_OR_HALTED".into());
+    }
+    let sig = receipt.signature.as_ref().ok_or("REVIEW_SIGNATURE_MISSING")?;
+    jani_core::crypto::verify_signature_with_revoked(
+        &cfg.mcp_receipt_keys, &cfg.revoked_keys, &sig.key_id,
+        &jani_mcp::review::signing_bytes(&receipt)?, &sig.value,
+    )?;
     let evidence_digest = jani_mcp::review::verify(
         &receipt,
         &jani_mcp::review::Expected {
@@ -646,6 +663,11 @@ fn verify_review_clearance(cfg: &Config, accept: bool) -> JResult<Value> {
         "REVIEW_SIGNATURE_VERIFIED",
     )?;
     if accept {
+        if identity.expires_at.is_none_or(|expiry| expiry <= now_unix()) || receipt.expires_at <= now_unix()
+            || !matches!(jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant), Ok(None))
+        {
+            return Err("REVIEW_AUTHORITY_EXPIRED_OR_HALTED".into());
+        }
         consume_review_once(
             &cfg.state_dir,
             &receipt.tenant,
@@ -668,7 +690,9 @@ fn verify_review_clearance(cfg: &Config, accept: bool) -> JResult<Value> {
         "tenant":identity.tenant,
         "finalActionPerformed":false,
         "replayLedgerUpdated":accept,
-        "humanCommitRequired":true
+        "humanCommitRequired":true,
+        "artifactEvidenceVerified":false,
+        "outcomeVerified":false
     }))
 }
 
