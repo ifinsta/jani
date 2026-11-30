@@ -477,6 +477,15 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
     let mut parts = line.split_whitespace();
     let method = parts.next().ok_or((400, "missing method"))?.to_string();
     let target = parts.next().ok_or((400, "missing target"))?.to_string();
+    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+        || parts.next().is_some()
+        || !target.starts_with('/')
+        || target.starts_with("//")
+        || target.chars().any(char::is_control)
+        || target.contains('#')
+    {
+        return Err((400, "malformed request target or version"));
+    }
     let (path, raw_query) = match target.split_once('?') {
         Some((path, query)) => (path.to_string(), query.to_string()),
         None => (target, String::new()),
@@ -487,7 +496,6 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
         query.insert(percent_decode(key), percent_decode(value));
     }
     let mut headers = BTreeMap::new();
-    let mut seen_host = false;
     loop {
         let mut header = String::new();
         let n = (&mut reader)
@@ -510,21 +518,22 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
         let Some((name, value)) = header.split_once(':') else {
             return Err((400, "malformed header"));
         };
-        let key = name.trim().to_ascii_lowercase();
+        if name.is_empty()
+            || !name.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b)
+            })
+            || value.chars().any(|c| c.is_control() && c != '\t')
+        {
+            return Err((400, "invalid header name or value"));
+        }
+        let key = name.to_ascii_lowercase();
         let val = value.trim().to_string();
         if key == "transfer-encoding" {
             return Err((501, "transfer-encoding not supported"));
         }
-        if key == "content-length" && headers.contains_key("content-length") {
-            return Err((400, "duplicate content-length"));
+        if headers.insert(key, val).is_some() {
+            return Err((400, "duplicate request header"));
         }
-        if key == "host" {
-            if seen_host {
-                return Err((400, "duplicate host header"));
-            }
-            seen_host = true;
-        }
-        headers.insert(key, val);
     }
     let length: usize = headers
         .get("content-length")
@@ -654,11 +663,20 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
     if !constant_time_eq(presented, &shared.token) {
         return fail(stream, 401, "missing or invalid token");
     }
+    if request.headers.get("sec-fetch-site").is_some_and(|site| {
+        site != "same-origin" && site != "none"
+    }) {
+        return fail(stream, 403, "cross-origin browser request refused");
+    }
     if request.method == "POST" {
         let json_type = request
             .headers
             .get("content-type")
-            .map(|v| v.starts_with("application/json"))
+            .map(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+            })
             .unwrap_or(false);
         if !json_type {
             return fail(stream, 415, "POST requires application/json");
