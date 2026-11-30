@@ -283,6 +283,47 @@ describe("operating limits", () => {
     }
   });
 
+  test("opt-in admission queue reserves the next free slot for the first waiter", async () => {
+    const own = await startStack({ gatewayEnv: {
+      JANI_CLOUD_MAX_ACTIVE: "1", JANI_CLOUD_MAX_WAITING: "2",
+    } });
+    const b = await chromium.launch();
+    try {
+      stack = own;
+      const a = await signInByRedirect(await b.newContext(), USERS.alice);
+      const bobPage = await (await b.newContext()).newPage();
+      await bobPage.goto(`${own.APP}/siwi/login?return_to=/`);
+      await accountsLogin(bobPage, USERS.bob);
+      await bobPage.getByRole("heading", { name: "Waiting for a workspace" }).waitFor();
+      assert.match(await bobPage.textContent("body"), /Queue position: 1/);
+
+      const check = (page) => page.evaluate(async () => {
+        const r = await fetch("/api/overview");
+        return { status: r.status, retry: r.headers.get("retry-after"), body: await r.json() };
+      });
+      const waiting = await check(bobPage);
+      assert.equal(waiting.status, 503);
+      assert.equal(waiting.retry, "5");
+      assert.equal(waiting.body.error, "workspace_queued");
+      assert.equal(waiting.body.position, 1);
+      assert.equal(janiPids().length, 1, "waiting did not start another workspace");
+
+      assert.equal(await a.evaluate(async () => (await fetch("/cloud/stop", { method: "POST" })).status), 200);
+      const behind = await check(a);
+      assert.equal(behind.status, 503);
+      assert.equal(behind.body.position, 2, "a newcomer cannot take the reserved slot");
+
+      await bobPage.getByRole("link", { name: "Check again" }).click();
+      await bobPage.waitForFunction(() => document.querySelector("#acctWho")?.textContent.includes("@"), null, { timeout: 30000 });
+      assert.equal((await check(bobPage)).status, 200);
+      assert.equal((await check(a)).body.position, 1);
+      assert.equal(janiPids().length, 1);
+    } finally {
+      await b.close();
+      await own.stop();
+    }
+  });
+
   for (const [signal, label] of [["SIGTERM", "is stopped"], ["SIGKILL", "is killed"]]) {
     // Under docker/gateway.sh the process the harness signals is the `docker run`
     // client, and killing that leaves the container running. The container's own
