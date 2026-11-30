@@ -736,6 +736,38 @@ mod tests {
     }
 
     #[test]
+    fn adversarial_argv_option_matrix() {
+        let policy = policy(
+            Mode::Default,
+            &["Bash(git *)"],
+            &["Bash(git * --force-with-lease)"],
+            &["Bash(git * --force)"],
+        );
+        let mut cases = 0;
+        for before in 0..16 {
+            for after in 0..16 {
+                for option in ["--force", "--force=true"] {
+                    let mut argv = vec!["git".to_owned(), "push".to_owned()];
+                    argv.extend((0..before).map(|i| format!("before-{i}")));
+                    argv.push(option.to_owned());
+                    argv.extend((0..after).map(|i| format!("after-{i}")));
+                    let req = Request::Command { argv };
+                    assert!(
+                        matches!(
+                            policy.check(Some(&req), Effect::Control),
+                            Verdict::Deny { .. }
+                        ),
+                        "{before}/{after}/{option}"
+                    );
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 512);
+        println!("adversarial argv matrix: {cases} cases");
+    }
+
+    #[test]
     fn argv_boundaries_and_restrictive_option_matching() {
         let policy = policy(
             Mode::Default,
