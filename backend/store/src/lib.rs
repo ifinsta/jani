@@ -1,6 +1,7 @@
 //! Transactional single-host SQLite state and transition outbox.
 //! No network service or coordinator is required.
 //! External side effects are never claimed atomic with a SQLite commit.
+pub mod cloud_intake;
 pub mod dispatch;
 pub mod mirror;
 pub mod tasks;
