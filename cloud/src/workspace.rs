@@ -659,6 +659,7 @@ impl Manager {
                 sock,
                 self.plan.egress.clone(),
                 principal_for(key),
+                uid,
             )?),
             None => None,
         };
