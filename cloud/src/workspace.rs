@@ -364,34 +364,10 @@ impl Settings {
     }
 }
 
-/// Bytes on disk under a directory, without following symlinks.
+/// Bounded inode-pinned disk accounting. An unreadable tree is treated as
+/// over quota; missing not-yet-created workspaces use zero bytes.
 pub fn dir_usage(path: &Path) -> u64 {
-    use std::collections::HashSet;
-    use std::os::unix::fs::MetadataExt;
-    let mut total = 0u64;
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if !meta.is_dir() && !seen.insert((meta.dev(), meta.ino())) {
-                continue;
-            }
-            total += meta.blocks() * 512;
-            if meta.is_dir() {
-                stack.push(entry.path());
-            }
-        }
-    }
-    total
+    crate::secure_fs::disk_usage(path).unwrap_or(u64::MAX)
 }
 
 impl Manager {
@@ -587,7 +563,7 @@ impl Manager {
             let dir = self.user_dir(&key);
             let used = tokio::task::spawn_blocking(move || dir_usage(&dir))
                 .await
-                .unwrap_or(0);
+                .unwrap_or(u64::MAX);
             if used > limit {
                 if let Some(mut entry) = self.running.lock().await.remove(&key) {
                     entry.shutdown();
@@ -715,8 +691,7 @@ impl Manager {
             }
         };
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
-        // Keep what the child says on stderr so a failed start can be diagnosed
-        // in the operator's log. It is never sent to the browser.
+        // Do not relay worker-controlled stderr into privileged gateway logs.
         if let Some(mut stderr) = child.stderr.take() {
             tokio::spawn(async move {
                 // Worker output is untrusted and may contain credentials. Drain without logging.
@@ -961,25 +936,58 @@ impl Manager {
     /// One Unix user per person, allocated once and remembered on disk so the
     /// same person always gets the same user (and therefore their own files).
     async fn uid_for(&self, base: u32, key: &str) -> Result<u32> {
-        let dir = self.settings.data_dir.join("uids");
-        std::fs::create_dir_all(&dir)?;
-        let mine = dir.join(key);
-        if let Ok(text) = std::fs::read_to_string(&mine) {
-            if let Ok(uid) = text.trim().parse() {
-                return Ok(uid);
-            }
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        if base < 10000 || key.is_empty() || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("invalid workspace UID namespace");
         }
-        // The manager lock is held by the caller, so this counter has no race.
-        let counter = dir.join("next");
-        let next: u32 = std::fs::read_to_string(&counter)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0);
-        let uid = base
-            .checked_add(next)
-            .ok_or_else(|| anyhow!("uid range exhausted"))?;
-        std::fs::write(&mine, uid.to_string())?;
-        std::fs::write(&counter, (next + 1).to_string())?;
+        let dir = self.settings.data_dir.join("uids");
+        crate::secure_fs::control_dir(&dir, true)?;
+        let root = crate::secure_fs::open_dir(&dir)?;
+        let owner = unsafe { libc::geteuid() };
+        let read = |name: &str| -> Result<Option<u32>> {
+            match crate::secure_fs::read_owned(&root, Path::new(name), owner, 32) {
+                Ok(bytes) => Ok(Some(std::str::from_utf8(&bytes)?.trim().parse()?)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        let mut allocated = HashSet::new();
+        let mut existing = None;
+        for entry in std::fs::read_dir(&dir)? {
+            let name = entry?.file_name().into_string().map_err(|_| anyhow!("invalid UID registry name"))?;
+            if name == "next" { continue; }
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("unexpected UID registry entry; operator reconciliation required");
+            }
+            let uid = read(&name)?.context("missing UID mapping")?;
+            if uid < base || uid == u32::MAX || !allocated.insert(uid) {
+                bail!("invalid or duplicate workspace UID mapping");
+            }
+            if name == key { existing = Some(uid); }
+        }
+        let next = match read("next")? {
+            Some(n) => n,
+            None if allocated.is_empty() => 0,
+            None => bail!("missing UID high-water mark; operator reconciliation required"),
+        };
+        let uid = base.checked_add(next).filter(|v| *v < u32::MAX).context("UID range exhausted")?;
+        if allocated.iter().any(|v| *v >= uid) {
+            bail!("UID high-water mark is inconsistent");
+        }
+        if let Some(uid) = existing { return Ok(uid); }
+        // Persist the high-water mark before publishing the mapping. A crash may
+        // leave a gap, but cannot make a previously reserved UID reusable.
+        let tmp = dir.join(".next-pending");
+        let mut counter = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        write!(counter, "{}", next.checked_add(1).context("UID range exhausted")?)?;
+        counter.sync_all()?;
+        drop(counter);
+        std::fs::rename(&tmp, dir.join("next"))?;
+        root.sync_all()?;
+        let mut mapping = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join(key))?;
+        write!(mapping, "{uid}")?;
+        mapping.sync_all()?;
+        root.sync_all()?;
         Ok(uid)
     }
 }
@@ -987,6 +995,11 @@ impl Manager {
 fn git(dir: &Path, args: &[&str]) {
     let _ = std::process::Command::new("git")
         .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TEMPLATE_DIR", "/nonexistent")
         .current_dir(dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1000,10 +1013,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let kind = entry.file_type()?;
         let target = to.join(entry.file_name());
         // Symlinks are skipped: a template must not be able to point out of the workspace.
+        if entry.file_name() == ".git" { continue; }
         if kind.is_dir() {
-            if entry.file_name() != ".git" {
-                copy_tree(&entry.path(), &target)?;
-            }
+            copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), target)?;
         }
