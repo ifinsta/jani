@@ -121,7 +121,26 @@ treat the container as one layer, and prefer a dedicated VM or node for it.
 | `JANI_CLOUD_DISK_CHECK_SECONDS` | `10` | How often disk use is checked. |
 | `JANI_CLOUD_APPROVERS` / `JANI_CLOUD_APPROVERS_FILE` | none | Who may approve other people's held actions: `sub:<ifinsta subject>` or `email:<verified address>`, comma or newline separated. The file is re-read when it changes. |
 | `JANI_CLOUD_MAX_ACTIVE` | `8` | Concurrent workspaces. Beyond it, people get a clear 503. |
+| `JANI_CLOUD_MAX_WAITING` | `0` | Maximum distinct people on the in-memory FIFO admission queue. Zero disables queueing. |
 | `JANI_CLOUD_IDLE_SECONDS` | `1800` | Stop a workspace after this long without a request. |
+
+### Workspace admission queue (optional)
+
+Set `JANI_CLOUD_MAX_WAITING` to a positive number to enable a bounded, per-gateway
+FIFO waiting list. A signed-in person whose workspace cannot start receives
+HTTP 503 with `Retry-After: 5`, their own queue position, and a retry link on the
+workspace page (JSON `workspace_queued` for API clients). Repeated requests by
+the same person retain their position. Entries expire after 120 seconds without
+a retry; stopping or signing out through the gateway removes the entry.
+Existing running workspaces are unaffected. A full waiting list returns the
+existing `workspace_unavailable` response.
+
+A queue entry does not start a workspace automatically or save a request body.
+A fresh authenticated request from the head of the queue must arrive after a
+slot opens; clients must not blindly replay state-changing requests. The queue
+is lost on restart, does not cross gateways and does not provide organisation
+fairness, fleet scheduling, or a guaranteed wait time. Enable only after running
+the cloud unit and end-to-end tests in the intended environment.
 
 The gateway **refuses to start** with no isolation configured, or with a
 required layer missing.
