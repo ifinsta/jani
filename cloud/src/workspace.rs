@@ -264,13 +264,13 @@ fn trusted_bwrap() -> Option<PathBuf> {
         .iter()
         .filter_map(|path| Path::new(path).canonicalize().ok())
         .find(|path| {
-            path.metadata().is_ok_and(|meta| {
-                meta.is_file() && meta.mode() & 0o111 != 0
-            }) && path.ancestors().all(|parent| {
-                parent.metadata().is_ok_and(|meta| {
-                    meta.uid() == 0 && meta.mode() & 0o022 == 0
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+                && path.ancestors().all(|parent| {
+                    parent
+                        .metadata()
+                        .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0)
                 })
-            })
         })
 }
 
@@ -281,9 +281,17 @@ fn probe_bwrap(path: &Path, uid: u32) -> Result<()> {
         .uid(uid)
         .gid(uid)
         .args([
-            "--die-with-parent", "--new-session", "--unshare-pid",
-            "--unshare-ipc", "--unshare-uts", "--unshare-net",
-            "--ro-bind", "/", "/", "--", "/bin/true",
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-net",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/bin/true",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -342,7 +350,10 @@ impl Settings {
         {
             bail!("production shell execution remains disabled pending independent containment verification");
         }
-        let path = plan.bwrap_path.as_deref().context("trusted Bubblewrap missing")?;
+        let path = plan
+            .bwrap_path
+            .as_deref()
+            .context("trusted Bubblewrap missing")?;
         probe_bwrap(path, self.uid_base.context("workspace UID base missing")?)?;
         Ok(())
     }
@@ -913,7 +924,13 @@ impl Manager {
         }
         args.push(SANDBOX_JANI.to_string());
         args.extend(jani);
-        Ok((self.plan.bwrap_path.clone().context("trusted Bubblewrap missing")?, args))
+        Ok((
+            self.plan
+                .bwrap_path
+                .clone()
+                .context("trusted Bubblewrap missing")?,
+            args,
+        ))
     }
 
     /// Create the person's directories, seed the worktree, and return the Unix
