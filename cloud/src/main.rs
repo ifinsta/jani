@@ -117,6 +117,8 @@ fn settings_from_env() -> Result<Settings> {
         template: std::env::var("JANI_CLOUD_TEMPLATE").ok().map(PathBuf::from),
         settings_file: std::env::var("JANI_CLOUD_SETTINGS").ok().map(PathBuf::from),
         max_active: number("JANI_CLOUD_MAX_ACTIVE", 8)? as usize,
+        max_waiting: usize::try_from(number("JANI_CLOUD_MAX_WAITING", 0)?)
+            .context("JANI_CLOUD_MAX_WAITING is too large")?,
         idle_ttl: Duration::from_secs(number("JANI_CLOUD_IDLE_SECONDS", 1800)?),
         sandbox,
         uid_base: match std::env::var("JANI_CLOUD_UID_BASE") {
@@ -219,6 +221,7 @@ async fn run() -> Result<()> {
         isolated_network = plan.isolated_net,
         egress_allow = %plan.egress.describe(),
         max_active = settings.max_active,
+        max_waiting = settings.max_waiting,
         "workspace isolation"
     );
     for note in &plan.notes {
@@ -484,6 +487,31 @@ pub fn failure_response(f: &Failure, html: bool) -> Response {
             Json(json!({"error": "workspace_unavailable", "message": "All workspaces are busy. Try again in a moment."})),
         )
             .into_response(),
+        Failure::Queued { position } => {
+            let mut response = if html {
+                headers(
+                    Html(format!(
+                        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workspace queue</title><link rel=\"stylesheet\" href=\"/cloud.css\"></head><body><main class=\"c-cloud\"><div><h1>Waiting for a workspace</h1><p>Queue position: {position}. No task has started.</p><p><a href=\"/\">Check again</a> within two minutes to keep your place.</p></div></main></body></html>"
+                    ))
+                    .into_response(),
+                    None,
+                )
+                .with_status(StatusCode::SERVICE_UNAVAILABLE)
+            } else {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "workspace_queued", "position": position, "message": "Waiting for a workspace. No task has started."})),
+                )
+                    .into_response()
+            };
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
         Failure::Start(_) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({"error": "workspace_unavailable", "message": "Your workspace could not start. Try again shortly."})),
