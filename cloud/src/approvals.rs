@@ -236,7 +236,6 @@ pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str) -> Vec<Value
                 "requester": profiles.email_of(&key).unwrap_or_else(|| principal_for(&key)),
                 "approvalId": r.approval_id,
                 "capability": r.capability,
-                "resource": r.resource,
                 "resourcePreview": resource_preview,
                 "redactedTokens": redacted_count,
                 "risk": r.risk,
@@ -562,6 +561,8 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("[REDACTED]"));
+        assert!(pending[0].get("resource").is_none());
+        assert!(!pending[0].to_string().contains("ghp_1234567890abcdef"));
         assert_eq!(pending[0]["taskContext"]["purpose"], "pr-review");
         assert_eq!(pending[0]["verification"]["passed"], true);
         let _ = std::fs::remove_dir_all(&dir);
