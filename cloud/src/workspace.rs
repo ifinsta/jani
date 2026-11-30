@@ -82,6 +82,7 @@ pub struct Settings {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub sandbox: Sandbox,
+    pub bwrap_path: Option<PathBuf>,
     pub isolated_net: bool,
     pub egress: Arc<Allow>,
     pub cgroups: Option<Cgroups>,
@@ -256,6 +257,56 @@ fn which(program: &str) -> Option<PathBuf> {
     })
 }
 
+fn trusted_bwrap() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // The privileged gateway never trusts ambient PATH or a workspace binary.
+    ["/usr/bin/bwrap", "/bin/bwrap"]
+        .iter()
+        .filter_map(|path| Path::new(path).canonicalize().ok())
+        .find(|path| {
+            path.metadata().is_ok_and(|meta| {
+                meta.is_file() && meta.mode() & 0o111 != 0
+            }) && path.ancestors().all(|parent| {
+                parent.metadata().is_ok_and(|meta| {
+                    meta.uid() == 0 && meta.mode() & 0o022 == 0
+                })
+            })
+        })
+}
+
+fn probe_bwrap(path: &Path, uid: u32) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new(path)
+        .env_clear()
+        .uid(uid)
+        .gid(uid)
+        .args([
+            "--die-with-parent", "--new-session", "--unshare-pid",
+            "--unshare-ipc", "--unshare-uts", "--unshare-net",
+            "--ro-bind", "/", "/", "--", "/bin/true",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("cannot launch production workspace isolation probe")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => bail!("production workspace namespace probe failed"),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("production workspace namespace probe timed out or could not be observed");
+            }
+        }
+    }
+}
+
 fn insecure_allowed() -> bool {
     std::env::var("JANI_CLOUD_ALLOW_UNISOLATED").as_deref() == Ok("1")
 }
@@ -291,15 +342,18 @@ impl Settings {
         {
             bail!("production shell execution remains disabled pending independent containment verification");
         }
+        let path = plan.bwrap_path.as_deref().context("trusted Bubblewrap missing")?;
+        probe_bwrap(path, self.uid_base.context("workspace UID base missing")?)?;
         Ok(())
     }
     /// Resolve and validate against this host. Refuses insecure combinations
     /// before any traffic is accepted.
     pub fn plan(&self, running_as_root: bool) -> Result<Plan> {
-        let bwrap = which("bwrap").is_some();
+        let bwrap_path = trusted_bwrap();
+        let bwrap = bwrap_path.is_some();
         let sandbox = match self.sandbox {
             Sandbox::Bwrap if !bwrap => bail!(
-                "JANI_CLOUD_SANDBOX=bwrap but `bwrap` is not on PATH. Install bubblewrap, or set JANI_CLOUD_SANDBOX=off for development."
+                "JANI_CLOUD_SANDBOX=bwrap but trusted system Bubblewrap is unavailable. Install bubblewrap in /usr/bin or /bin."
             ),
             Sandbox::Auto if bwrap => Sandbox::Bwrap,
             Sandbox::Auto => Sandbox::Off,
@@ -368,6 +422,7 @@ impl Settings {
         }
         Ok(Plan {
             sandbox,
+            bwrap_path,
             isolated_net,
             egress: Arc::new(Allow::new(rules)),
             cgroups,
@@ -663,7 +718,7 @@ impl Manager {
             )?),
             None => None,
         };
-        let (program, args) = self.command_line(&user_dir, key, egress_sock.as_deref());
+        let (program, args) = self.command_line(&user_dir, key, egress_sock.as_deref())?;
         let mut command = Command::new(&program);
         command
             .args(&args)
@@ -772,7 +827,7 @@ impl Manager {
         user_dir: &Path,
         key: &str,
         egress_sock: Option<&Path>,
-    ) -> (PathBuf, Vec<String>) {
+    ) -> Result<(PathBuf, Vec<String>)> {
         let in_sandbox = self.plan.sandbox == Sandbox::Bwrap;
         let ui_run_dir = self.ui_run_dir(key);
         let (repo, state, socket) = if in_sandbox {
@@ -811,7 +866,7 @@ impl Manager {
         }
         jani.extend(self.settings.jani_args.iter().cloned());
         if !in_sandbox {
-            return (self.settings.jani_bin.clone(), jani);
+            return Ok((self.settings.jani_bin.clone(), jani));
         }
         // Binaries are bound read-only at fixed paths, wherever they live on the host.
         let host_bin = which(&self.settings.jani_bin.display().to_string())
@@ -858,7 +913,7 @@ impl Manager {
         }
         args.push(SANDBOX_JANI.to_string());
         args.extend(jani);
-        (PathBuf::from("bwrap"), args)
+        Ok((self.plan.bwrap_path.clone().context("trusted Bubblewrap missing")?, args))
     }
 
     /// Create the person's directories, seed the worktree, and return the Unix
@@ -1177,6 +1232,7 @@ mod tests {
         let s = settings(&std::env::temp_dir());
         let plan = Plan {
             sandbox: Sandbox::Off,
+            bwrap_path: None,
             isolated_net: false,
             egress: Arc::new(Allow::default()),
             cgroups: None,
@@ -1205,12 +1261,12 @@ mod tests {
         assert!(with_uid.plan(true).is_ok());
         let mut bw = settings(&dir);
         bw.sandbox = Sandbox::Bwrap;
-        if which("bwrap").is_none() {
+        if trusted_bwrap().is_none() {
             assert!(bw
                 .plan(true)
                 .unwrap_err()
                 .to_string()
-                .contains("not on PATH"));
+                .contains("trusted system Bubblewrap"));
         }
     }
 
@@ -1225,7 +1281,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("needs bubblewrap"));
-        if which("bwrap").is_some() {
+        if trusted_bwrap().is_some() {
             let mut b = settings(&dir);
             b.sandbox = Sandbox::Bwrap;
             b.net = NetMode::Isolated;
@@ -1259,6 +1315,7 @@ mod tests {
             s,
             Plan {
                 sandbox: Sandbox::Off,
+                bwrap_path: None,
                 isolated_net: false,
                 egress: Arc::new(Allow::default()),
                 cgroups: None,
@@ -1285,6 +1342,7 @@ mod tests {
             s,
             Plan {
                 sandbox: Sandbox::Off,
+                bwrap_path: None,
                 isolated_net: false,
                 egress: Arc::new(Allow::default()),
                 cgroups: None,
