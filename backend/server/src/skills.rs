@@ -71,11 +71,44 @@ fn open_skill(path: &Path) -> JResult<File> {
 #[cfg(windows)]
 fn open_skill(path: &Path) -> JResult<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+
+    if !path.is_absolute() {
+        return Err("skill path must be absolute".into());
+    }
+    // Hold ancestor handles without FILE_SHARE_DELETE until the final file is
+    // open. Reject reparse points on every component, not only on the leaf.
+    let mut parents: Vec<_> = path.ancestors().skip(1).collect();
+    parents.reverse();
+    let mut guards = Vec::with_capacity(parents.len());
+    for parent in parents {
+        let directory = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(parent)
+            .map_err(|e| e.to_string())?;
+        let metadata = directory.metadata().map_err(|e| e.to_string())?;
+        if metadata_is_link(&metadata) || !metadata.is_dir() {
+            return Err("skill ancestor is a reparse point or not a directory".into());
+        }
+        guards.push(directory);
+    }
+    let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if metadata_is_link(&metadata) || !metadata.is_file() {
+        return Err("skill must be a regular non-reparse file".into());
+    }
+    drop(guards);
+    Ok(file)
 }
 
 #[cfg(not(any(unix, windows)))]
