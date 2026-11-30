@@ -594,7 +594,7 @@ async fn me(State(app): State<Arc<App>>, person: Person) -> Response {
     let approver = app.approvers.is_approver(&person);
     let pending = if approver {
         let me = workspace::user_key(&person.sub);
-        approvals::list_pending(&app.data_dir, &app.profiles, &me)
+        approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant)
             .iter()
             .filter(|v| v["own"] == false)
             .count()
@@ -617,8 +617,10 @@ async fn approvals_list(State(app): State<Arc<App>>, person: Person) -> Response
         return not_an_approver();
     }
     let me = workspace::user_key(&person.sub);
-    Json(json!({"pending": approvals::list_pending(&app.data_dir, &app.profiles, &me)}))
-        .into_response()
+    headers(
+        Json(json!({"pending": approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant)})).into_response(),
+        None,
+    )
 }
 
 async fn approvals_decide(
@@ -639,6 +641,9 @@ async fn approvals_decide(
     {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "workspace_admission_halted"}))).into_response();
     }
+    if body.user == workspace::user_key(&person.sub) {
+        return (StatusCode::CONFLICT, Json(json!({"error": "refused", "message": "separation of duties: requester cannot decide their own approval"}))).into_response();
+    }
     match approvals::decide(
         &app.data_dir,
         &app.self_bin,
@@ -652,10 +657,9 @@ async fn approvals_decide(
     .await
     {
         Ok(result) => Json(result).into_response(),
-        // The store's own words (separation of duties, expired, wrong role) are the useful ones.
-        Err(e) => (
+        Err(_) => (
             StatusCode::CONFLICT,
-            Json(json!({"error": "refused", "message": format!("{e:#}")})),
+            Json(json!({"error": "refused", "message": "Approval refused or requires reconciliation."})),
         )
             .into_response(),
     }
