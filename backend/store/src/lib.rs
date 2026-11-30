@@ -3,6 +3,7 @@
 //! External side effects are never claimed atomic with a SQLite commit.
 pub mod cloud_intake;
 pub mod dispatch;
+pub mod mcp_ledger;
 pub mod mirror;
 pub mod tasks;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
