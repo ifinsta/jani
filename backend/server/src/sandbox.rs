@@ -522,7 +522,8 @@ fn bwrap_version(path: &Path) -> Result<String, String> {
     let check = crate::process::execute(&mut confinement, Path::new("/"), 5)?;
     if check.timed_out || check.code != Some(0) {
         return Err(
-            "sandbox Bubblewrap namespace readiness probe failed; refusing confinement claim".into(),
+            "sandbox Bubblewrap namespace readiness probe failed; refusing confinement claim"
+                .into(),
         );
     }
     Ok(output.stdout.trim().to_owned())
