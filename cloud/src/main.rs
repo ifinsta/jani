@@ -9,6 +9,7 @@ mod auth;
 mod cgroup;
 mod egress;
 mod intake;
+mod organisation;
 mod proxy;
 mod secure_fs;
 mod workspace;
@@ -35,6 +36,7 @@ pub struct App {
     /// Exact origin of the registered redirect URI; the only Origin we accept.
     pub origin: String,
     pub tenant: String,
+    pub organisation: Option<organisation::Scope>,
     pub allow_consent_proxy: bool,
     pub inbox_dir: Option<PathBuf>,
     pub approvers: approvals::Approvers,
@@ -163,6 +165,26 @@ fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("decide-approval") {
         return approvals::helper(&args[2..]);
     }
+    if args.get(1).map(String::as_str) == Some("org-admin") {
+        if args.len() != 3 || !is_root() {
+            anyhow::bail!("org-admin requires root and one operation: enroll, disable or offboard");
+        }
+        use std::io::Read;
+        let config = Config::from_env()?;
+        let settings = settings_from_env()?;
+        let data = &settings.data_dir;
+        std::fs::create_dir_all(data)?;
+        secure_fs::control_dir(data, false)?;
+        let data = std::fs::canonicalize(data)?;
+        let _lock = organisation::instance_lock(&data)?;
+        let tenant = std::env::var("JANI_CLOUD_TENANT").context("explicit tenant required")?;
+        let department = std::env::var("JANI_CLOUD_DEPARTMENT").context("explicit department required")?;
+        let scope = organisation::Scope::configure(&data, &tenant, &department, &config.issuer, &config.client_id)?;
+        let mut input = Vec::new();
+        std::io::stdin().take(16 * 1024 + 1).read_to_end(&mut input)?;
+        println!("{}", organisation::administer(&scope, &args[2], &input)?);
+        return Ok(());
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -267,6 +289,26 @@ async fn run() -> Result<()> {
             Arc::new(MemoryStore::new())
         }
     };
+    let department = match std::env::var("JANI_CLOUD_DEPARTMENT") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let organisation = match department {
+        Some(department) => {
+            let tenant = std::env::var("JANI_CLOUD_TENANT").context("managed scope requires an explicit tenant")?;
+            if !settings.uid_base.is_some() || !is_root() {
+                anyhow::bail!("managed scope requires dedicated Unix UIDs and a root gateway");
+            }
+            Some(organisation::Scope::configure(&settings.data_dir, &tenant, &department, &config.issuer, &config.client_id)?)
+        }
+        None => {
+            if production || std::fs::symlink_metadata(settings.data_dir.join("management")).is_ok() {
+                anyhow::bail!("production and existing managed data roots require an explicit department");
+            }
+            None
+        }
+    };
     let siwi = Arc::new(Siwi::new(config, store)?);
     let disk_check = settings.disk_check;
     let (data_dir, self_bin, uid_isolation) = (
@@ -312,11 +354,12 @@ async fn run() -> Result<()> {
         manager.halt();
         tracing::warn!("workspace admission is halted by persisted or unreadable stop state");
     }
-    let inbox_dir = intake::configure(&data_dir, uid_isolation)?;
+    let inbox_dir = if organisation.is_some() { None } else { intake::configure(&data_dir, uid_isolation)? };
     let app = Arc::new(App {
         manager,
         origin,
         tenant,
+        organisation,
         allow_consent_proxy,
         inbox_dir,
         approvers,
@@ -364,6 +407,20 @@ async fn shutdown_signal() {
 }
 
 fn router(state: AppState) -> Router {
+    if state.app.organisation.is_some() {
+        // Explicit allowlist. All other HTTP paths, including legacy worker
+        // proxy, approvals, intake and stop/reset, are denied before routing.
+        return Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route("/cloud.css", get(asset_css))
+            .route("/cloud.js", get(asset_js))
+            .route("/", get(organisation::root))
+            .route("/cloud/organisation", get(organisation::summary))
+            .route("/cloud/organisation/tasks", get(organisation::tasks))
+            .merge(siwi_axum::routes(state.siwi.clone()))
+            .fallback(organisation::unavailable)
+            .with_state(state);
+    }
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/cloud.css", get(asset_css))
