@@ -284,7 +284,7 @@ impl<'a> Broker<'a> {
                 path: get_str(args, "path")?,
             })),
             Tool::Command => Ok(Some(PermissionRequest::Command {
-                line: get_argv(args)?.join(" "),
+                argv: get_argv(args)?,
             })),
             Tool::NativeTool => {
                 let native = get_str(args, "tool")?;
