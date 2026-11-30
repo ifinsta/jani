@@ -166,16 +166,20 @@ pub async fn unavailable() -> Response {
     reply(StatusCode::FORBIDDEN, json!({"error":"legacy_execution_disabled_in_managed_scope","executionEnabled":false}))
 }
 
-/// Offline OS administrator only. No HTTP mutation endpoint.
-pub fn administer(data: &Path, scope: &Scope, operation: &str, input: &[u8]) -> Result<Value> {
-    if unsafe { libc::geteuid() } != 0 { bail!("organisation administration requires root"); }
-    if input.len() > 16 * 1024 { bail!("administration request too large"); }
-    // The same instance lock as the gateway prevents concurrent migration or
-    // offline mutation. Live lifecycle delivery is a separate release gate.
+/// Hold this lock before configuring or mutating a managed data root.
+pub fn instance_lock(data: &Path) -> Result<fs::File> {
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(data.join(".lock"))?;
     if !lock.metadata()?.is_file() { bail!("invalid instance lock"); }
     lock.try_lock().context("stop the gateway before offline administration")?;
+    Ok(lock)
+}
+
+/// Offline OS administrator only. The caller must hold the instance lock
+/// before scope configuration and throughout this operation.
+pub fn administer(scope: &Scope, operation: &str, input: &[u8]) -> Result<Value> {
+    if unsafe { libc::geteuid() } != 0 { bail!("organisation administration requires root"); }
+    if input.len() > 16 * 1024 { bail!("administration request too large"); }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Request { subject: String, role: Option<jani_store::dispatch::Role> }
