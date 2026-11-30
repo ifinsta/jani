@@ -25,6 +25,8 @@ jobs:
         run: cargo test --locked -p jani-store dispatch::
       - name: Verify MCP governance and signed review clearance
         run: cargo test --locked -p jani-mcp
+      - name: Verify local queue crash and recovery fences
+        run: cargo test --locked -p jani --test work
       - name: Verify MCP durable invocation ledger
         run: cargo test --locked -p jani-store mcp_ledger::
       - name: Verify governed MCP CLI negative authorization cases
