@@ -113,6 +113,7 @@ impl std::fmt::Display for Failure {
 pub struct Endpoint {
     pub socket: PathBuf,
     pub token: String,
+    pub expected_uid: Option<u32>,
 }
 
 struct Running {
@@ -737,7 +738,7 @@ impl Manager {
         }
         Ok(Running {
             child,
-            endpoint: Endpoint { socket, token },
+            endpoint: Endpoint { socket, token, expected_uid: uid },
             last_used: Instant::now(),
             joined,
             egress: egress_task,
