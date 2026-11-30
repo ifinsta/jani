@@ -275,6 +275,69 @@ mod tests {
     }
 
     #[test]
+    fn independent_attestation_binds_exact_run_and_rejects_replay() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let root = std::env::temp_dir().join(format!("jani-run-cert-{}", new_id("test")));
+        fs::create_dir_all(&root).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        for run in ["run-a", "run-b"] {
+            journal.record(EventInput {
+                tenant_id: "tenant", task_id: "task", run_id: run,
+                invocation_id: "run", actor_id: "worker", worker_id: "worker",
+                action: "agent.run", resource_digest: "digest", decision: "completed",
+                reason_code: "fixture", policy_revision: "runtime", approval_id: None,
+                sandbox_receipt_id: None, data_classification: Classification::Internal,
+            }).unwrap();
+        }
+        drop(journal);
+        let events = journal::read_verified_events(&root.join(journal::JOURNAL_FILE)).unwrap();
+        let observed = receipt_from_verified_events(&events, "run-a").unwrap();
+        let key = SigningKey::from_bytes(&[0x42; 32]);
+        let trust = vec![format!("reviewer:{}", hex::encode(key.verifying_key().to_bytes()))];
+        let now = types::now_unix();
+        let mut cert = RunCertification {
+            version: "jani.run-certification/v1".into(), tenant: "tenant".into(),
+            task: "task".into(), run: "run-a".into(),
+            journal_tail: observed["lastRunEventDigest"].as_str().unwrap().into(),
+            reviewer: "reviewer".into(), source_sha256: "a".repeat(64),
+            acceptance_sha256: "b".repeat(64), runtime_sha256: "c".repeat(64),
+            regression_sha256: "d".repeat(64), checks_executed: 3, checks_passed: 3,
+            issued_at: now, expires_at: now + 300, signature: None,
+        };
+        let sign = |cert: &mut RunCertification| {
+            cert.signature = Some(types::VerificationSignature {
+                key_id: cert.reviewer.clone(),
+                value: hex::encode(key.sign(&cert.signing_bytes().unwrap()).to_bytes()),
+            });
+        };
+        sign(&mut cert);
+        let path = certification_path(&root, "run-a");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let save = |cert: &RunCertification| fs::write(&path, serde_json::to_vec(cert).unwrap()).unwrap();
+        save(&cert);
+        let result = receipt_with_verifier_keys(&root, "run-a", &trust, &[]).unwrap();
+        assert_eq!(result["independentAttestationVerified"], true);
+        assert_eq!(result["outcomeVerified"], false);
+        let replay = certification_path(&root, "run-b");
+        fs::copy(&path, replay).unwrap();
+        assert_eq!(receipt_with_verifier_keys(&root, "run-b", &trust, &[]).unwrap()["independentAttestationVerified"], false);
+        assert_eq!(receipt_with_verifier_keys(&root, "run-a", &trust, &["reviewer".into()]).unwrap()["independentAttestationVerified"], false);
+        let mut invalid = cert.clone();
+        invalid.checks_executed = 0;
+        invalid.checks_passed = 0;
+        sign(&mut invalid);
+        save(&invalid);
+        assert_eq!(receipt_with_verifier_keys(&root, "run-a", &trust, &[]).unwrap()["independentAttestationVerified"], false);
+        let mut self_review = cert.clone();
+        self_review.reviewer = "worker".into();
+        sign(&mut self_review);
+        save(&self_review);
+        let self_trust = vec![format!("worker:{}", hex::encode(key.verifying_key().to_bytes()))];
+        assert_eq!(receipt_with_verifier_keys(&root, "run-a", &self_trust, &[]).unwrap()["independentAttestationVerified"], false);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn legacy_signed_receipt_never_certifies_exact_run() {
         use crate::types::{VerificationReceipt, VerificationSignature};
         use ed25519_dalek::{Signer, SigningKey};
