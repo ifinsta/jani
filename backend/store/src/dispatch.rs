@@ -780,6 +780,35 @@ impl DispatchStore {
         Self::event(&tx, &l.offer, actor, "revoked", None, now)?;
         tx.commit().map_err(sql)
     }
+    /// Trusted coordinator only: quarantine an expired running lease without
+    /// granting a successor permission to execute. A timeout is not evidence
+    /// that effects did not occur. The same epoch may never be readmitted.
+    pub fn quarantine_expired(
+        &mut self,
+        scope: (&str, &str),
+        task: &str,
+        epoch: u64,
+        actor: &str,
+        now: u64,
+    ) -> Result<()> {
+        let tx = self.tx()?;
+        let l = Self::get(&tx, scope.0, task)?;
+        Self::role(&tx, &l.offer, actor, Role::Supervisor)?;
+        if l.offer.department != scope.1
+            || l.offer.epoch != epoch
+            || l.state != "running"
+            || l.offer.expires > now
+        {
+            return Err("expired running lease required".into());
+        }
+        tx.execute(
+            "UPDATE lease SET state='uncertain' WHERE tenant=?1 AND task=?2",
+            params![scope.0, task],
+        ).map_err(sql)?;
+        Self::event(&tx, &l.offer, actor, "uncertain", None, now)?;
+        tx.commit().map_err(sql)
+    }
+
     pub fn submit(
         &mut self,
         tenant: &str,
@@ -1195,6 +1224,37 @@ mod dashboard_tests {
             db.audit("bank-a", "T1", &audit).unwrap().0.state,
             "accepted"
         );
+    }
+
+    #[test]
+    fn expired_dispatch_is_quarantined_across_connections_without_readmission() {
+        let temp = Temp::new();
+        let path = temp.0.join("quarantine.db");
+        let mut db = DispatchStore::open(&path).unwrap();
+        let m = enroll(&mut db, "bank-a", "risk", "m", Role::Manager);
+        let s = enroll(&mut db, "bank-a", "risk", "s", Role::Supervisor);
+        let o = enroll(&mut db, "bank-a", "risk", "o", Role::Operator);
+        let a = enroll(&mut db, "bank-a", "risk", "a", Role::Auditor);
+        let mut plan = offer("bank-a", "risk", "T1", &o);
+        plan.context = PLANNING_CONTEXT.into();
+        db.propose(&m, &plan, 100).unwrap();
+        db.approve_planning(("bank-a", "risk"), "T1", 1, &s, 101).unwrap();
+        db.promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| {
+            Ok(promoted(p, "nonce-quarantine"))
+        }).unwrap();
+        let mut peer = DispatchStore::open(&path).unwrap();
+        assert!(peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 103).is_err());
+        assert!(peer.quarantine_expired(("bank-a", "sales"), "T1", 1, &s, 201).is_err());
+        assert!(peer.quarantine_expired(("bank-a", "risk"), "T1", 2, &s, 201).is_err());
+        assert!(peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &o, 201).is_err());
+        peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 201).unwrap();
+        assert_eq!(db.audit("bank-a", "T1", &a).unwrap().0.state, "uncertain");
+        assert!(db.submit("bank-a", "T1", 1, &o, &"a".repeat(64), 202).is_err());
+        let mut replacement = offer("bank-a", "risk", "T1", &o);
+        replacement.epoch = 2;
+        replacement.expires = 300;
+        assert!(db.propose(&m, &replacement, 202).is_err());
+        assert!(db.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 202).is_err());
     }
 
     #[test]
