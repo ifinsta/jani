@@ -104,6 +104,9 @@ impl Task {
             "attempts": self.attempts, "interruptions": self.interruptions,
             "resumeOnClaim": self.resume_on_claim,
             "finalizationOnly": self.finalization_only,
+            "reconciliationRequired": self.status == "uncertain",
+            "independentlyCertified": false,
+            "safeToAutoReplay": false,
             "deliveryGeneration": self.delivery_generation,
             "created": self.created, "updated": self.updated,
             "leaseUntil": self.lease_until_ms.div_ceil(1000),
@@ -513,6 +516,7 @@ pub fn answer(state: &Path, id: &str, text: &str) -> JResult<Task> {
         };
         task.answers.push((question, text.trim().to_string()));
         next_delivery_generation(&mut task)?;
+        task.finalization_only = false;
         task.options.clear();
         task.status = "queued".into();
         task.note("answered; back in the queue");
@@ -1100,6 +1104,19 @@ mod tests {
         let replacement = claim(&s, "replacement", 60).unwrap().unwrap();
         assert_eq!(replacement.task.id, first.id);
         drop((other, replacement));
+        let _ = std::fs::remove_dir_all(s);
+    }
+
+    #[test]
+    fn lost_finalization_never_falls_back_to_an_agent_turn() {
+        let s = state("lost-seal");
+        let t = add(&s, "job", &[], None).unwrap();
+        let mut task = get(&s, &t.id).unwrap();
+        task.finalization_only = true;
+        write(&s, &task).unwrap();
+        assert!(claim(&s, "w", 60).unwrap().is_none());
+        assert_eq!(get(&s, &t.id).unwrap().status, "uncertain");
+        assert!(retry(&s, &t.id).is_err());
         let _ = std::fs::remove_dir_all(s);
     }
 
