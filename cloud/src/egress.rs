@@ -492,6 +492,71 @@ mod tests {
         assert!(a.rule_for("other.test", 9).is_some());
     }
 
+    // This gate intentionally requires real Linux credential enforcement, not a mock.
+    // Run as root on a disposable Linux runner with Python 3 and CAP_SETUID/CAP_SETGID.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires root and real Unix UID transitions"]
+    async fn cross_workspace_socket_isolation_is_enforced() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::process::CommandExt;
+
+        assert_eq!(unsafe { libc::geteuid() }, 0, "run this gate as root");
+        let dir = std::env::temp_dir().join(format!(
+            "jani-egress-uid-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket_a = dir.join("workspace-a.sock");
+        let socket_b = dir.join("workspace-b.sock");
+        let allow = Arc::new(Allow::default());
+        let task_a = spawn(&socket_a, allow.clone(), "a".into(), Some(41001)).unwrap();
+        let task_b = spawn(&socket_b, allow, "b".into(), Some(41002)).unwrap();
+        for (socket, owner) in [(&socket_a, 41001), (&socket_b, 41002)] {
+            let meta = std::fs::metadata(socket).unwrap();
+            assert_eq!(meta.uid(), owner);
+            assert_eq!(meta.mode() & 0o777, 0o600);
+            for uid in [41001, 41002, 0] {
+                let code = r#"import socket,sys
+s=socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'CONNECT denied.invalid:443 HTTP/1.1\r\nHost: denied.invalid:443\r\n\r\n')
+    response=s.recv(4096)
+except (PermissionError, ConnectionResetError, BrokenPipeError):
+    response=b''
+if sys.argv[2]=='owner':
+    assert response.startswith(b'HTTP/1.1 403'), response
+else:
+    assert response == b'', response
+"#;
+                let mut child = std::process::Command::new("/usr/bin/python3");
+                child
+                    .arg("-I")
+                    .arg("-c")
+                    .arg(code)
+                    .arg(socket)
+                    .arg(if uid == owner { "owner" } else { "foreign" })
+                    .uid(uid)
+                    .gid(uid);
+                let result = tokio::task::spawn_blocking(move || child.output())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "owner={owner}, peer={uid}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+        }
+        task_a.abort();
+        task_b.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn adversarial_special_address_matrix() {
         let mut cases = 0;
