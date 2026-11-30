@@ -121,7 +121,11 @@ class BrowserSecurity(unittest.TestCase):
                         self.assertEqual(page.locator('#rs a[href^="javascript:" i], '
                                                       '#rs a[href^="data:" i]').count(), 0)
                         self.assertEqual(page.locator('#rs img[src^="http" i]').count(), 0)
-                        self.assertEqual(page.locator('#rs a[href="https://example.invalid"]').count(), 1)
+                        self.assertEqual(page.locator('#rs a[href="https://example.invalid"]',
+                                                      has_text="safe").count(), 1)
+                        self.assertTrue(all(link.startswith(("https://", "http://", "mailto:", "tel:"))
+                                            for link in page.locator("#rs a[href]").evaluate_all(
+                                                "links => links.map(a => a.getAttribute('href'))")))
                         self.assertIsNone(page.evaluate("window.__janiXss"))
                         self.assertFalse(external, external)
                         self.assertFalse(errors, errors)
