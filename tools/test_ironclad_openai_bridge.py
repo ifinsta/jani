@@ -17,6 +17,23 @@ def completion(text):
                          "finish_reason":"stop"}],"usage":{"prompt_tokens":15}}
 
 class Contract(unittest.TestCase):
+    def test_adversarial_bearer_matrix(self):
+        token = "a" * 40
+        cases = 0
+        for position in range(len(token)):
+            for replacement in "bcdef":
+                altered = token[:position] + replacement + token[position + 1:]
+                self.assertFalse(bridge.authorized("Bearer " + altered, token))
+                cases += 1
+        for header in (
+            None, "", token, "Bearer", "bearer " + token,
+            "Bearer  " + token, "Bearer " + token + " ", "Basic " + token,
+        ):
+            self.assertFalse(bridge.authorized(header, token))
+            cases += 1
+        self.assertEqual(cases, 208)
+        print(f"adversarial bearer matrix: {cases} cases")
+
     def test_bridge_authentication(self):
         token = "a" * 40
         self.assertTrue(bridge.authorized("Bearer " + token, token))
