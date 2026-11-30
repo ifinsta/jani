@@ -38,6 +38,27 @@ browser ──https──▶ reverse proxy (TLS) ──▶ jani-cloud :8080
 - **No workspace outlives the gateway.** Graceful shutdown stops them all, and on
   Linux each child also dies with its parent even if the gateway is SIGKILLed.
 
+## Identity integration boundary
+
+The gateway derives its application principal from the shared `siwi_axum::SiwiUser`
+extractor, including explicit provider email verification. It does not parse SIWI
+cookies or perform a second session lookup. Jani retains its current authorization
+checks, workspace keys, and fail-closed approver rules.
+
+**Paired dependency:** this change requires the SIWI verified-email API introduced
+in [ifinsta/siwi PR #10](https://github.com/ifinsta/siwi/pull/10). For paired
+validation, check out that candidate in the sibling `siwi/` directory before
+building the gateway. Merge the SIWI dependency first.
+
+SIWI already provides OIDC discovery, step-up authentication and the
+`SensitiveSiwiUser` management-principal bridge. That bridge does not grant
+roles on its own: the trusted application must resolve live membership by
+issuer, client ID and subject and check tenant, department and action. Jani's
+[session-bound dispatch authorization design](../docs/IRONCLAD_S010.md) is the
+existing path for governed enterprise work. The hosted gateway does not yet
+implement that full bridge, organisational federation, SCIM or multi-tenant
+workspace isolation.
+
 ## Register Jani with accounts
 
 Jani is a new ifinsta service. On the accounts host:
