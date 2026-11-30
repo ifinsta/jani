@@ -208,8 +208,8 @@ resource identifiers are refused. The human-only commit prohibition remains.
 The CLI checks configured revocation IDs/fingerprints for contract, delegation
 and result receipt signers, and refuses reused public keys across the three
 MCP trust domains. These are locally configured revocations, not a live
-authorization service. Contract and delegation expiry, verified initiating
-identity expiry and the local kill switch are checked immediately before
+authorization service. Delegation expiry, verified initiating identity expiry and the local kill
+switch are checked immediately before
 transport and before disclosure. No change is made to the public v1 signed
 envelope shape.
 
