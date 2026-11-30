@@ -16,6 +16,8 @@ requirement-by-requirement status, evidence and remaining gaps.
 4. [04 — Plugin Architecture](04_PLUGIN_ARCHITECTURE_PROPOSAL.md) — versioned capability registry, WASM/sidecar/MCP, provider adapters, manifest, signing, tool broker, SDK, supply-chain security.
 5. [05 — Integrated End-to-End Implementation](05_INTEGRATED_IMPLEMENTATION_PLAN.md) — dependency architecture, Rust package layout, stable schemas, 28 PR work packages, gates G0–G5, acceptance demos.
 
+6. [06 — Asynchronous, domain-independent intelligence runtime](06_ASYNC_DOMAIN_INDEPENDENT_INTELLIGENCE_RUNTIME.md) — [implementation tracker](06_IMPLEMENTATION_TRACKER.md), current migration and release gates.
+
 ## Architectural decisions
 
 - **First-class trusted core:** Rust policy PEP, data governance/egress gates, sandbox manager, identity and verified capability grants, credential broker, task journal, audit/evidence.

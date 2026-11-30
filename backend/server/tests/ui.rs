@@ -57,11 +57,7 @@ fn start(extra: &[&str]) -> Ui {
 }
 
 fn start_with_env(extra: &[&str], env: &[(&str, String)]) -> Ui {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("jani-ui-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-ui");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     std::fs::write(root.join("repo/README.md"), "hello\n").unwrap();
     let mut child = support::jani()
@@ -372,12 +368,7 @@ fn a_tampered_journal_is_refused_not_displayed() {
 
 #[test]
 fn evidence_listing_uses_verified_receipts_and_is_bounded() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("jani-ui-evidence-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-ui-evidence");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     std::fs::create_dir_all(root.join("state")).unwrap();
     let mut journal = jani_core::journal::Journal::open(&root.join("state")).unwrap();
@@ -578,12 +569,7 @@ fn journal_paging_filtering_and_run_grouping_use_real_events() {
 
 #[test]
 fn registered_agents_and_alerts_are_listed_read_only() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let state =
-        std::env::temp_dir().join(format!("jani-ui-agents-{}-{stamp:x}", std::process::id()));
+    let state = support::unique_temp_dir("jani-ui-agents");
     let repo = state.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [
@@ -630,11 +616,7 @@ fn registered_agents_and_alerts_are_listed_read_only() {
 fn unix_socket_mode_has_no_tcp_port_and_keeps_every_check() {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("jani-ui-sock-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-ui-sock");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     let socket = root.join("ui.sock");
     let mut child = support::jani()
@@ -984,4 +966,75 @@ fn the_agent_asks_in_the_workspace_and_carries_on_with_the_answer() {
     );
     let note = wait_for_entry(&ui, "I need your input before I continue");
     assert!(note["text"].as_str().unwrap().contains("table name"));
+}
+
+#[test]
+fn slow_clients_do_not_block_admitted_requests_and_overload_is_bounded() {
+    let ui = start_with_env(&[], &[("JANI_UI_MAX_CONNECTIONS", "2".into())]);
+    let mut slow = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+    slow.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+    // The workspace must serve a normal request while a different client
+    // leaves its headers incomplete.
+    assert_eq!(get(&ui, "/api/overview").status, 200);
+
+    let mut second = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+    second.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut overloaded = false;
+    while Instant::now() < deadline {
+        let mut excess = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+        excess
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let mut reply = String::new();
+        if excess.read_to_string(&mut reply).is_ok() && reply.starts_with("HTTP/1.1 503") {
+            overloaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(overloaded, "admission did not refuse a saturated workspace");
+    drop(slow);
+    drop(second);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        // Slots are returned after a disconnected request has been reaped.
+        let mut socket = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        write!(
+            socket,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            ui.port
+        )
+        .unwrap_or_default();
+        let mut reply = String::new();
+        if socket.read_to_string(&mut reply).is_ok() && reply.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "admission slots did not recover");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn async_workspace_shuts_down_cleanly_on_interrupt() {
+    let mut ui = start(&[]);
+    assert_eq!(get(&ui, "/api/overview").status, 200);
+    // SAFETY: send SIGINT only to the child process owned by this test.
+    assert_eq!(
+        unsafe { libc::kill(ui.child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = ui.child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "workspace did not shut down");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

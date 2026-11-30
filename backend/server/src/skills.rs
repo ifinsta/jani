@@ -151,7 +151,7 @@ const AGENTS_SKILLS_DIR: &str = ".agents/skills";
 const CLAUDE_SKILLS_DIR: &str = ".claude/skills";
 const PLAIN_SKILLS_DIR: &str = "skills";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Catalog {
     pub skills: BTreeMap<String, Skill>,
     skipped: usize,
