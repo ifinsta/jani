@@ -7,20 +7,12 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import secrets
-import signal
 import sqlite3
 import subprocess
-import sys
-import tempfile
-import time
 
 import lab_protocol_v2 as protocol
 import lab_registry as registry
-import lab_runner as runner
 
-MAX_INPUT = 16 * 1024 * 1024
-MAX_OUTPUT = 65536
 
 
 class ExecutionError(Exception):
@@ -66,119 +58,6 @@ def claim(db, plan, raw, pin):
         db.execute("INSERT INTO experiments(id,pin,plan,status) VALUES(?,?,?,'running')", (plan["experimentId"], pin, raw))
     except sqlite3.IntegrityError as error:
         raise ExecutionError("experiment or plan already claimed; never rerun automatically") from error
-
-
-def child(adapter, variant, suite, timeout):
-    if os.name != "posix":
-        raise ExecutionError("trusted adapter execution currently requires POSIX")
-    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen([sys.executable, "-I", "-S", str(adapter), str(variant), str(suite)], cwd=adapter.parent, env={"PATH": os.defpath, "LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL, stdout=output, stderr=errors, start_new_session=True)
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired as error:
-            raise ExecutionError("trial wall-clock timeout") from error
-        finally:
-            # Also terminate descendants left in the same process group after a normal exit.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
-        if process.returncode or output.tell() > MAX_OUTPUT:
-            raise ExecutionError("adapter failed or output exceeded limit")
-        output.seek(0)
-        return protocol.parse(output.read(MAX_OUTPUT+1))
-
-
-def _trusted_fixture_run(db, raw, pin, inputs, private_key, public_key, verify_discovery, execute):
-    """Legacy data-only test fixture; never use with untrusted candidate code."""
-    p = protocol.plan_from(raw, pin)
-    key = Path(private_key).resolve(strict=True)
-    if protocol.sha(public_key) != p["verifierKeySha256"]:
-        raise ExecutionError("public key does not match plan")
-    actual_public = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"], timeout=10, stderr=subprocess.DEVNULL)
-    if actual_public != public_key:
-        raise ExecutionError("private key does not match pinned public key")
-    trees = {name: Path(inputs[name]).resolve(strict=True) for name in ("baseline", "candidate", "suite")}
-    for tree in trees.values():
-        if not tree.is_dir() or key == tree or tree in key.parents:
-            raise ExecutionError("source trees must be directories outside signing key storage")
-    for name, tree in trees.items():
-        for other, path in trees.items():
-            if name != other and (tree == path or tree in path.parents or path in tree.parents):
-                raise ExecutionError("experiment trees must be disjoint")
-    blobs = {}
-    for name, field in (("adapter", "evaluatorSha256"), ("environment", "environmentSha256")):
-        path = Path(inputs[name]).resolve(strict=True)
-        if path == key or any(tree in path.parents for tree in trees.values()):
-            raise ExecutionError("adapter, environment and signing key must be external to inputs")
-        blobs[name] = protocol.read(path, MAX_INPUT)
-        if protocol.sha(blobs[name]) != p[field]:
-            raise ExecutionError("pinned experiment input changed: " + name)
-    verify_discovery(p)
-    with tempfile.TemporaryDirectory(prefix="jani-exec-v2-") as temp:
-        root = Path(temp)
-        for name, tree in trees.items():
-            if runner.copy_and_digest(tree, root/name) != p[name+"Sha256"]:
-                raise ExecutionError("pinned experiment input changed: " + name)
-        for name, data in blobs.items():
-            (root/name).write_bytes(data)
-        def check_snapshots():
-            with tempfile.TemporaryDirectory(prefix="jani-exec-check-") as check:
-                for name in trees:
-                    if runner.copy_and_digest(root/name, Path(check)/name) != p[name+"Sha256"]:
-                        raise ExecutionError("trusted adapter modified pinned tree")
-            for name, data in blobs.items():
-                if protocol.sha(protocol.read(root/name, MAX_INPUT)) != protocol.sha(data):
-                    raise ExecutionError("trusted adapter modified pinned input")
-        claim(db, p, raw, pin)
-        try:
-            b = {k: p[k] for k in ("version", "experimentId", "evaluatorSha256", "environmentSha256", "suiteSha256")}
-            b.update(planSha256=pin, trials=[])
-            started = time.monotonic_ns()
-            deadline = started + p["budgetMs"] * 1000000
-            for i, kind in protocol.schedule(p):
-                remaining = deadline - time.monotonic_ns()
-                if remaining <= 0:
-                    raise ExecutionError("experiment wall-clock budget exhausted")
-                # Detect modifications of the snapshots before each launch.
-                check_snapshots()
-                before = time.monotonic_ns()
-                remaining = deadline-before
-                if remaining <= 0:
-                    raise ExecutionError("experiment wall-clock budget exhausted")
-                tests = execute(root/"adapter", root/kind, root/"suite", min(p["timeoutMs"]/1000, remaining/1e9))
-                after = time.monotonic_ns()
-                ms = max(1, (after-before+999999)//1000000)
-                if after > deadline or ms > p["timeoutMs"]:
-                    raise ExecutionError("trial or experiment wall-clock budget exceeded")
-                if not isinstance(tests, dict) or set(tests) != set(p["testIds"]) or any(v not in ("pass", "fail", "skip") for v in tests.values()):
-                    raise ExecutionError("adapter test inventory mismatch")
-                b["trials"].append(dict(pair=i, variant=kind, trialId=secrets.token_hex(32), revisionSha256=p[kind+"Sha256"], durationMs=ms, tests=tests))
-            check_snapshots()
-            if time.monotonic_ns() > deadline:
-                raise ExecutionError("experiment wall-clock budget exhausted")
-            bundle = json.dumps(b, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-            if len(bundle) > protocol.MAX_BUNDLE:
-                raise ExecutionError("bundle exceeds protocol limit")
-            message = root/"message"
-            message.write_bytes(protocol.DOMAIN+bundle)
-            signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key), "-in", str(message)], timeout=10, stderr=subprocess.DEVNULL)
-            result = protocol.evaluate(raw, pin, bundle, signature, public_key)
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                db.executemany("INSERT INTO trials VALUES(?,?)", [(t["trialId"], p["experimentId"]) for t in b["trials"]])
-                changed = db.execute("UPDATE experiments SET status='completed',bundle=?,signature=?,public_key=? WHERE id=? AND status='running'", (bundle, signature, public_key, p["experimentId"]))
-                if changed.rowcount != 1:
-                    raise ExecutionError("experiment claim lost")
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
-            return result
-        except BaseException:
-            db.execute("UPDATE experiments SET status='aborted',error='execution_failed' WHERE id=? AND status='running'", (p["experimentId"],))
-            raise
 
 
 def reserve_external(db, raw, pin, verify_discovery):
@@ -307,5 +186,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ExecutionError, protocol.ProtocolError, registry.RegistryError, runner.TrialError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
+    except (ExecutionError, protocol.ProtocolError, registry.RegistryError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
         raise SystemExit(f"jani-lab-execution: {error}") from None
