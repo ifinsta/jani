@@ -196,3 +196,47 @@ The offline CLI entrypoint is `jani mcp review-verify` and requires verified hum
 
 Signing is **never** performed by the Jani engine: private keys remain in an external KMS/HSM or other protected human approval boundary. A valid signature proves signer and bytes, not that the signed observations are truthful. The repeatable `jani mcp review-verify` command audits verification and never consumes a nonce. A separate `jani mcp review-accept` command additionally demands a control-level organization policy permit and atomically stores the accepted tenant/task/nonce in the protected local Jani state directory. Reuse of the nonce is refused, including concurrent attempts. This local per-host register is not a shared linearizable anti-replay authority for multi-node deployments; multi-node deployments must supply that separately. Neither operation commits business records or code, and retained evidence must still be checked independently.
 
+
+
+## Phase 8 hardening candidate (2026-11-30)
+
+The native governed CLI now requires closed, typed input schemas recursively,
+including array items and nested objects. Malformed bounds and enums,
+ambiguous tool aliases, unbounded delegation lists, and control characters in
+resource identifiers are refused. The human-only commit prohibition remains.
+
+The CLI checks configured revocation IDs/fingerprints for contract, delegation
+and result receipt signers, and refuses reused public keys across the three
+MCP trust domains. These are locally configured revocations, not a live
+authorization service. Contract and delegation expiry, verified initiating
+identity expiry and the local kill switch are checked immediately before
+transport and before disclosure. No change is made to the public v1 signed
+envelope shape.
+
+Network calls now reserve an exact logical request in a native SQLite ledger
+under `state_dir/mcp-invocations`, with FULL-synchronous transactions. The
+fence binds tenant, task, server, audience, operation, resource and canonical
+arguments. Renewing a grant or changing an agent label alone cannot remove
+the fence. Both successful and uncertain requests remain fenced; there is no
+automatic retry, reset or deletion API. This deliberately also restricts
+repeated identical reads in the same task. A new task is a new authorization
+context, not a guarantee that a source-side effect is unique. An offline
+authorization or saved-response verification is not network execution.
+
+The network client disables implicit proxy configuration and HTTP retries.
+Credential reads use one bounded file handle; on Unix the token must be
+owned by the invoking UID, private, and singly linked. Windows network
+credential loading is refused until ACL verification is implemented. The
+operator must protect parent directories, state and configuration from
+agents; this local ledger does not resist a hostile administrator who can
+replace those files. Do not remove a reservation to retry an uncertain
+effect. Reconcile with the source and independently authorize the next
+action. Remote exactly-once execution and crash recovery are not claimed.
+
+Remaining gates include immutable administrator-controlled trust roots,
+per-agent attested runtime identity, real-time membership and grant
+revocation, signed one-use invocation grants, source-side fencing,
+live MCP/OAuth conformance, provenance-aware result handling and independent
+runtime verification. Direct MCP access in the model's tool palette
+remains disabled: signed results are data, not instructions or authority.
+The managed cloud profile still cannot launch workers.
