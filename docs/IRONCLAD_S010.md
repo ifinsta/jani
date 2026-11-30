@@ -8,6 +8,25 @@ A financial-profile SIWI relying party has authenticated a human with a recent A
 
 Each record is limited to 60 seconds and a single task epoch. A second request for the same tenant/task/epoch is refused. A privileged manager, *after* independently revalidating the exact session hash against SIWI's encrypted RP-namespaced shared store, consumes the intent once in a transaction. The manager refuses expired, already claimed or revoked intents, changed membership, changed approval, or an unexpected session reference. An operator's account suspension, a maker or supervisor membership suspension, or planning revocation invalidates any unclaimed authorization in the same native SQLite transaction. The signed assignment and real Hivewire/OS executor remain separate gates.
 
+## Organisation offboarding (privileged local administration)
+
+`DispatchStore::offboard_identity` takes an exact tenant and authenticated RP
+identity tuple (issuer, client ID, subject). It atomically disables every
+department membership for that principal in the tenant, revokes unclaimed
+session intents for which the principal is operator, maker or checker, and
+records a durable enrollment tombstone. Repeated requests are idempotent;
+unknown principals are refused. Other tenants are unaffected. Future enrollment
+in any department of the offboarded tenant is refused, including through the
+legacy provision API. No restore operation is offered yet.
+
+This is an OS-trusted administrative operation, not a browser or agent endpoint,
+SCIM service, global account suspension, or production authorization release.
+Previously claimed intents, running workers, and provider sessions are not
+terminated by this operation; independent containment and session revocation
+are still required. Do not run older store binaries against an offboarded DB,
+because they do not enforce the new enrollment tombstone. No migration rollback
+or production directory synchronization is claimed.
+
 ## Validation
 
 Five focused Rust tests in `backend/store/src/dispatch/session_intent.rs` cover durable one-time consumption, cross-tenant/identity/scope refusal, exact signed assertion shape, concurrent claims (only one winner), and operator/maker/supervisor/approval revocations. The native regression suite must also pass `cargo fmt --all -- --check`, Clippy with `-D warnings`, the full locked workspace suite and the existing 2,000-case synthetic security/MCP matrix. The private SIWI-side tests exercise the actual financial-profile Axum extractor and a genuine TLS Redis instance. No real customer, bank or IdP credentials are used.
