@@ -232,6 +232,26 @@ impl DispatchStore {
         Ok(result)
     }
 
+    /// Exact enabled membership lookup for a fixed deployment scope. No
+    /// email, client-provided role or membership in a different scope qualifies.
+    pub fn membership_role(
+        &self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+    ) -> Result<Option<Role>> {
+        if !digest(principal) || !id(tenant) || !id(department) {
+            return Err("invalid membership scope".into());
+        }
+        let role: Option<String> = self.db.query_row(
+            "SELECT role FROM member WHERE principal=?1 AND tenant=?2
+             AND department=?3 AND enabled=1",
+            params![principal, tenant, department],
+            |row| row.get(0),
+        ).optional().map_err(sql)?;
+        role.as_deref().map(Role::parse).transpose()
+    }
+
     /// Read-only redacted dashboard. Membership and records are evaluated in
     /// one SQLite read transaction; no contract, evidence, or user identifiers
     /// are disclosed. Operators see only their own assignments.
@@ -897,6 +917,19 @@ mod dashboard_tests {
             context: "PRIVATE_CONTRACT".into(),
         }
     }
+    #[test]
+    fn exact_scope_role_denies_foreign_department_and_revocation() {
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let p = db.enroll_identity("org-a", "risk", (ISS, RP, "alice"), Role::Supervisor).unwrap();
+        assert_eq!(db.membership_role(&p, "org-a", "risk").unwrap(), Some(Role::Supervisor));
+        assert_eq!(db.membership_role(&p, "org-a", "sales").unwrap(), None);
+        assert_eq!(db.membership_role(&p, "org-b", "risk").unwrap(), None);
+        let foreign = principal_ref(ISS, "foreign-rp", "alice").unwrap();
+        assert_eq!(db.membership_role(&foreign, "org-a", "risk").unwrap(), None);
+        db.disable("org-a", "risk", &p).unwrap();
+        assert_eq!(db.membership_role(&p, "org-a", "risk").unwrap(), None);
+    }
+
     #[test]
     fn exact_rp_identity_and_persistent_memberships() {
         let temp = Temp::new();
