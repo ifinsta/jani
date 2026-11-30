@@ -624,7 +624,7 @@ async fn me(State(app): State<Arc<App>>, person: Person) -> Response {
     let approver = app.approvers.is_approver(&person);
     let pending = if approver {
         let me = workspace::user_key(&person.sub);
-        approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant)
+        approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant, app.uid_isolation)
             .iter()
             .filter(|v| v["own"] == false)
             .count()
@@ -648,7 +648,7 @@ async fn approvals_list(State(app): State<Arc<App>>, person: Person) -> Response
     }
     let me = workspace::user_key(&person.sub);
     headers(
-        Json(json!({"pending": approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant)})).into_response(),
+        Json(json!({"pending": approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant, app.uid_isolation)})).into_response(),
         None,
     )
 }
