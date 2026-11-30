@@ -151,7 +151,7 @@ fn parse_reply(body: &str, mime: &str, rpc_id: &Value) -> JResult<Value> {
     Err("MCP_RPC_MISSING_FINAL_RESPONSE".into())
 }
 
-fn send(
+async fn send(
     contract: &McpContract,
     grant: &Delegation,
     call: &jani_mcp::AuthorizedCall,
@@ -159,7 +159,7 @@ fn send(
 ) -> JResult<Value> {
     // Never use caller-selected endpoints or cross-host redirects.
     // No automatic retries: a timeout after prepare is ambiguous.
-    let client = crate::http::client_builder()
+    let client = crate::http::async_client_builder()
         .no_proxy()
         .retry(reqwest::retry::never())
         .timeout(RPC_TIMEOUT)
@@ -189,6 +189,7 @@ fn send(
         .bearer_auth(token)
         .json(&body)
         .send()
+        .await
         .map_err(|_| "MCP_HTTP_REQUEST_FAILED_OR_UNCERTAIN")?;
     if !resp.status().is_success() {
         // Don't include untrusted server response bodies in security logs.
@@ -201,12 +202,11 @@ fn send(
         .unwrap_or("")
         .to_string();
     let mut buffer = Vec::new();
-    (&mut resp)
-        .take(MAX_JSON + 1)
-        .read_to_end(&mut buffer)
-        .map_err(|_| "MCP_RESPONSE_READ_FAILED")?;
-    if buffer.len() as u64 > MAX_JSON {
-        return Err("MCP_RESPONSE_TOO_LARGE".into());
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "MCP_RESPONSE_READ_FAILED")? {
+        if (buffer.len() as u64).saturating_add(chunk.len() as u64) > MAX_JSON {
+            return Err("MCP_RESPONSE_TOO_LARGE".into());
+        }
+        buffer.extend_from_slice(&chunk);
     }
     let text = String::from_utf8(buffer).map_err(|_| "MCP_RESPONSE_NOT_UTF8")?;
     parse_reply(&text, &mime, &rpc_id)
@@ -530,7 +530,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     let mut ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
     ledger.reserve(&effect_key, &call.request_digest)?;
     require_live_authority(cfg, &identity, &delegation)?;
-    let response = send(&contract, &delegation, &call, &token)?;
+    let response = crate::http::legacy_block_on(send(&contract, &delegation, &call, &token))?;
     require_live_authority(cfg, &identity, &delegation)?;
     verify_receipt_not_revoked(cfg, &response)?;
     let result = verified_release(

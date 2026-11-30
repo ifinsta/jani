@@ -14,12 +14,7 @@ fn starter() -> PathBuf {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("jani-eval-{name}-{}-{stamp:x}", std::process::id()));
+    let dir = support::unique_temp_dir(&format!("jani-eval-{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

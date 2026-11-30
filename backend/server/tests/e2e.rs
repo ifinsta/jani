@@ -10,11 +10,7 @@ use std::time::{Duration, Instant};
 mod support;
 
 fn temp_root() -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("jani-e2e-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-e2e");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/one.txt"), "hello\n").unwrap();
     root

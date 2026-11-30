@@ -21,13 +21,15 @@ use crate::skills::Catalog;
 use crate::{approvals, budget, evidence, identity, journal, recovery};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream};
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::io::{BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
 mod views;
 
@@ -35,66 +37,25 @@ const INDEX_HTML: &str = include_str!("ui/index.html");
 const MAX_BODY: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_LINE: usize = 8 * 1024;
-const MAX_CONNECTIONS: usize = 32;
+const DEFAULT_MAX_CONNECTIONS: usize = 32;
+
+fn connection_limit() -> JResult<usize> {
+    match std::env::var("JANI_UI_MAX_CONNECTIONS") {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (1..=256).contains(count))
+            .ok_or_else(|| "JANI_UI_MAX_CONNECTIONS must be in 1..=256".into()),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_MAX_CONNECTIONS),
+        Err(error) => Err(error.to_string()),
+    }
+}
 const TRANSCRIPT_CAP: usize = 2000;
 
-/// One client connection: loopback TCP, or a Unix socket.
-enum Conn {
-    Tcp(TcpStream),
-    #[cfg(unix)]
-    Unix(UnixStream),
-}
-
-impl Conn {
-    fn try_clone(&self) -> std::io::Result<Conn> {
-        Ok(match self {
-            Conn::Tcp(s) => Conn::Tcp(s.try_clone()?),
-            #[cfg(unix)]
-            Conn::Unix(s) => Conn::Unix(s.try_clone()?),
-        })
-    }
-    fn set_read_timeout(&self, d: Option<Duration>) -> std::io::Result<()> {
-        match self {
-            Conn::Tcp(s) => s.set_read_timeout(d),
-            #[cfg(unix)]
-            Conn::Unix(s) => s.set_read_timeout(d),
-        }
-    }
-    fn shutdown_write(&self) -> std::io::Result<()> {
-        match self {
-            Conn::Tcp(s) => s.shutdown(Shutdown::Write),
-            #[cfg(unix)]
-            Conn::Unix(s) => s.shutdown(Shutdown::Write),
-        }
-    }
-}
-
-impl Read for Conn {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Conn::Tcp(s) => s.read(buf),
-            #[cfg(unix)]
-            Conn::Unix(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Conn {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            Conn::Tcp(s) => s.write(buf),
-            #[cfg(unix)]
-            Conn::Unix(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Conn::Tcp(s) => s.flush(),
-            #[cfg(unix)]
-            Conn::Unix(s) => s.flush(),
-        }
-    }
-}
+/// One cooperative connection: loopback TCP or an owner-only Unix socket.
+trait AsyncConn: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncConn for T {}
+type Conn = Box<dyn AsyncConn>;
 
 enum Listener {
     Tcp(TcpListener),
@@ -103,11 +64,11 @@ enum Listener {
 }
 
 impl Listener {
-    fn accept(&self) -> std::io::Result<Conn> {
+    async fn accept(&self) -> std::io::Result<Conn> {
         match self {
-            Listener::Tcp(l) => l.accept().map(|(s, _)| Conn::Tcp(s)),
+            Listener::Tcp(l) => l.accept().await.map(|(s, _)| Box::new(s) as Conn),
             #[cfg(unix)]
-            Listener::Unix(l) => l.accept().map(|(s, _)| Conn::Unix(s)),
+            Listener::Unix(l) => l.accept().await.map(|(s, _)| Box::new(s) as Conn),
         }
     }
 }
@@ -148,16 +109,16 @@ struct Transcript {
     fault: Option<String>,
 }
 
-struct Shared<'a> {
-    cfg: &'a Config,
-    catalog: &'a Catalog,
+struct Shared {
+    cfg: Config,
+    catalog: Catalog,
     token: String,
     nonce: String,
     hosts: Vec<String>,
     transcript: Mutex<Transcript>,
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Option<mpsc::SyncSender<Job>>>,
     cancel: AtomicBool,
-    live: AtomicUsize,
+    shutting_down: AtomicBool,
     /// Where the agent asks about commands `--exec smart` cannot classify as safe.
     gate: std::sync::Arc<crate::consent::ConsentGate>,
 }
@@ -179,6 +140,11 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 pub fn command(cfg: &Config, catalog: &Catalog) -> JResult<()> {
+    crate::http::legacy_block_on(command_async(cfg, catalog))
+}
+
+async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
+    let max_connections = connection_limit()?;
     let (listener, hosts, address) = match cfg.ui_unix_socket.as_deref() {
         #[cfg(unix)]
         Some(path) => (
@@ -192,6 +158,7 @@ pub fn command(cfg: &Config, catalog: &Catalog) -> JResult<()> {
         Some(_) => return Err("--unix-socket is only supported on Unix".into()),
         None => {
             let tcp = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, cfg.ui_port))
+                .await
                 .map_err(|e| format!("cannot bind 127.0.0.1:{}: {e}", cfg.ui_port))?;
             let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
             (
@@ -201,18 +168,18 @@ pub fn command(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             )
         }
     };
-    let shared = Shared {
-        cfg,
-        catalog,
+    let shared = Arc::new(Shared {
+        cfg: cfg.clone(),
+        catalog: catalog.clone(),
         token: random_hex(24)?,
         nonce: random_hex(12)?,
         hosts,
         transcript: Mutex::new(Transcript::default()),
         jobs: Mutex::new(None),
         cancel: AtomicBool::new(false),
-        live: AtomicUsize::new(0),
-        gate: std::sync::Arc::new(crate::consent::ConsentGate::default()),
-    };
+        shutting_down: AtomicBool::new(false),
+        gate: Arc::new(crate::consent::ConsentGate::default()),
+    });
     {
         // A closed stdout must not take the server down.
         let mut out = std::io::stdout();
@@ -224,33 +191,76 @@ pub fn command(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             cfg.exec_mode.as_str()
         );
     }
-    let (tx, rx) = mpsc::channel();
+    // One isolated legacy session worker; request I/O never runs on that worker.
+    // A busy session rejects extra turns rather than accumulating work.
+    let (tx, rx) = mpsc::sync_channel(1);
     *shared.jobs.lock().map_err(|_| "ui state poisoned")? = Some(tx);
-    std::thread::scope(|scope| {
-        scope.spawn(|| worker(&shared, rx));
-        loop {
-            let Ok(stream) = listener.accept() else {
-                continue;
-            };
-            if shared.live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                shared.live.fetch_sub(1, Ordering::SeqCst);
-                let mut stream = stream;
-                let _ = respond(&mut stream, 503, "text/plain", b"busy", &[]);
-                continue;
+    let worker_shared = Arc::clone(&shared);
+    let worker = std::thread::Builder::new()
+        .name("jani-session".into())
+        .spawn(move || worker(&worker_shared, rx))
+        .map_err(|error| error.to_string())?;
+
+    let slots = Arc::new(tokio::sync::Semaphore::new(max_connections));
+    let mut connections = tokio::task::JoinSet::new();
+    let signal = tokio::signal::ctrl_c();
+    tokio::pin!(signal);
+    let result = loop {
+        tokio::select! {
+            signal_result = &mut signal => break signal_result.map_err(|error| error.to_string()),
+            completed = connections.join_next(), if !connections.is_empty() => {
+                if let Some(Err(error)) = completed {
+                    eprintln!("jani: workspace connection task failed: {error}");
+                }
             }
-            let shared = &shared;
-            scope.spawn(move || {
-                handle(shared, stream);
-                shared.live.fetch_sub(1, Ordering::SeqCst);
-            });
+            accepted = listener.accept() => {
+                let mut stream = match accepted {
+                    Ok(stream) => stream,
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
+                let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                    // Limit overload response time as well as admitted connections.
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        respond(&mut stream, 503, "text/plain", b"busy", &[]),
+                    ).await;
+                    continue;
+                };
+                let shared = Arc::clone(&shared);
+                connections.spawn(async move {
+                    let _slot = slot;
+                    handle(&shared, stream).await;
+                });
+            }
         }
-    });
-    Ok(())
+    };
+
+    // Stop accepting, refuse queued turns, and request cooperative cancellation.
+    // Do not abort a synchronous effect or pretend cancellation rolls it back.
+    shared.shutting_down.store(true, Ordering::SeqCst);
+    shared.cancel.store(true, Ordering::SeqCst);
+    shared.gate.cancel();
+    if let Ok(mut jobs) = shared.jobs.lock() {
+        jobs.take();
+    }
+    while let Some(completed) = connections.join_next().await {
+        if let Err(error) = completed {
+            eprintln!("jani: workspace connection task failed: {error}");
+        }
+    }
+    tokio::task::spawn_blocking(move || worker.join())
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|_| "workspace session worker panicked".to_string())?;
+    result
 }
 
 // ---------------------------------------------------------------- session
 
-impl Shared<'_> {
+impl Shared {
     fn push(&self, kind: &str, text: impl Into<String>, extra: Value) {
         let Ok(mut t) = self.transcript.lock() else {
             return;
@@ -279,8 +289,8 @@ impl Shared<'_> {
     }
 }
 
-fn worker(shared: &Shared<'_>, rx: mpsc::Receiver<Job>) {
-    let mut agent = match Agent::new(shared.cfg, shared.catalog) {
+fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
+    let mut agent = match Agent::new(&shared.cfg, &shared.catalog) {
         Ok(agent) => agent,
         Err(error) => {
             shared.meta(|t| t.fault = Some(error.clone()));
@@ -295,6 +305,7 @@ fn worker(shared: &Shared<'_>, rx: mpsc::Receiver<Job>) {
                     "jani: this session did not start; the read-only views still work.",
                     json!({}),
                 );
+                shared.meta(|t| t.busy = false);
             }
             return;
         }
@@ -306,6 +317,9 @@ fn worker(shared: &Shared<'_>, rx: mpsc::Receiver<Job>) {
         t.turns = agent.turns();
     });
     for job in rx {
+        if shared.shutting_down.load(Ordering::SeqCst) {
+            break;
+        }
         shared.meta(|t| {
             t.busy = true;
             t.step = "working".into();
@@ -314,7 +328,7 @@ fn worker(shared: &Shared<'_>, rx: mpsc::Receiver<Job>) {
             Job::Line(line) => {
                 if line.starts_with('/') && !line.contains('\n') {
                     shared.push("command", line.clone(), json!({}));
-                    match execute_command(&mut agent, shared.catalog, &line) {
+                    match execute_command(&mut agent, &shared.catalog, &line) {
                         Ok((Flow::Exit, _)) => {
                             shared.meta(|t| t.ended = true);
                             shared.push(
@@ -331,7 +345,7 @@ fn worker(shared: &Shared<'_>, rx: mpsc::Receiver<Job>) {
                 }
             }
             Job::Resume { task_id, prompt } => {
-                match Agent::resume(shared.cfg, shared.catalog, &task_id) {
+                match Agent::resume(&shared.cfg, &shared.catalog, &task_id) {
                     Ok(mut resumed) => {
                         resumed.set_consent(shared.gate.clone());
                         agent = resumed;
@@ -364,10 +378,15 @@ fn worker(shared: &Shared<'_>, rx: mpsc::Receiver<Job>) {
     }
 }
 
-fn run_prompt(shared: &Shared<'_>, agent: &mut Agent<'_>, line: String) {
+fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
     shared.push("you", line.clone(), json!({}));
-    shared.cancel.store(false, Ordering::SeqCst);
-    shared.gate.rearm();
+    // The admission path resets cancellation before queueing, not here. A
+    // cancel arriving while the worker starts must not be lost.
+    if shared.shutting_down.load(Ordering::SeqCst) {
+        shared.cancel.store(true, Ordering::SeqCst);
+        shared.gate.cancel();
+        return;
+    }
     let mut reasoning = String::new();
     let result = agent.run_turn_events_with_cancel(
         &line,
@@ -461,15 +480,13 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .map_err(|_| (500, "timeout setup failed"))?;
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| (500, "clone failed"))?);
+async fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
+    let mut reader = tokio::io::BufReader::new(stream);
     let mut line = String::new();
     let n = (&mut reader)
         .take(MAX_LINE as u64)
         .read_line(&mut line)
+        .await
         .map_err(|_| (400, "unreadable request"))?;
     if n == 0 || !line.ends_with('\n') {
         return Err((400, "malformed request line"));
@@ -501,6 +518,7 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
         let n = (&mut reader)
             .take(MAX_LINE as u64)
             .read_line(&mut header)
+            .await
             .map_err(|_| (400, "unreadable header"))?;
         if n == 0 {
             return Err((400, "truncated headers"));
@@ -546,6 +564,7 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
     let mut body = vec![0u8; length];
     reader
         .read_exact(&mut body)
+        .await
         .map_err(|_| (400, "truncated body"))?;
     Ok(Request {
         method,
@@ -556,7 +575,7 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
     })
 }
 
-fn respond(
+async fn respond(
     stream: &mut Conn,
     status: u16,
     content_type: &str,
@@ -588,12 +607,16 @@ fn respond(
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
-    stream.flush()
+    tokio::time::timeout(Duration::from_secs(10), async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(body).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "response write timed out"))?
 }
 
-fn json_response(stream: &mut Conn, status: u16, value: &Value) {
+async fn json_response(stream: &mut Conn, status: u16, value: &Value) {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     let _ = respond(
         stream,
@@ -601,27 +624,31 @@ fn json_response(stream: &mut Conn, status: u16, value: &Value) {
         "application/json; charset=utf-8",
         &body,
         &[],
-    );
+    )
+    .await;
 }
 
-fn fail(stream: &mut Conn, status: u16, message: &str) {
-    json_response(stream, status, &json!({ "error": message }));
+async fn fail(stream: &mut Conn, status: u16, message: &str) {
+    json_response(stream, status, &json!({ "error": message })).await;
 }
 
-fn handle(shared: &Shared<'_>, mut stream: Conn) {
-    serve(shared, &mut stream);
-    // Closing with unread request bytes makes the kernel send a reset, which
-    // can discard the response the client has not read yet. Half-close, then
-    // drain a bounded amount of whatever the peer was still sending.
-    let _ = stream.shutdown_write();
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = std::io::copy(&mut (&mut stream).take(1 << 20), &mut std::io::sink());
+async fn handle(shared: &Arc<Shared>, mut stream: Conn) {
+    serve(shared, &mut stream).await;
+    // Half-close, then drain a bounded amount with an absolute deadline. A
+    // trickling peer must not hold an admission slot indefinitely.
+    let _ = tokio::time::timeout(Duration::from_millis(200), stream.shutdown()).await;
+    let _ = tokio::time::timeout(
+        Duration::from_millis(200),
+        tokio::io::copy(&mut (&mut stream).take(1 << 20), &mut tokio::io::sink()),
+    )
+    .await;
 }
 
-fn serve(shared: &Shared<'_>, stream: &mut Conn) {
-    let request = match read_request(stream) {
-        Ok(request) => request,
-        Err((status, message)) => return fail(stream, status, message),
+async fn serve(shared: &Arc<Shared>, stream: &mut Conn) {
+    let request = match tokio::time::timeout(Duration::from_secs(10), read_request(stream)).await {
+        Ok(Ok(request)) => request,
+        Ok(Err((status, message))) => return fail(stream, status, message).await,
+        Err(_) => return fail(stream, 400, "request deadline exceeded").await,
     };
     let host = request
         .headers
@@ -629,10 +656,10 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
         .map(String::as_str)
         .unwrap_or("");
     if !shared.hosts.iter().any(|allowed| allowed == host) {
-        return fail(stream, 403, "unexpected Host header");
+        return fail(stream, 403, "unexpected Host header").await;
     }
     if request.method != "GET" && request.method != "POST" {
-        return fail(stream, 405, "method not allowed");
+        return fail(stream, 405, "method not allowed").await;
     }
     if request.method == "GET" && request.path == "/" {
         let csp = format!(
@@ -649,11 +676,12 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
                 ("Content-Security-Policy", csp),
                 ("X-Frame-Options", "DENY".into()),
             ],
-        );
+        )
+        .await;
         return;
     }
     if !request.path.starts_with("/api/") {
-        return fail(stream, 404, "not found");
+        return fail(stream, 404, "not found").await;
     }
     let presented = request
         .headers
@@ -661,14 +689,14 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
         .map(String::as_str)
         .unwrap_or("");
     if !constant_time_eq(presented, &shared.token) {
-        return fail(stream, 401, "missing or invalid token");
+        return fail(stream, 401, "missing or invalid token").await;
     }
     if request
         .headers
         .get("sec-fetch-site")
         .is_some_and(|site| site != "same-origin" && site != "none")
     {
-        return fail(stream, 403, "cross-origin browser request refused");
+        return fail(stream, 403, "cross-origin browser request refused").await;
     }
     if request.method == "POST" {
         let json_type = request
@@ -681,7 +709,7 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
             })
             .unwrap_or(false);
         if !json_type {
-            return fail(stream, 415, "POST requires application/json");
+            return fail(stream, 415, "POST requires application/json").await;
         }
         if let Some(origin) = request.headers.get("origin") {
             if !shared
@@ -689,13 +717,20 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
                 .iter()
                 .any(|h| *origin == format!("http://{h}"))
             {
-                return fail(stream, 403, "cross-origin request refused");
+                return fail(stream, 403, "cross-origin request refused").await;
             }
         }
     }
-    match route(shared, &request) {
-        Ok((status, value)) => json_response(stream, status, &value),
-        Err((status, message)) => fail(stream, status, &message),
+    if shared.shutting_down.load(Ordering::SeqCst) {
+        return fail(stream, 503, "workspace is shutting down").await;
+    }
+    // Existing domain/admin handlers use synchronous filesystem and database
+    // APIs. Isolate them from executor threads; admission limits bound this pool.
+    let shared = Arc::clone(shared);
+    match tokio::task::spawn_blocking(move || route(&shared, &request)).await {
+        Ok(Ok((status, value))) => json_response(stream, status, &value).await,
+        Ok(Err((status, message))) => fail(stream, status, &message).await,
+        Err(_) => fail(stream, 500, "workspace handler failed").await,
     }
 }
 
@@ -715,8 +750,8 @@ fn json_body(request: &Request) -> Result<Value, (u16, String)> {
     serde_json::from_slice(&request.body).map_err(|_| (400, "body must be JSON".to_string()))
 }
 
-fn route(shared: &Shared<'_>, request: &Request) -> Reply {
-    let cfg = shared.cfg;
+fn route(shared: &Shared, request: &Request) -> Reply {
+    let cfg = &shared.cfg;
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/api/overview") => overview(shared).map(|v| (200, v)).map_err(server_error),
         ("GET", "/api/runs") => runs(cfg).map(|v| (200, v)).map_err(server_error),
@@ -816,6 +851,11 @@ fn route(shared: &Shared<'_>, request: &Request) -> Reply {
         ("POST", "/api/consent") => answer_consent(shared, request),
         ("POST", "/api/answer") => answer_question(shared, request),
         ("POST", "/api/session/cancel") => {
+            // Serialize cancellation with admission/rearming.
+            let _state = shared
+                .transcript
+                .lock()
+                .map_err(|_| server_error("session state unavailable".into()))?;
             shared.cancel.store(true, Ordering::SeqCst);
             shared.gate.cancel();
             Ok((202, json!({"ok": true})))
@@ -826,8 +866,8 @@ fn route(shared: &Shared<'_>, request: &Request) -> Reply {
 
 // ------------------------------------------------------------------ views
 
-fn overview(shared: &Shared<'_>) -> JResult<Value> {
-    let cfg = shared.cfg;
+fn overview(shared: &Shared) -> JResult<Value> {
+    let cfg = &shared.cfg;
     let identity = identity::load(cfg);
     let policy = PolicyEngine::load(cfg);
     let journal_path = cfg.state_dir.join(journal::JOURNAL_FILE);
@@ -1173,8 +1213,8 @@ fn budgets(cfg: &Config) -> Value {
     json!(out)
 }
 
-fn decide(shared: &Shared<'_>, request: &Request) -> Reply {
-    let cfg = shared.cfg;
+fn decide(shared: &Shared, request: &Request) -> Reply {
+    let cfg = &shared.cfg;
     let body: Value = serde_json::from_slice(&request.body)
         .map_err(|_| (400, "body must be JSON".to_string()))?;
     let id = body["id"]
@@ -1209,7 +1249,7 @@ fn decide(shared: &Shared<'_>, request: &Request) -> Reply {
     Ok((200, serde_json::to_value(decided).unwrap_or(Value::Null)))
 }
 
-fn session(shared: &Shared<'_>, request: &Request) -> Value {
+fn session(shared: &Shared, request: &Request) -> Value {
     let after: i64 = request
         .query
         .get("after")
@@ -1249,7 +1289,7 @@ fn session(shared: &Shared<'_>, request: &Request) -> Value {
 
 /// The operator's reply to a question the agent asked: their words, or `text: null` to
 /// leave it for later (the turn then ends with the question).
-fn answer_question(shared: &Shared<'_>, request: &Request) -> Reply {
+fn answer_question(shared: &Shared, request: &Request) -> Reply {
     let body: Value = serde_json::from_slice(&request.body)
         .map_err(|_| (400, "body must be JSON".to_string()))?;
     let id = body["id"]
@@ -1273,7 +1313,7 @@ fn answer_question(shared: &Shared<'_>, request: &Request) -> Reply {
 }
 
 /// The operator's answer to a "may I run this?" card.
-fn answer_consent(shared: &Shared<'_>, request: &Request) -> Reply {
+fn answer_consent(shared: &Shared, request: &Request) -> Reply {
     let body: Value = serde_json::from_slice(&request.body)
         .map_err(|_| (400, "body must be JSON".to_string()))?;
     let id = body["id"]
@@ -1306,7 +1346,7 @@ fn list_tasks(cfg: &Config, query: &BTreeMap<String, String>) -> Reply {
     Ok((200, json!({"tenant": tenant, "tasks": tasks})))
 }
 
-fn resume_session(shared: &Shared<'_>, request: &Request) -> Reply {
+fn resume_session(shared: &Shared, request: &Request) -> Reply {
     let body: Value = json_body(request)?;
     let task_id = body["taskId"]
         .as_str()
@@ -1318,7 +1358,7 @@ fn resume_session(shared: &Shared<'_>, request: &Request) -> Reply {
     dispatch_job(shared, Job::Resume { task_id, prompt })
 }
 
-fn send(shared: &Shared<'_>, request: &Request) -> Reply {
+fn send(shared: &Shared, request: &Request) -> Reply {
     let body: Value = json_body(request)?;
     let text = body["text"].as_str().unwrap_or("").trim_end().to_string();
     if text.is_empty() || text.len() > MAX_BODY {
@@ -1327,30 +1367,43 @@ fn send(shared: &Shared<'_>, request: &Request) -> Reply {
     dispatch_job(shared, Job::Line(text))
 }
 
-fn dispatch_job(shared: &Shared<'_>, job: Job) -> Reply {
-    {
-        let mut t = shared
-            .transcript
-            .lock()
-            .map_err(|_| server_error("session state unavailable".into()))?;
-        if t.ended {
-            return Err((409, "the session has ended".into()));
-        }
-        if t.busy {
-            return Err((409, "a turn is already running".into()));
-        }
-        t.busy = true;
-    }
+fn dispatch_job(shared: &Shared, job: Job) -> Reply {
     let sender = shared
         .jobs
         .lock()
         .map_err(|_| server_error("session state unavailable".into()))?
-        .clone();
-    match sender {
-        Some(tx) if tx.send(job).is_ok() => Ok((202, json!({"ok": true}))),
-        _ => {
-            shared.meta(|t| t.busy = false);
-            Err((409, "the session is not running".into()))
+        .clone()
+        .ok_or_else(|| (409, "the session is not running".into()))?;
+    let mut state = shared
+        .transcript
+        .lock()
+        .map_err(|_| server_error("session state unavailable".into()))?;
+    if shared.shutting_down.load(Ordering::SeqCst) {
+        return Err((503, "workspace is shutting down".into()));
+    }
+    if state.ended {
+        return Err((409, "the session has ended".into()));
+    }
+    if state.busy {
+        return Err((409, "a turn is already running".into()));
+    }
+    shared.cancel.store(false, Ordering::SeqCst);
+    shared.gate.rearm();
+    if shared.shutting_down.load(Ordering::SeqCst) {
+        shared.cancel.store(true, Ordering::SeqCst);
+        shared.gate.cancel();
+        return Err((503, "workspace is shutting down".into()));
+    }
+    state.busy = true;
+    match sender.try_send(job) {
+        Ok(()) => Ok((202, json!({"ok": true}))),
+        Err(error) => {
+            state.busy = false;
+            let (status, message) = match error {
+                mpsc::TrySendError::Full(_) => (503, "the session queue is full"),
+                mpsc::TrySendError::Disconnected(_) => (409, "the session is not running"),
+            };
+            Err((status, message.into()))
         }
     }
 }

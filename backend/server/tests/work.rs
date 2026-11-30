@@ -30,11 +30,7 @@ fn sh(dir: &Path, program: &str, args: &[&str]) -> String {
 }
 
 fn fixture() -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("jani-work-{}-{stamp:x}", std::process::id()));
+    let dir = support::unique_temp_dir("jani-work");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("calc.py"), BUGGY).unwrap();
     std::fs::write(dir.join("test_calc.py"), TEST).unwrap();
