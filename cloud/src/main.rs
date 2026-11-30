@@ -8,6 +8,7 @@ mod approvals;
 mod auth;
 mod cgroup;
 mod egress;
+mod intake;
 mod proxy;
 mod workspace;
 
@@ -34,6 +35,7 @@ pub struct App {
     pub origin: String,
     pub tenant: String,
     pub allow_consent_proxy: bool,
+    pub inbox_dir: Option<PathBuf>,
     pub approvers: approvals::Approvers,
     pub profiles: approvals::Profiles,
     pub data_dir: PathBuf,
@@ -273,17 +275,19 @@ async fn run() -> Result<()> {
         .unwrap_or_else(|| jani_core::config::defaults::TENANT.into());
     let allow_consent_proxy = std::env::var("JANI_CLOUD_ALLOW_CONSENT").as_deref() == Ok("1");
     if std::env::var_os("JANI_CLOUD_INTAKE_TOKEN").is_some() {
-        tracing::warn!("legacy intake is disabled; the configured token is not used");
+        tracing::warn!("legacy intake token is retired and is not used");
     }
     if !matches!(jani_core::kill::is_killed(&data_dir, &tenant), Ok(None)) {
         manager.halt();
         tracing::warn!("workspace admission is halted by persisted or unreadable stop state");
     }
+    let inbox_dir = intake::configure(&data_dir, uid_isolation)?;
     let app = Arc::new(App {
         manager,
         origin,
         tenant,
         allow_consent_proxy,
+        inbox_dir,
         approvers,
         profiles,
         data_dir,
@@ -340,7 +344,7 @@ fn router(state: AppState) -> Router {
         .route("/cloud/approvals", get(approvals_list))
         .route("/cloud/approvals/decide", post(approvals_decide))
         .route("/cloud/kill-switch", post(kill_switch))
-        .route("/cloud/intake", post(intake_webhook))
+        .route("/cloud/intake", post(intake::submit).get(intake::list))
         .route("/cloud/approver", get(approver_page))
         .route(
             "/cloud-approver.js",
@@ -803,22 +807,13 @@ async fn kill_switch(
     }))).into_response()
 }
 
-/// Legacy webhook admission is intentionally unavailable until a transactional,
-/// scoped and independently verified replacement is provided.
-async fn intake_webhook() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error": "intake_temporarily_disabled"})),
-    ).into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn legacy_intake_never_acknowledges_work() {
-        let response = intake_webhook().await;
+        let response = intake::disabled();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(
