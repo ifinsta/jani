@@ -33,7 +33,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
   -UpdateKey release-2026:<64_HEX_PUBLIC_KEY>
 ```
 
-The installer resolves the typed channel, matches an artifact to the host target, verifies its Ed25519-signed `jani.release/v2` manifest and exact SHA-256/size, runs a temporary candidate with provider credentials removed, then copies it to `%LOCALAPPDATA%\Jani\bin`. Typed v2 installation requires Python 3 and OpenSSL 3 with Ed25519 support; no Rust toolchain is required. Repeat `-UpdateKey` for additional trusted signers.
+The installer resolves the typed channel, matches an artifact to the host target, verifies its Ed25519-signed `jani.release/v2` manifest and exact SHA-256/size, runs a temporary candidate with provider credentials removed, then copies it to `%LOCALAPPDATA%\Jani\bin`. Typed v2 installation requires Python 3 and the pinned dependencies in `tools/requirements-release.txt` (install with `python -m pip install -r tools/requirements-release.txt`); no Rust toolchain is required. Repeat `-UpdateKey` for additional trusted signers.
 
 Useful options:
 
@@ -75,7 +75,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 `
 
 Commit the new typed version directory and its component/platform `latest.json`. The publisher signs the manifest before advancing the channel and prints the public `ID:HEX` trust root; keep the private key outside the repository. Do not move the old v0.1.0 Windows agent alias; existing installers still depend on it. Use `-Type agent`, `-Type client` or `-Type gateway` with the release script; the last two fail until their actual Cargo packages are implemented. The script refuses when tracked build inputs differ from `HEAD` unless `-AllowDirty` is passed, refuses to label a host build as another target, refuses to add a target from a different commit, and requires `-Replace` to rebuild an existing target from a different commit.
 
-On Linux/macOS, where a matching signed release binary exists, use `sh ./install.sh --type agent --update-key release-2026:<64_HEX_PUBLIC_KEY>` or install from source. The local Unix installer requires Python 3 and OpenSSL 3 for signed-manifest and checksum verification; no Python runtime is bundled into the Rust agent. Current repository publishes no Linux/macOS binaries.
+On Linux/macOS, where a matching signed release binary exists, use `sh ./install.sh --type agent --update-key release-2026:<64_HEX_PUBLIC_KEY>` or install from source. The local Unix installer requires Python 3.11+ and the pinned dependencies in `tools/requirements-release.txt` for signed-manifest and checksum verification (install with `python3 -m pip install -r tools/requirements-release.txt`); no Python runtime is bundled into the Rust agent. Current repository publishes no Linux/macOS binaries.
 
 ## Self-distributed updates
 
