@@ -17,11 +17,9 @@ use jani_core::{
     data::redact_text,
     journal::{self, EventInput, Journal},
     types::{
-        now_unix, verification_receipt_path, ApprovalRequest, ApprovalStatus, Classification,
-        VerificationReceipt,
+        now_unix, ApprovalRequest, ApprovalStatus, Classification,
     },
 };
-use jani_store::tasks::TaskStore;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -170,87 +168,52 @@ fn is_key(s: &str) -> bool {
     s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A regular, modest-size file that is not a symlink: safe to read as root
-/// even though a different user owns the directory it sits in.
-fn plain_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|m| m.is_file() && m.len() < 1024 * 1024)
-        .unwrap_or(false)
-}
-
 /// Unexpired pending requests in the configured deployment tenant.
-pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str, tenant: &str) -> Vec<Value> {
+/// Only descriptor-bound, owner-checked approval files are read here.
+/// Do not open worker-controlled SQLite databases from the gateway.
+pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str, tenant: &str, uid_isolation: bool) -> Vec<Value> {
     let mut out = Vec::new();
-    let Ok(users) = std::fs::read_dir(data_dir.join("users")) else {
-        return out;
-    };
+    let Ok(users) = std::fs::read_dir(data_dir.join("users")) else { return out };
     let now = now_unix();
     for user in users.flatten() {
         let key = user.file_name().to_string_lossy().into_owned();
-        if !is_key(&key) {
-            continue;
-        }
-        let state_dir = user.path().join("state");
-        let file = state_dir.join("approvals.json");
-        if !plain_file(&file) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(list) = serde_json::from_str::<Vec<ApprovalRequest>>(&text) else {
-            continue;
-        };
-        let task_store = TaskStore::open(&state_dir).ok();
-        for r in list {
-            if r.tenant_id != tenant || r.status != ApprovalStatus::Pending || r.expires_at <= now {
-                continue;
+        if !is_key(&key) { continue; }
+        let uid = if uid_isolation {
+            match registered_uid(data_dir, &key) {
+                Ok(uid) => uid,
+                Err(_) => continue,
             }
+        } else {
+            unsafe { libc::geteuid() }
+        };
+        let Ok(root) = crate::secure_fs::open_dir(&user.path()) else { continue };
+        let Ok(bytes) = crate::secure_fs::read_owned(&root, Path::new("state/approvals.json"), uid, 1024 * 1024) else { continue };
+        let Ok(list) = serde_json::from_slice::<Vec<ApprovalRequest>>(&bytes) else { continue };
+        for r in list {
+            if r.tenant_id != tenant || r.status != ApprovalStatus::Pending || r.expires_at <= now { continue; }
             let (resource_preview, redacted_count) = redact_text(&r.resource);
-            let task_ctx = task_store
-                .as_ref()
-                .and_then(|s| s.load(&r.tenant_id, &r.task_id).ok().flatten())
-                .map(|cp| {
-                    json!({
-                        "purpose": redact_text(&cp.purpose).0,
-                        "status": cp.status,
-                        "epoch": cp.epoch,
-                    })
-                });
-            let verification = verification_receipt_path(&state_dir, &r.task_id)
-                .ok()
-                .filter(|p| plain_file(p))
-                .and_then(|p| VerificationReceipt::load(&p).ok())
-                .filter(|vr| vr.task_id == r.task_id && vr.tenant_id == r.tenant_id)
-                .map(|vr| {
-                    json!({
-                        "present": true,
-                        "passed": vr.passed,
-                        "signed": vr.signature.is_some(),
-                        "verificationId": vr.verification_id,
-                    })
-                });
             out.push(json!({
-                "user": key,
-                "own": key == me,
+                "user": key, "own": key == me,
                 "requester": profiles.email_of(&key).unwrap_or_else(|| principal_for(&key)),
-                "approvalId": r.approval_id,
-                "capability": r.capability,
-                "resourcePreview": resource_preview,
-                "redactedTokens": redacted_count,
-                "risk": r.risk,
-                "approvalClass": r.approval_class,
-                "taskId": r.task_id,
-                "taskContext": task_ctx,
-                "verification": verification,
-                "payloadDigest": r.payload_digest,
-                "createdAt": r.created_at,
-                "expiresAt": r.expires_at,
+                "approvalId": r.approval_id, "capability": r.capability,
+                "resourcePreview": resource_preview, "redactedTokens": redacted_count,
+                "risk": r.risk, "approvalClass": r.approval_class, "taskId": r.task_id,
+                "taskContext": null, "verification": null,
+                "payloadDigest": r.payload_digest, "createdAt": r.created_at, "expiresAt": r.expires_at,
             }));
         }
     }
     out.sort_by_key(|v| std::cmp::Reverse(v["createdAt"].as_u64().unwrap_or(0)));
     out
+}
+
+fn registered_uid(data_dir: &Path, key: &str) -> Result<u32> {
+    if !is_key(key) { bail!("invalid workspace key"); }
+    let dir = crate::secure_fs::open_dir(&data_dir.join("uids"))?;
+    let bytes = crate::secure_fs::read_owned(&dir, Path::new(key), unsafe { libc::geteuid() }, 32)?;
+    let uid: u32 = std::str::from_utf8(&bytes)?.trim().parse()?;
+    if uid < 10000 { bail!("invalid workspace UID"); }
+    Ok(uid)
 }
 
 /// Record the decision in the gateway's own hash-chained journal.
@@ -316,13 +279,7 @@ pub async fn decide(
     }
     let principal = principal_for(&user_key(&approver.sub));
     let uid: Option<u32> = if uid_base_enabled {
-        let uid_text = std::fs::read_to_string(data_dir.join("uids").join(user))
-            .context("missing per-user UID allocation; refusing to fall back to privileged UID")?;
-        let parsed = uid_text
-            .trim()
-            .parse()
-            .context("corrupt per-user UID allocation; refusing to fall back to privileged UID")?;
-        Some(parsed)
+        Some(registered_uid(data_dir, user)?)
     } else {
         None
     };
@@ -341,6 +298,7 @@ pub async fn decide(
         ])
         .arg(if approve { "--approve" } else { "--reject" })
         .env_clear()
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -497,14 +455,14 @@ mod tests {
     }
 
     #[test]
-    fn list_pending_enriches_redacted_preview_and_verification_summary() {
+    fn list_pending_only_reads_redacted_approval_snapshot() {
         let dir = std::env::temp_dir().join(format!("jani-cloud-pending-{}", std::process::id()));
         let key = user_key("alice");
         let state = dir.join("users").join(&key).join("state");
         std::fs::create_dir_all(&state).unwrap();
 
         let mut store = ApprovalStore::open(&state).unwrap();
-        let req = store
+        let _req = store
             .create(jani_core::approvals::NewApproval {
                 tenant_id: "acme",
                 task_id: "task-enrich-1",
@@ -519,44 +477,9 @@ mod tests {
             })
             .unwrap();
 
-        TaskStore::open(&state)
-            .unwrap()
-            .checkpoint(
-                "acme",
-                "task-enrich-1",
-                1,
-                "waiting_approval",
-                None,
-                Some(&req.approval_id),
-                "bot-1",
-                "pr-review",
-                "/work/repo",
-                &[],
-            )
-            .unwrap();
-
-        let vr = VerificationReceipt {
-            api_version: "jani.dev/v1alpha1".into(),
-            kind: "VerificationReceipt".into(),
-            verification_id: "ver-99".into(),
-            tenant_id: "acme".into(),
-            task_id: "task-enrich-1".into(),
-            contract_digest: "cfg".into(),
-            verified_at: now_unix(),
-            passed: true,
-            verifier_id: "verifier".into(),
-            checks: vec![],
-            changed_files: vec![],
-            out_of_scope_files: vec![],
-            signature: None,
-        };
-        let vr_path = verification_receipt_path(&state, "task-enrich-1").unwrap();
-        std::fs::create_dir_all(vr_path.parent().unwrap()).unwrap();
-        std::fs::write(&vr_path, serde_json::to_vec(&vr).unwrap()).unwrap();
-
         let profiles = Profiles::new(&dir);
-        assert!(list_pending(&dir, &profiles, "other-user", "foreign").is_empty());
-        let pending = list_pending(&dir, &profiles, "other-user", "acme");
+        assert!(list_pending(&dir, &profiles, "other-user", "foreign", false).is_empty());
+        let pending = list_pending(&dir, &profiles, "other-user", "acme", false);
         assert_eq!(pending.len(), 1);
         assert!(pending[0]["resourcePreview"]
             .as_str()
@@ -564,8 +487,8 @@ mod tests {
             .contains("[REDACTED]"));
         assert!(pending[0].get("resource").is_none());
         assert!(!pending[0].to_string().contains("ghp_1234567890abcdef"));
-        assert_eq!(pending[0]["taskContext"]["purpose"], "pr-review");
-        assert_eq!(pending[0]["verification"]["passed"], true);
+        assert!(pending[0]["taskContext"].is_null());
+        assert!(pending[0]["verification"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
