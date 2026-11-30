@@ -539,6 +539,12 @@ def test_fill():
     const denied = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: "http://attacker.example", "x-siwi": "1" }, body: "{}" });
     assert.equal(denied.status, 403);
     const reset = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: own.APP, "x-siwi": "1" }, body: "{}" });
+    if (own.uidIsolation) {
+      assert.equal(reset.status, 503, "privileged recursive reset is retired");
+      assert.equal((await reset.json()).error, "isolated_maintenance_required");
+      assert.equal((await fetch(own.APP + "/api/overview", { headers: { cookie } })).status, 507);
+      return;
+    }
     assert.equal(reset.status, 200);
     const again = await fetch(own.APP + "/", { headers: { cookie } });
     assert.equal(again.status, 200, "the workspace starts again");
