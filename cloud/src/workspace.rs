@@ -471,6 +471,11 @@ impl Manager {
             .map_err(|e| Failure::Start(format!("{e:#}")))?;
         let endpoint = started.endpoint.clone();
         running.insert(key, started);
+        // An emergency stop can latch while spawn is awaiting readiness.
+        // Keep the child tracked for the stopping owner, but never return its endpoint.
+        if self.is_halted() {
+            return Err(Failure::Start("workspace admission halted".into()));
+        }
         Ok(endpoint)
     }
 
