@@ -78,6 +78,25 @@ class ReleaseCatalogTest(unittest.TestCase):
             fixture(Path(tmp))
             self.assertTrue(catalog.check(Path(tmp), require_signatures=True)[0])
 
+    def test_every_single_bit_signature_mutation_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, _, public = signed_fixture(Path(tmp))
+            manifest = json.loads((folder / 'manifest.json').read_text())
+            trusted = [f'release-test:{public}']
+            original = bytes.fromhex(manifest['signature']['value'])
+            self.assertEqual(signing.verify_manifest(manifest, trusted), 'release-test')
+            cases = 0
+            for bit in range(512):
+                altered = bytearray(original)
+                altered[bit // 8] ^= 1 << (bit % 8)
+                manifest['signature']['value'] = altered.hex()
+                with self.subTest(bit=bit):
+                    with self.assertRaises(ValueError):
+                        signing.verify_manifest(manifest, trusted)
+                cases += 1
+            self.assertEqual(cases, 512)
+            print(f'adversarial signature matrix: {cases} cases')
+
     def test_signed_manifest_verifies_only_with_the_explicit_trusted_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
