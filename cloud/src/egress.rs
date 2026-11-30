@@ -126,8 +126,14 @@ pub fn is_internal(ip: &IpAddr) -> bool {
                 || v4.octets()[0] == 0
                 || v4.octets()[0] >= 240
                 || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
-                || matches!(v4.octets(), [192, 0, 0 | 2, _] | [192, 88, 99, _]
-                    | [198, 18 | 19, _, _] | [198, 51, 100, _] | [203, 0, 113, _])
+                || matches!(
+                    v4.octets(),
+                    [192, 0, 0 | 2, _]
+                        | [192, 88, 99, _]
+                        | [198, 18 | 19, _, _]
+                        | [198, 51, 100, _]
+                        | [203, 0, 113, _]
+                )
         }
         IpAddr::V6(v6) => {
             // Only global unicast space; mapped/compatible, local, multicast and
@@ -350,23 +356,31 @@ async fn handle(mut client: UnixStream, allow: Arc<Allow>, who: Arc<String>) {
 }
 
 /// Serve one workspace's egress socket until the task is aborted.
-pub fn spawn(socket: &Path, allow: Arc<Allow>, who: String) -> Result<tokio::task::JoinHandle<()>> {
+pub fn spawn(
+    socket: &Path,
+    allow: Arc<Allow>,
+    who: String,
+    workspace_uid: Option<u32>,
+) -> Result<tokio::task::JoinHandle<()>> {
     let _ = std::fs::remove_file(socket);
     let listener =
         UnixListener::bind(socket).with_context(|| format!("cannot bind {}", socket.display()))?;
-    // Reachable only through the directory it lives in (root-only) and the one
-    // sandbox it is bind-mounted into, so the socket itself can be open.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    let uid = workspace_uid.unwrap_or(std::fs::metadata(socket)?.uid());
+    if workspace_uid.is_some() {
+        chown(socket, Some(uid), None)?;
     }
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     let who = Arc::new(who);
     let permits = Arc::new(Semaphore::new(MAX_EGRESS_CONNECTIONS));
     Ok(tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
+                        tracing::warn!(workspace = %who, "egress peer identity mismatch");
+                        continue;
+                    }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
                         let allow = allow.clone();
                         let who = who.clone();
