@@ -297,7 +297,7 @@ async fn run() -> Result<()> {
     let organisation = match department {
         Some(department) => {
             let tenant = std::env::var("JANI_CLOUD_TENANT").context("managed scope requires an explicit tenant")?;
-            if !settings.uid_base.is_some() || !is_root() {
+            if settings.uid_base.is_none() || !is_root() {
                 anyhow::bail!("managed scope requires dedicated Unix UIDs and a root gateway");
             }
             Some(organisation::Scope::configure(&settings.data_dir, &tenant, &department, &config.issuer, &config.client_id)?)
@@ -415,6 +415,7 @@ fn router(state: AppState) -> Router {
             .route("/cloud.css", get(asset_css))
             .route("/cloud.js", get(asset_js))
             .route("/", get(organisation::root))
+            .route("/cloud/identity", get(organisation::identity))
             .route("/cloud/organisation", get(organisation::summary))
             .route("/cloud/organisation/tasks", get(organisation::tasks))
             .merge(siwi_axum::routes(state.siwi.clone()))
