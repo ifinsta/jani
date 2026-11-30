@@ -9,7 +9,9 @@ pub struct Ledger {
 }
 
 fn digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 impl Ledger {
@@ -52,7 +54,8 @@ impl Ledger {
                 state TEXT NOT NULL CHECK(state IN ('uncertain','verified')),
                 reserved_at INTEGER NOT NULL, verified_at INTEGER
             );",
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Self { db })
     }
 
@@ -62,12 +65,17 @@ impl Ledger {
         if !digest(effect) || !digest(request) {
             return Err("MCP_LEDGER_DIGEST_INVALID".into());
         }
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO invocation(effect_key,request_digest,state,reserved_at)
-             VALUES(?1,?2,'uncertain',?3)", params![effect, request, now()],
-        ).map_err(|e| e.to_string())?;
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO invocation(effect_key,request_digest,state,reserved_at)
+             VALUES(?1,?2,'uncertain',?3)",
+                params![effect, request, now()],
+            )
+            .map_err(|e| e.to_string())?;
         if inserted != 1 {
             return Err("MCP_REPLAY_OR_RECONCILIATION_REQUIRED".into());
         }
@@ -75,20 +83,32 @@ impl Ledger {
     }
 
     pub fn verified(&mut self, effect: &str, request: &str) -> Result<(), String> {
-        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let changed = tx.execute(
-            "UPDATE invocation SET state='verified',verified_at=?3
+        let changed = tx
+            .execute(
+                "UPDATE invocation SET state='verified',verified_at=?3
              WHERE effect_key=?1 AND request_digest=?2 AND state='uncertain'",
-            params![effect, request, now()],
-        ).map_err(|e| e.to_string())?;
-        if changed != 1 { return Err("MCP_LEDGER_TRANSITION_DENIED".into()); }
+                params![effect, request, now()],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("MCP_LEDGER_TRANSITION_DENIED".into());
+        }
         tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn status(&self, effect: &str) -> Result<Option<String>, String> {
-        self.db.query_row("SELECT state FROM invocation WHERE effect_key=?1",
-            [effect], |row| row.get(0)).optional().map_err(|e| e.to_string())
+        self.db
+            .query_row(
+                "SELECT state FROM invocation WHERE effect_key=?1",
+                [effect],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -97,8 +117,14 @@ mod tests {
     use super::*;
     #[test]
     fn crash_fence_and_concurrent_reservation() {
-        let dir = std::env::temp_dir().join(format!("jani-mcp-fence-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "jani-mcp-fence-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir(&dir).unwrap();
         let a = "a".repeat(64);
         let b = "b".repeat(64);

@@ -1086,7 +1086,11 @@ fn a_worker_that_dies_mid_task_is_quarantined_without_model_replay() {
         .env("JANI_WORK_LEASE_SECS", "2")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let held = show(&dir, &id);
     assert_eq!(held["status"], "uncertain");
     assert_eq!(held["attempts"], 1);

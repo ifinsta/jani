@@ -256,14 +256,19 @@ impl Delegation {
             || self.entitlements.is_empty()
             || self.resources.is_empty()
             || self.operations.is_empty()
-            || [self.roles.len(), self.entitlements.len(), self.resources.len(), self.operations.len()]
-                .iter().any(|count| *count > 128)
+            || [
+                self.roles.len(),
+                self.entitlements.len(),
+                self.resources.len(),
+                self.operations.len(),
+            ]
+            .iter()
+            .any(|count| *count > 128)
             || self.roles.iter().any(|x| !identifier(x))
             || self.entitlements.iter().any(|x| !identifier(x))
-            || self
-                .resources
-                .iter()
-                .any(|x| x.is_empty() || x.len() > 180 || x.contains('*') || x.chars().any(char::is_control))
+            || self.resources.iter().any(|x| {
+                x.is_empty() || x.len() > 180 || x.contains('*') || x.chars().any(char::is_control)
+            })
             || self.operations.iter().any(|x| !identifier(x))
         {
             return Err("DELEGATION_ENTITLEMENT_PROOF_MISSING".into());
@@ -297,7 +302,13 @@ fn schema_is_closed(value: &Value, depth: usize) -> bool {
         return false;
     };
     let allowed = match kind {
-        "object" => &["type", "properties", "required", "additionalProperties", "enum"][..],
+        "object" => &[
+            "type",
+            "properties",
+            "required",
+            "additionalProperties",
+            "enum",
+        ][..],
         "array" => &["type", "items", "enum"][..],
         "integer" | "number" => &["type", "minimum", "maximum", "enum"][..],
         "string" | "boolean" | "null" => &["type", "enum"][..],
@@ -315,7 +326,10 @@ fn schema_is_closed(value: &Value, depth: usize) -> bool {
         }
         let mut typed = value.clone();
         typed.as_object_mut().unwrap().remove("enum");
-        if values.iter().any(|v| jani_core::schema::validate(v, &typed).is_err()) {
+        if values
+            .iter()
+            .any(|v| jani_core::schema::validate(v, &typed).is_err())
+        {
             return false;
         }
     }
@@ -336,16 +350,19 @@ fn schema_is_closed(value: &Value, depth: usize) -> bool {
                 };
                 let mut seen = std::collections::BTreeSet::new();
                 if required.iter().any(|v| {
-                    v.as_str().is_none_or(|s| !props.contains_key(s) || !seen.insert(s))
+                    v.as_str()
+                        .is_none_or(|s| !props.contains_key(s) || !seen.insert(s))
                 }) {
                     return false;
                 }
             }
         }
-        "array" => {
-            if !obj.get("items").is_some_and(|v| schema_is_closed(v, depth + 1)) {
-                return false;
-            }
+        "array"
+            if !obj
+                .get("items")
+                .is_some_and(|v| schema_is_closed(v, depth + 1)) =>
+        {
+            return false;
         }
         "integer" | "number" => {
             for name in ["minimum", "maximum"] {
@@ -425,7 +442,11 @@ pub fn authorize(
     if object.get("resource").and_then(Value::as_str) != Some(resource) {
         return Err("CONTRACT_RESOURCE_ARGUMENT_MISMATCH".into());
     }
-    if resource.is_empty() || resource.len() > 180 || resource.contains('*') || resource.chars().any(char::is_control) {
+    if resource.is_empty()
+        || resource.len() > 180
+        || resource.contains('*')
+        || resource.chars().any(char::is_control)
+    {
         return Err("CONTRACT_RESOURCE_INVALID".into());
     }
     let mut call = AuthorizedCall {
@@ -702,7 +723,11 @@ mod tests {
     fn contract_rejects_tool_alias_between_read_and_user_commit() {
         let (mut contract, _) = sample();
         let commit_tool = contract.operations["records.update"].tool.clone();
-        contract.operations.get_mut("organization.news.read").unwrap().tool = commit_tool;
+        contract
+            .operations
+            .get_mut("organization.news.read")
+            .unwrap()
+            .tool = commit_tool;
         resign_contract(&mut contract);
         assert!(contract.verify(&trust(0x11, "contract")).is_err());
     }
@@ -724,7 +749,9 @@ mod tests {
         let valid = json!({"type":"object","properties":{"nested":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer","minimum":1}},"required":["n"],"additionalProperties":false}}},"required":["nested"],"additionalProperties":false});
         assert!(schema_is_closed(&valid, 0));
         assert!(jani_core::schema::validate(&json!({"nested":[{"n":1}]}), &valid).is_ok());
-        assert!(jani_core::schema::validate(&json!({"nested":[{"n":1,"extra":true}]}), &valid).is_err());
+        assert!(
+            jani_core::schema::validate(&json!({"nested":[{"n":1,"extra":true}]}), &valid).is_err()
+        );
     }
 
     #[test]

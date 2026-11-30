@@ -171,7 +171,8 @@ pub(super) fn read(path: &Path, id: &str) -> JResult<Task> {
         return Err(format!("task {id} is not a bounded regular file"));
     }
     let mut raw = String::new();
-    file.take(MAX_TASK_BYTES + 1).read_to_string(&mut raw)
+    file.take(MAX_TASK_BYTES + 1)
+        .read_to_string(&mut raw)
         .map_err(|e| format!("cannot read task {id}: {e}"))?;
     if raw.len() as u64 > MAX_TASK_BYTES {
         return Err(format!("task {id} exceeds record size limit"));
@@ -224,7 +225,9 @@ pub(super) fn write(state: &Path, task: &Task) -> JResult<()> {
             return Err(e.to_string());
         }
         #[cfg(unix)]
-        File::open(dir(state)).and_then(|parent| parent.sync_all()).map_err(|e| e.to_string())?;
+        File::open(dir(state))
+            .and_then(|parent| parent.sync_all())
+            .map_err(|e| e.to_string())?;
         Ok(())
     };
     publish().map_err(|e| format!("cannot write task {}: {e}", task.id))

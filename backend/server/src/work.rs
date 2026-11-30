@@ -165,7 +165,11 @@ impl Task {
             }),
             resume_on_claim: field(v, "resumeOnClaim")?
                 .unwrap_or_else(|| history.iter().any(|(_, event)| retried(event))),
-            finalization_only: field(v, "finalizationOnly")?.unwrap_or_else(|| history.iter().any(|(_, event)| event.starts_with("lease of ") && event.ends_with(" expired; back in the queue"))),
+            finalization_only: field(v, "finalizationOnly")?.unwrap_or_else(|| {
+                history.iter().any(|(_, event)| {
+                    event.starts_with("lease of ") && event.ends_with(" expired; back in the queue")
+                })
+            }),
             delivery_generation: field(v, "deliveryGeneration")?.unwrap_or_default(),
             created: field(v, "created")??,
             updated: field(v, "updated")?.unwrap_or_default(),
@@ -324,7 +328,8 @@ fn expire(state: &Path, task: &mut Task) -> JResult<()> {
         task.note("lease expired; sealed finalization recovery only");
     } else {
         task.status = "uncertain".into();
-        task.error = Some("worker lease expired; reconcile effects before authorizing new work".into());
+        task.error =
+            Some("worker lease expired; reconcile effects before authorizing new work".into());
         task.note("lease expired; execution quarantined");
     }
     task.clear_lease();
@@ -380,13 +385,17 @@ fn claim(state: &Path, owner: &str, lease: u64, deferred: &HashSet<String>) -> J
                     Ok(true) => {}
                     Ok(false) => {
                         task.status = "uncertain".into();
-                        task.error = Some("finalization evidence missing; execution quarantined".into());
+                        task.error =
+                            Some("finalization evidence missing; execution quarantined".into());
                         task.clear_lease();
                         task.note("missing finalization; execution quarantined");
                         scan.observe(write(state, &task));
                         continue;
                     }
-                    Err(e) => { scan.issues.insert(e); continue; }
+                    Err(e) => {
+                        scan.issues.insert(e);
+                        continue;
+                    }
                 }
             }
             let accept = match acceptance(&task.accept) {
@@ -548,7 +557,10 @@ pub fn retry(state: &Path, id: &str) -> JResult<Task> {
     with_lock(state, || {
         let mut task = get(state, id)?;
         if task.status == "uncertain" {
-            return Err("uncertain execution requires independent source reconciliation; retry is refused".into());
+            return Err(
+                "uncertain execution requires independent source reconciliation; retry is refused"
+                    .into(),
+            );
         }
         if !matches!(task.status.as_str(), "failed" | "cancelled") {
             return Err(format!(
@@ -676,7 +688,14 @@ fn process(
                 }
             }
         };
-        let result = deliver::deliver_with_guard(cfg, catalog, &spec, None, &check_claim, task.finalization_only);
+        let result = deliver::deliver_with_guard(
+            cfg,
+            catalog,
+            &spec,
+            None,
+            &check_claim,
+            task.finalization_only,
+        );
         drop(stop);
         let renewal = renewer
             .join()
@@ -1138,7 +1157,10 @@ mod tests {
         assert!(retry(&s, &t.id).is_err());
         assert!(cancel(&s, &t.id).is_err());
         let other = add(&s, "other", &[], None).unwrap();
-        assert_eq!(claim(&s, "new-worker", 60).unwrap().unwrap().task.id, other.id);
+        assert_eq!(
+            claim(&s, "new-worker", 60).unwrap().unwrap().task.id,
+            other.id
+        );
         let _ = std::fs::remove_dir_all(s);
     }
 
