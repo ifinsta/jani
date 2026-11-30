@@ -29,8 +29,10 @@ jobs:
         run: cargo test --locked -p jani-store mcp_ledger::
       - name: Verify governed MCP CLI negative authorization cases
         run: cargo test --locked -p jani --test mcp_gateway
+      - name: Verify exact-run attestation and legacy evidence refusal
+        run: cargo test --locked -p jani-core evidence::
       - name: Verify work-contract receipts independently of the server
-        run: cargo test -p jani-verifier
+        run: cargo test --locked -p jani-verifier
       - run: python -m unittest discover -s synthetic/tests -v
       - run: python -m unittest discover -s tests -p 'test_release_catalog.py' -v
       - run: python -m unittest discover -s tools -p 'test_lab_runner.py' -v
