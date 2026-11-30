@@ -122,16 +122,22 @@ pub fn is_internal(ip: &IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || v4.is_multicast()
                 || v4.octets()[0] == 0
+                || v4.octets()[0] >= 240
                 || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
-            // CGNAT
+                || matches!(v4.octets(), [192, 0, 0 | 2, _] | [192, 88, 99, _]
+                    | [198, 18 | 19, _, _] | [198, 51, 100, _] | [203, 0, 113, _])
         }
         IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // unique local
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // link local
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_internal(&IpAddr::V4(v4)))
+            // Only global unicast space; mapped/compatible, local, multicast and
+            // special-purpose translation/transition prefixes are not DNS targets.
+            let segments = v6.segments();
+            (segments[0] & 0xe000) != 0x2000
+                || (segments[0] == 0x2001 && segments[1] < 0x0200)
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                || segments[0] == 0x2002
+                || (segments[0] & 0xfff0) == 0x3ff0
         }
     }
 }
@@ -486,6 +492,18 @@ mod tests {
             "fc00::1",
             "fe80::1",
             "::ffff:10.0.0.1",
+            "::10.0.0.1",
+            "240.0.0.1",
+            "198.18.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "fec0::1",
+            "2001:db8::1",
+            "2002::1",
+            "ff02::1",
         ] {
             assert!(is_internal(&ip.parse().unwrap()), "{ip}");
         }
