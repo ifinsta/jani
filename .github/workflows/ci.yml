@@ -2,6 +2,9 @@ name: Rust CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   rust:
     strategy:
@@ -18,6 +21,8 @@ jobs:
           python-version: '3.11'
       - name: Verify native dependency intelligence before unrelated service suites
         run: cargo test -p jani-native
+      - name: Verify native dispatch and membership store
+        run: cargo test --locked -p jani-store dispatch::
       - name: Verify signed independent review clearance
         run: cargo test -p jani-mcp
       - name: Verify work-contract receipts independently of the server
@@ -78,7 +83,8 @@ jobs:
         run: python -m unittest synthetic.tests.test_runtime_runner -v
       - run: cargo build --release -p jani
   cloud-check:
-    if: github.event_name != 'pull_request' || hashFiles('../siwi/crates/siwi/Cargo.toml') != ''
+    # A sibling checkout cannot be inspected before a runner is allocated.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
