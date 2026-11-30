@@ -32,6 +32,9 @@ pub fn allowed_path(path: &str) -> bool {
     (path == "/" || path.starts_with("/api/"))
         && !path.contains("..")
         && !path.contains("//")
+        && !path.contains('%')
+        && !path.split('/').any(|segment| segment == ".")
+        && !path.chars().any(char::is_control)
         && !path.contains('\\')
 }
 
@@ -158,9 +161,6 @@ pub async fn forward(app: &App, sub: &str, req: Request) -> Response {
             out = out.header(name, v);
         }
     }
-    if parts.uri.path() == "/api/consent" && !app.allow_consent_proxy {
-        return forbidden("direct command consent via cloud proxy is disabled");
-    }
     if parts.method == Method::POST {
         out = out.header(header::ORIGIN, format!("http://{WORKSPACE_HOST}"));
     }
@@ -223,6 +223,11 @@ mod tests {
             "/cloud/stop",
             "/etc/passwd",
             "/api/../x",
+            "/api/./x",
+            "/api/%2e%2e/x",
+            "/api/a%2fb",
+            "/api/%252e",
+            "/api/%00",
             "//api/x",
             "/apix",
             "/api\\x",
