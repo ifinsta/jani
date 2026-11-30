@@ -124,6 +124,14 @@ fn result(result: Result<Option<Value>>) -> Response {
     }
 }
 
+/// Self-only RP identity for out-of-band onboarding. No membership, role or
+/// permission is granted by obtaining this reference.
+pub async fn identity(State(app): State<Arc<App>>, person: Person) -> Response {
+    let Some(scope) = app.organisation.as_ref() else { return unavailable().await };
+    if person.degraded { return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"})); }
+    reply(StatusCode::OK, json!({"issuer":scope.binding.issuer,"clientId":scope.binding.client_id,"subject":person.sub,"executionEnabled":false}))
+}
+
 pub async fn summary(State(app): State<Arc<App>>, person: Person) -> Response {
     let Some(scope) = app.organisation.clone() else { return unavailable().await };
     if person.degraded { return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"})); }
