@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -77,7 +78,8 @@ def verify(root: Path, kind: str, target: str, version: str | None, trusted_keys
     source = folder / name
     if source.is_symlink() or not source.is_file():
         raise ValueError('missing or symlinked release binary')
-    h = hashlib.sha256(source.read_bytes()).hexdigest()
+    with source.open('rb') as stream:
+        h = hashlib.file_digest(stream, 'sha256').hexdigest()
     if h != artifact['sha256'] or source.stat().st_size != artifact['sizeBytes']:
         raise ValueError('artifact checksum/size mismatch')
     sidecar = folder / (name + '.sha256')
@@ -101,20 +103,32 @@ def main():
         dest_dir = args.install_dir.expanduser().resolve()
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / name
-        if dest.is_symlink():
-            raise ValueError('refusing symlinked existing destination')
-        with tempfile.NamedTemporaryFile(dir=dest_dir, prefix=f'.{name}.', delete=False) as f:
-            tmp = Path(f.name)
-            with source.open('rb') as src:
-                shutil.copyfileobj(src, f)
-            f.flush()
-            os.fsync(f.fileno())
+        owner = os.geteuid()
+        for directory in (dest_dir, *dest_dir.parents):
+            info = directory.stat()
+            if info.st_uid not in (0, owner) or info.st_mode & 0o022:
+                raise ValueError(f'untrusted installation directory: {directory}')
+        if dest.exists() or dest.is_symlink():
+            info = dest.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+                raise ValueError('refusing untrusted existing destination')
+        tmp = None
         try:
+            with tempfile.NamedTemporaryFile(dir=dest_dir, prefix=f'.{name}.', delete=False) as f:
+                tmp = Path(f.name)
+                with source.open('rb') as src:
+                    shutil.copyfileobj(src, f)
+                f.flush()
+                os.fsync(f.fileno())
+            with tmp.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != h:
+                    raise ValueError('staged binary checksum mismatch')
             tmp.chmod(0o755)
-            subprocess.run([str(tmp), '--version'], check=True, capture_output=True, timeout=10, env={'PATH': os.environ.get('PATH', '')})
+            # Do not execute the payload during installation.
             os.replace(tmp, dest)
         finally:
-            tmp.unlink(missing_ok=True)
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
         print(f'installed {dest} from {source} (SHA-256 {h}); signed release manifest verified, binary is not code-signed')
         return 0
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
