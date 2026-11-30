@@ -200,6 +200,50 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(lab.ExecutionError, "already claimed"):
             self.launch()
 
+    def signed_external_bundle(self):
+        raw = registry.encode(self.plan)
+        pin = protocol.sha(raw)
+        p = self.plan
+        bundle = {k: p[k] for k in ("version", "experimentId", "evaluatorSha256", "environmentSha256", "suiteSha256")}
+        bundle.update(planSha256=pin, trials=[
+            dict(pair=i, variant=kind, trialId=protocol.sha(f"{i}:{kind}".encode()),
+                 revisionSha256=p[kind+"Sha256"], durationMs=100,
+                 tests=dict.fromkeys(p["testIds"], "pass"))
+            for i, kind in protocol.schedule(p)
+        ])
+        body = registry.encode(bundle)
+        msg = self.root/"external-message"
+        msg.write_bytes(protocol.DOMAIN+body)
+        signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(self.key), "-in", str(msg)])
+        return raw, pin, body, signature, self.pub
+
+    def test_external_import_requires_reservation_and_rejects_replay(self):
+        args = self.signed_external_bundle()
+        with self.assertRaises(lab.ExecutionError):
+            lab.import_external(self.db, *args, self.check)
+        self.assertEqual(lab.history(self.db), [])
+        result = lab.reserve_external(self.db, *args[:2], self.check)
+        self.assertFalse(result["executionStarted"])
+        with self.assertRaises(lab.ExecutionError):
+            lab.reserve_external(self.db, *args[:2], self.check)
+        with self.assertRaises(protocol.ProtocolError):
+            lab.import_external(self.db, *args[:3], bytes(64), args[4], self.check)
+        self.assertEqual(lab.history(self.db)[0]["status"], "running")
+        with closing(lab.connect(self.root/"execution.db")) as reopened:
+            result = lab.import_external(reopened, *args, self.check)
+            self.assertFalse(result["promotionAuthorized"])
+            self.assertFalse(result["artifactEvidenceVerified"])
+            self.assertEqual(reopened.execute("SELECT count(*) FROM trials").fetchone()[0], 12)
+            with self.assertRaises(lab.ExecutionError):
+                lab.import_external(reopened, *args, self.check)
+
+    def test_local_run_cli_refuses_before_opening_state(self):
+        absent = self.root/"absent.db"
+        out = subprocess.run([sys.executable, str(Path(lab.__file__)), "--registry", str(absent), "run"], capture_output=True)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn(b"retired", out.stderr)
+        self.assertFalse(absent.exists())
+
     def test_changed_input_refused_before_claim(self):
         (self.inputs["candidate"]/"data.json").write_text("changed")
         with self.assertRaisesRegex(lab.ExecutionError, "pinned"):
