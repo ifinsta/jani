@@ -242,6 +242,66 @@ fn mutating_calls_need_json_and_a_same_origin() {
 }
 
 #[test]
+fn ambiguous_media_types_and_cross_site_fetch_metadata_are_refused() {
+    let ui = start(&[]);
+    for content_type in ["application/jsonp", "application/json-evil", "text/plain"] {
+        let reply = request(
+            &ui,
+            "POST",
+            "/api/session/cancel",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("Content-Type", content_type.into()),
+            ],
+            "{}",
+        );
+        assert_eq!(reply.status, 415, "{content_type}");
+    }
+    for site in ["cross-site", "same-site", "unknown"] {
+        let reply = request(
+            &ui,
+            "GET",
+            "/api/overview",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("Sec-Fetch-Site", site.into()),
+            ],
+            "",
+        );
+        assert_eq!(reply.status, 403, "{site}");
+    }
+    assert_eq!(
+        request(
+            &ui,
+            "GET",
+            "/api/overview",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("x-jani-token", ui.token.clone()),
+            ],
+            "",
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        request(
+            &ui,
+            "POST",
+            "/api/session/cancel",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("Content-Type", "application/json; charset=utf-8".into()),
+                ("Sec-Fetch-Site", "same-origin".into()),
+            ],
+            "{}",
+        )
+        .status,
+        202
+    );
+}
+
+#[test]
 fn overview_reports_the_frozen_authority_without_leaking_the_key() {
     let ui = start(&["--allow-write", "--write-path", "out"]);
     let overview = get(&ui, "/api/overview");
