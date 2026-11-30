@@ -1,0 +1,213 @@
+//! Fixed-scope, read-only enterprise management gateway. No legacy workspace
+//! or flat-approver authority is reachable from this router.
+use crate::{auth::{MaybePerson, Person}, headers, login_page, App};
+use anyhow::{bail, Context, Result};
+use axum::{extract::{Query, State}, http::StatusCode, response::{IntoResponse, Response}, Json};
+use jani_store::dispatch::{principal_ref, DispatchStore};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use siwi::Siwi;
+use std::{fs, io::Write, os::unix::fs::{MetadataExt, OpenOptionsExt}, path::{Path, PathBuf}, sync::Arc};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    tenant: String,
+    department: String,
+    issuer: String,
+    client_id: String,
+}
+
+#[derive(Clone)]
+pub struct Scope {
+    binding: Binding,
+    db: PathBuf,
+}
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+impl Scope {
+    /// A dedicated data root is permanently bound to one tenant, department
+    /// and exact RP. Do not migrate a legacy workspace into this profile.
+    pub fn configure(data: &Path, tenant: &str, department: &str, issuer: &str, client_id: &str) -> Result<Self> {
+        if !valid_id(tenant) || !valid_id(department) {
+            bail!("invalid organisation scope");
+        }
+        principal_ref(issuer, client_id, "scope-validation").map_err(anyhow::Error::msg)?;
+        let binding = Binding { tenant: tenant.into(), department: department.into(), issuer: issuer.into(), client_id: client_id.into() };
+        let dir = data.join("management");
+        crate::secure_fs::control_dir(&dir, true)?;
+        let root = crate::secure_fs::open_dir(&dir)?;
+        let uid = unsafe { libc::geteuid() };
+        let db = dir.join("dispatch.sqlite3");
+        match crate::secure_fs::read_owned(&root, Path::new("scope.json"), uid, 8192) {
+            Ok(bytes) => {
+                let saved: Binding = serde_json::from_slice(&bytes)?;
+                if saved != binding { bail!("management data root is bound to a different scope or RP"); }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Refuse to adopt a previously populated or partially initialized store.
+                if fs::read_dir(&dir)?.next().is_some() { bail!("unbound management directory requires operator reconciliation"); }
+                for name in ["users", "run", "uids", "profiles", "audit", "receipt-inbox"] {
+                    let path = data.join(name);
+                    match fs::read_dir(&path) {
+                        Ok(mut entries) if entries.next().is_some() => bail!("legacy state requires a fresh management data root"),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("scope.json"))?;
+                file.write_all(&serde_json::to_vec(&binding)?)?;
+                file.sync_all()?;
+                root.sync_all()?;
+                fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&db)?.sync_all()?;
+                root.sync_all()?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let scope = Self { binding, db };
+        scope.open()?;
+        Ok(scope)
+    }
+
+    fn open(&self) -> Result<DispatchStore> {
+        let owner = unsafe { libc::geteuid() };
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = self.db.with_file_name(format!("dispatch.sqlite3{suffix}"));
+            match fs::symlink_metadata(path) {
+                Ok(m) if m.is_file() && m.uid() == owner && m.nlink() == 1 && m.mode() & 0o077 == 0 => {}
+                Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => bail!("management database missing or has unexpected ownership or permissions"),
+            }
+        }
+        DispatchStore::open(&self.db).map_err(anyhow::Error::msg)
+    }
+
+    fn principal(&self, person: &Person) -> Result<String> {
+        if person.degraded { bail!("live identity required"); }
+        principal_ref(&self.binding.issuer, &self.binding.client_id, &person.sub).map_err(anyhow::Error::msg)
+    }
+
+    fn summary(&self, person: &Person) -> Result<Option<Value>> {
+        let principal = self.principal(person)?;
+        let role = self.open()?.membership_role(&principal, &self.binding.tenant, &self.binding.department).map_err(anyhow::Error::msg)?;
+        Ok(role.map(|role| json!({
+            "tenant":self.binding.tenant, "department":self.binding.department,
+            "role":role, "executionEnabled":false, "mode":"organisation_management_preview"
+        })))
+    }
+
+    fn tasks(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
+        let principal = self.principal(person)?;
+        let mut db = self.open()?;
+        if db.membership_role(&principal, &self.binding.tenant, &self.binding.department).map_err(anyhow::Error::msg)?.is_none() {
+            return Ok(None);
+        }
+        // Re-checks membership and role within the transaction that reads tasks.
+        let tasks = db.scope_tasks(&principal, &self.binding.tenant, &self.binding.department, after, limit).map_err(anyhow::Error::msg)?;
+        Ok(Some(json!({"tenant":self.binding.tenant,"department":self.binding.department,"tasks":tasks,"executionEnabled":false})))
+    }
+}
+
+fn reply(status: StatusCode, body: Value) -> Response {
+    headers((status, Json(body)).into_response(), None)
+}
+
+fn result(result: Result<Option<Value>>) -> Response {
+    match result {
+        Ok(Some(value)) => reply(StatusCode::OK, value),
+        Ok(None) => reply(StatusCode::FORBIDDEN, json!({"error":"organisation_scope_denied"})),
+        Err(_) => reply(StatusCode::SERVICE_UNAVAILABLE, json!({"error":"organisation_authority_unavailable"})),
+    }
+}
+
+pub async fn summary(State(app): State<Arc<App>>, person: Person) -> Response {
+    let Some(scope) = app.organisation.clone() else { return unavailable().await };
+    if person.degraded { return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"})); }
+    match tokio::task::spawn_blocking(move || scope.summary(&person)).await {
+        Ok(value) => result(value),
+        Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskQuery {
+    #[serde(default)]
+    after: String,
+    #[serde(default = "default_limit")]
+    limit: u32,
+}
+fn default_limit() -> u32 { 50 }
+
+pub async fn tasks(State(app): State<Arc<App>>, person: Person, Query(query): Query<TaskQuery>) -> Response {
+    let Some(scope) = app.organisation.clone() else { return unavailable().await };
+    if person.degraded { return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"})); }
+    if !(1..=100).contains(&query.limit) || (!query.after.is_empty() && !valid_id(&query.after)) {
+        return reply(StatusCode::BAD_REQUEST,json!({"error":"invalid_page"}));
+    }
+    match tokio::task::spawn_blocking(move || scope.tasks(&person, &query.after, query.limit)).await {
+        Ok(value) => result(value),
+        Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
+    }
+}
+
+pub async fn root(State(app): State<Arc<App>>, State(siwi): State<Arc<Siwi>>, MaybePerson(person): MaybePerson) -> Response {
+    match person {
+        Some(person) => summary(State(app), person).await,
+        None => login_page(&siwi).await,
+    }
+}
+
+pub async fn unavailable() -> Response {
+    reply(StatusCode::FORBIDDEN, json!({"error":"legacy_execution_disabled_in_managed_scope","executionEnabled":false}))
+}
+
+/// Offline OS administrator only. No HTTP mutation endpoint.
+pub fn administer(data: &Path, scope: &Scope, operation: &str, input: &[u8]) -> Result<Value> {
+    if unsafe { libc::geteuid() } != 0 { bail!("organisation administration requires root"); }
+    if input.len() > 16 * 1024 { bail!("administration request too large"); }
+    // The same instance lock as the gateway prevents concurrent migration or
+    // offline mutation. Live lifecycle delivery is a separate release gate.
+    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(data.join(".lock"))?;
+    if !lock.metadata()?.is_file() { bail!("invalid instance lock"); }
+    lock.try_lock().context("stop the gateway before offline administration")?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request { subject: String, role: Option<jani_store::dispatch::Role> }
+    let req: Request = serde_json::from_slice(input)?;
+    let b = &scope.binding;
+    let identity = (b.issuer.as_str(), b.client_id.as_str(), req.subject.as_str());
+    let mut db = scope.open()?;
+    match operation {
+        "enroll" => {
+            let role = req.role.context("enrollment requires role")?;
+            let principal = db.enroll_identity(&b.tenant, &b.department, identity, role).map_err(anyhow::Error::msg)?;
+            Ok(json!({"principal":principal,"role":role,"tenant":b.tenant,"department":b.department}))
+        }
+        "disable" if req.role.is_none() => {
+            let principal = principal_ref(identity.0, identity.1, identity.2).map_err(anyhow::Error::msg)?;
+            db.disable(&b.tenant, &b.department, &principal).map_err(anyhow::Error::msg)?;
+            Ok(json!({"disabled":true}))
+        }
+        "offboard" if req.role.is_none() => {
+            let count = db.offboard_identity(&b.tenant, identity).map_err(anyhow::Error::msg)?;
+            Ok(json!({"disabledMemberships":count}))
+        }
+        _ => bail!("invalid organisation administration command"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_unknown_scope_in_task_query() {
+        assert!(serde_json::from_value::<TaskQuery>(json!({"tenant":"other","limit":50})).is_err());
+        assert!(serde_json::from_value::<TaskQuery>(json!({"department":"other"})).is_err());
+    }
+}
