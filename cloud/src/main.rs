@@ -200,7 +200,7 @@ async fn run() -> Result<()> {
         .init();
     let config = Config::from_env()?;
     let origin = config.redirect_uri.origin().ascii_serialization();
-    let settings = settings_from_env()?;
+    let mut settings = settings_from_env()?;
     let plan = settings.plan(is_root())?;
     let production = match std::env::var("JANI_CLOUD_PROFILE").as_deref() {
         Ok("production") => true,
@@ -220,6 +220,7 @@ async fn run() -> Result<()> {
     }
     std::fs::create_dir_all(&settings.data_dir)?;
     secure_fs::control_dir(&settings.data_dir, false)?;
+    settings.data_dir = std::fs::canonicalize(&settings.data_dir)?;
     for name in ["users", "run"] {
         secure_fs::control_dir(&settings.data_dir.join(name), false)?;
     }
@@ -577,7 +578,7 @@ const status = document.getElementById("status");
 document.getElementById("reset").addEventListener("click", async () => {
   status.textContent = "Deleting…";
   const r = await fetch("/cloud/reset", { method: "POST", credentials: "same-origin", headers: { "x-siwi": "1", "content-type": "application/json" }, body: "{}" });
-  if (r.ok) location.reload(); else status.textContent = "Could not delete (" + r.status + "). Try again.";
+  if (r.ok) location.reload(); else if (r.status === 503) status.textContent = "Isolated maintenance is required. Contact your workspace administrator."; else status.textContent = "Could not delete (" + r.status + ").";
 });
 "#;
 
@@ -591,6 +592,9 @@ async fn storage(State(app): State<Arc<App>>, user: Person) -> Response {
 async fn reset(State(app): State<Arc<App>>, user: Person, req: Request) -> Response {
     if let Err(why) = proxy::same_origin(&app, req.headers()) {
         return proxy::forbidden(why);
+    }
+    if app.uid_isolation {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "isolated_maintenance_required"}))).into_response();
     }
     match app.manager.reset(&user.sub).await {
         Ok(()) => Json(json!({"ok": true})).into_response(),
