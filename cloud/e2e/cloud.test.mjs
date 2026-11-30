@@ -587,6 +587,22 @@ describe("approvals by a designated approver", () => {
   const me = (page) => page.evaluate(async () => (await fetch("/cloud/me")).json());
   const aliceDir = () => join(own.data, "users", keyOf(aliceSub));
   const store = () => JSON.parse(readFileSync(join(aliceDir(), "state/approvals.json"), "utf8"));
+  async function freshPasskey(page, returnTo = "/cloud/approver") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+      protocol: "ctap2", transport: "usb", hasResidentKey: true,
+      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+    }});
+    await page.goto(own.ACCOUNTS + "/security");
+    await page.locator("#enroll").click();
+    await page.waitForFunction(() => document.getElementById("status")?.textContent.includes("registered successfully"));
+    const query = new URLSearchParams({ intent: "step_up", acr: "urn:ifinsta:acr:2", max_age: "300", return_to: returnTo });
+    await page.goto(own.APP + "/siwi/login?" + query);
+    await page.waitForURL(u => u.origin === own.ACCOUNTS && u.pathname === "/oidc/step-up");
+    await page.locator("#verify").click();
+    await page.waitForURL(own.APP + returnTo);
+  }
 
   before(async () => {
     own = await startStack({
@@ -645,7 +661,15 @@ describe("approvals by a designated approver", () => {
     await bob.reload();
     await bob.waitForFunction(() => !document.querySelector("#apLink").hidden, null, { timeout: 20000 });
     assert.match(await bob.textContent("#apLink"), /Approvals\s*1/, "a badge counts the waiting requests");
-    await bob.click("#apLink");
+    const pendingId = store().find((r) => r.status === "pending").approvalId;
+    const denied = await fetch(own.APP + "/cloud/approvals/decide", {
+      method: "POST",
+      headers: { cookie: await cookieOf(bob), origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+      body: JSON.stringify({ user: keyOf(aliceSub), id: pendingId, approve: true }),
+    });
+    assert.equal(denied.status, 401, "password-only approver cannot decide");
+    assert.equal(store().find(r => r.approvalId === pendingId).status, "pending");
+    await freshPasskey(bob);
     await bob.waitForSelector("[data-testid=approvals] table");
     const row = (await bob.locator("[data-testid=approvals] tbody tr").first().textContent()).replace(/\s+/g, " ");
     assert.match(row, new RegExp(USERS.alice), "shows who asked");
@@ -689,10 +713,11 @@ describe("approvals by a designated approver", () => {
     await turn(alice, "write b.txt");
     const pending = store().find((r) => r.status === "pending");
     assert.ok(pending, "a second request is waiting");
+    await freshPasskey(alice, "/");
     const cookie = await cookieOf(alice);
     const list = await (await fetch(own.APP + "/cloud/approvals", { headers: { cookie } })).json();
     assert.equal(list.pending.find((p) => p.approvalId === pending.approvalId).own, true, "flagged as her own");
-    const res = await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "content-type": "application/json" }, body: JSON.stringify({ user: keyOf(aliceSub), id: pending.approvalId, approve: true }) });
+    const res = await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" }, body: JSON.stringify({ user: keyOf(aliceSub), id: pending.approvalId, approve: true }) });
     assert.equal(res.status, 409);
     assert.match((await res.json()).message, /separation of duties/i);
     assert.equal(store().find((r) => r.approvalId === pending.approvalId).status, "pending", "unchanged");
@@ -701,7 +726,7 @@ describe("approvals by a designated approver", () => {
   test("deciding needs a same-origin request and a well-formed target", async () => {
     const cookie = await cookieOf(bob);
     const pending = store().find((r) => r.status === "pending");
-    const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
+    const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "x-siwi": "1", "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
     const ok = { user: keyOf(aliceSub), id: pending.approvalId, approve: false };
     assert.equal((await post({}, ok)).status, 403, "no Origin");
     assert.equal((await post({ origin: "http://attacker.example" }, ok)).status, 403, "foreign Origin");
@@ -713,5 +738,31 @@ describe("approvals by a designated approver", () => {
     // And rejecting works, and is recorded as a denial.
     assert.equal((await post({ origin: own.APP }, ok)).status, 200);
     assert.equal(store().find((r) => r.approvalId === pending.approvalId).status, "rejected");
+  });
+
+  test("legacy intake refuses anonymous and authenticated delivery without acknowledgement", async () => {
+    for (const cookie of ["", await cookieOf(alice), await cookieOf(bob)]) {
+      const response = await fetch(own.APP + "/cloud/intake", {
+        method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+        body: JSON.stringify({ user: aliceSub, source: "synthetic", event: "test", reference: "fixture", deliveryId: "fixture" }),
+      });
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).error, "intake_temporarily_disabled");
+    }
+  });
+
+  test("emergency stop denies new workspace admission", async () => {
+    const cookie = await cookieOf(bob);
+    const response = await fetch(own.APP + "/cloud/kill-switch", {
+      method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+      body: JSON.stringify({ reason: "synthetic test" }),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.admissionHalted, true);
+    assert.equal(result.persisted, true);
+    assert.equal(result.unconfirmedStops, 0);
+    assert.equal(result.taskStateReconciled, false);
+    assert.equal((await fetch(own.APP + "/api/overview", { headers: { cookie } })).status, 503);
   });
 });
