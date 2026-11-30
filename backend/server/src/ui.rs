@@ -519,9 +519,9 @@ fn read_request(stream: &mut Conn) -> Result<Request, (u16, &'static str)> {
             return Err((400, "malformed header"));
         };
         if name.is_empty()
-            || !name.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b)
-            })
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b))
             || value.chars().any(|c| c.is_control() && c != '\t')
         {
             return Err((400, "invalid header name or value"));
@@ -663,9 +663,11 @@ fn serve(shared: &Shared<'_>, stream: &mut Conn) {
     if !constant_time_eq(presented, &shared.token) {
         return fail(stream, 401, "missing or invalid token");
     }
-    if request.headers.get("sec-fetch-site").is_some_and(|site| {
-        site != "same-origin" && site != "none"
-    }) {
+    if request
+        .headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site != "same-origin" && site != "none")
+    {
         return fail(stream, 403, "cross-origin browser request refused");
     }
     if request.method == "POST" {
