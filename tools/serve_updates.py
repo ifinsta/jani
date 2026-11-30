@@ -14,7 +14,7 @@ follows redirects and rejects non-loopback plain HTTP origins.
 
 Usage:
     python tools/serve_updates.py --port 8787
-    python tools/serve_updates.py --root releases --host 0.0.0.0 --port 8787
+    python tools/serve_updates.py --root releases --host 0.0.0.0 --port 8787 --allow-public-bind
 """
 
 import argparse
@@ -49,7 +49,14 @@ def main():
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--allow-public-bind", action="store_true",
+                        help="acknowledge unauthenticated HTTP exposure of the release tree")
     args = parser.parse_args()
+
+    if args.host != "127.0.0.1" and not args.allow_public_bind:
+        parser.error("non-loopback binding requires --allow-public-bind; publish only public artifacts behind TLS")
+    if args.allow_public_bind:
+        print("WARNING: release origin is unauthenticated HTTP; publish only public artifacts", file=sys.stderr)
 
     root = os.path.abspath(args.root)
     if not os.path.isdir(root):
