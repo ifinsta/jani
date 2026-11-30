@@ -266,6 +266,21 @@ fn api_base_rule(jani_args: &[String]) -> Option<Rule> {
 }
 
 impl Settings {
+    pub fn require_production(&self, plan: &Plan) -> Result<()> {
+        if plan.sandbox != Sandbox::Bwrap || !plan.isolated_net || self.uid_base.is_none() {
+            bail!("production requires bubblewrap, isolated networking and dedicated Unix UIDs");
+        }
+        if self.quotas != cgroup::Mode::Require || plan.cgroups.is_none() || self.limits.memory_mb.is_none() || self.limits.pids.is_none() || self.limits.cpus.is_none() || self.limits.open_files.is_none() || self.limits.disk_mb.is_none() {
+            bail!("production requires enforced cgroups and nonzero CPU, memory, PID, file and disk ceilings");
+        }
+        if self.uid_base.is_some_and(|uid| uid < 10000) || self.max_active == 0 {
+            bail!("production requires a reserved UID range and a nonzero workspace limit");
+        }
+        if self.jani_args.iter().any(|arg| arg == "--allow-exec" || arg.starts_with("--allow-exec=")) {
+            bail!("production shell execution remains disabled pending independent containment verification");
+        }
+        Ok(())
+    }
     /// Resolve and validate against this host. Refuses insecure combinations
     /// before any traffic is accepted.
     pub fn plan(&self, running_as_root: bool) -> Result<Plan> {
@@ -595,6 +610,9 @@ impl Manager {
     /// Delete the person's worktree and scratch home and re-seed a fresh one.
     /// State (journal, approvals, budget) is kept.
     pub async fn reset(&self, sub: &str) -> Result<()> {
+        if self.settings.uid_base.is_some() {
+            bail!("workspace reset requires an isolated maintenance helper; disabled in UID-isolated mode");
+        }
         self.stop(sub).await;
         let key = user_key(sub);
         let dir = self.user_dir(&key);
@@ -699,21 +717,10 @@ impl Manager {
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         // Keep what the child says on stderr so a failed start can be diagnosed
         // in the operator's log. It is never sent to the browser.
-        let tail = Arc::new(std::sync::Mutex::new(String::new()));
-        if let Some(stderr) = child.stderr.take() {
-            let key = key.to_string();
-            let tail = tail.clone();
+        if let Some(mut stderr) = child.stderr.take() {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::warn!(workspace = %key, "{line}");
-                    if let Ok(mut t) = tail.lock() {
-                        t.push_str(&line);
-                        t.push('\n');
-                        let excess = t.len().saturating_sub(400);
-                        t.drain(..excess);
-                    }
-                }
+                // Worker output is untrusted and may contain credentials. Drain without logging.
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
             });
         }
         let mut lines = BufReader::new(stdout).lines();
@@ -723,16 +730,12 @@ impl Manager {
             Ok(Ok(Some(line))) => Ok(line),
             Ok(Ok(None)) => {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                let why = tail
-                    .lock()
-                    .map(|t| t.trim().to_string())
-                    .unwrap_or_default();
-                Err(anyhow!("workspace exited before it was ready: {why}"))
+                Err(anyhow!("workspace exited before it was ready"))
             }
         };
         let ready = first.and_then(|line| {
             parse_ready_line(&line)
-                .ok_or_else(|| anyhow!("unexpected first line from workspace: {line:.80}"))
+                .ok_or_else(|| anyhow!("invalid workspace readiness message"))
         });
         let (inner_socket, token) = match ready {
             Ok(v) => v,
@@ -748,13 +751,15 @@ impl Manager {
         // Keep the pipes drained so a chatty child can never block on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         // Socket lives in dedicated runtime directory outside `/work`.
-        let socket = match inner_socket.strip_prefix("/run/jani/") {
-            Some(rel) if sandboxed => self.ui_run_dir(key).join(rel),
-            _ => match inner_socket.strip_prefix("/work/") {
-                Some(rel) if sandboxed => user_dir.join(rel),
-                _ => PathBuf::from(inner_socket),
-            },
-        };
+        let socket = self.ui_run_dir(key).join("ui.sock");
+        let expected = if sandboxed { PathBuf::from("/run/jani/ui.sock") } else { socket.clone() };
+        if PathBuf::from(inner_socket) != expected {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            if let Some(t) = egress_task { t.abort(); }
+            Cgroups::remove(&joined);
+            bail!("workspace reported an unexpected runtime socket");
+        }
         Ok(Running {
             child,
             endpoint: Endpoint { socket, token },
@@ -866,6 +871,34 @@ impl Manager {
             Some(base) => Some(self.uid_for(base, key).await?),
             None => None,
         };
+        if let Some(uid) = uid {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::symlink_metadata(user_dir) {
+                Ok(meta) => {
+                    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+                        bail!("existing workspace has unexpected ownership or permissions");
+                    }
+                    for sub in ["repo", "state", "home"] {
+                        let meta = std::fs::symlink_metadata(user_dir.join(sub))?;
+                        if !meta.is_dir() || meta.uid() != uid {
+                            bail!("existing workspace directory has unexpected ownership or type");
+                        }
+                    }
+                    let runtime = std::fs::symlink_metadata(self.ui_run_dir(key))?;
+                    if !runtime.is_dir() || runtime.uid() != uid || runtime.mode() & 0o077 != 0 {
+                        bail!("existing workspace runtime directory has unexpected ownership or permissions");
+                    }
+                    // Never recursively change ownership or seed an existing worker-owned tree.
+                    return Ok(Some(uid));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            // Both parents are gateway-owned; initialize fresh directories before handing them off.
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(user_dir)?;
+            std::fs::DirBuilder::new().mode(0o700).create(self.ui_run_dir(key))?;
+        }
         let repo = user_dir.join("repo");
         let fresh = !repo.exists();
         for sub in ["repo", "state", "home"] {
@@ -915,6 +948,7 @@ impl Manager {
                     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o711))?;
                 }
                 std::fs::set_permissions(&ui_run, std::fs::Permissions::from_mode(0o700))?;
+                // Transfer descendants first, then the root: worker cannot enter a half-initialized tree.
                 chown_tree(user_dir, uid)?;
                 chown_tree(&ui_run, uid)?;
             } else {
@@ -984,12 +1018,12 @@ fn chown_tree(path: &Path, uid: u32) -> Result<()> {
     if meta.file_type().is_symlink() {
         anyhow::bail!("refusing to chown symlink {}", path.display());
     }
-    lchown(path, Some(uid), Some(uid))?;
     if meta.is_dir() {
         for entry in std::fs::read_dir(path)? {
             chown_tree(&entry?.path(), uid)?;
         }
     }
+    lchown(path, Some(uid), Some(uid))?;
     Ok(())
 }
 
