@@ -178,8 +178,8 @@ fn plain_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Every unexpired pending request across all workspaces.
-pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str) -> Vec<Value> {
+/// Unexpired pending requests in the configured deployment tenant.
+pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str, tenant: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let Ok(users) = std::fs::read_dir(data_dir.join("users")) else {
         return out;
@@ -203,7 +203,7 @@ pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str) -> Vec<Value
         };
         let task_store = TaskStore::open(&state_dir).ok();
         for r in list {
-            if r.status != ApprovalStatus::Pending || r.expires_at <= now {
+            if r.tenant_id != tenant || r.status != ApprovalStatus::Pending || r.expires_at <= now {
                 continue;
             }
             let (resource_preview, redacted_count) = redact_text(&r.resource);
@@ -212,7 +212,7 @@ pub fn list_pending(data_dir: &Path, profiles: &Profiles, me: &str) -> Vec<Value
                 .and_then(|s| s.load(&r.tenant_id, &r.task_id).ok().flatten())
                 .map(|cp| {
                     json!({
-                        "purpose": cp.purpose,
+                        "purpose": redact_text(&cp.purpose).0,
                         "status": cp.status,
                         "epoch": cp.epoch,
                     })
@@ -555,7 +555,8 @@ mod tests {
         std::fs::write(&vr_path, serde_json::to_vec(&vr).unwrap()).unwrap();
 
         let profiles = Profiles::new(&dir);
-        let pending = list_pending(&dir, &profiles, "other-user");
+        assert!(list_pending(&dir, &profiles, "other-user", "foreign").is_empty());
+        let pending = list_pending(&dir, &profiles, "other-user", "acme");
         assert_eq!(pending.len(), 1);
         assert!(pending[0]["resourcePreview"]
             .as_str()
