@@ -69,6 +69,43 @@ pub fn control_dir(path: &Path, private: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Walk directory entries relative to pinned descriptors. Never follow links
+/// or read contents. Bound traversal work and fail closed on unexpected errors.
+pub fn disk_usage(path: &Path) -> io::Result<u64> {
+    use std::collections::HashSet;
+    let root = match open_dir(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let device = root.metadata()?.dev();
+    let mut seen = HashSet::new();
+    let mut remaining = 100_000usize;
+    fn walk(dir: &File, device: u64, depth: usize, seen: &mut HashSet<(u64, u64)>, remaining: &mut usize) -> io::Result<u64> {
+        if depth > 128 { return Err(io::Error::from(io::ErrorKind::InvalidData)); }
+        let mut total = 0u64;
+        for entry in fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
+            *remaining = remaining.checked_sub(1).ok_or(io::ErrorKind::InvalidData)?;
+            let entry = entry?;
+            let pinned = match open_child(dir, &entry.file_name(), libc::O_PATH) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let meta = pinned.metadata()?;
+            if meta.file_type().is_symlink() { continue; }
+            if meta.dev() != device { return Err(io::Error::from(io::ErrorKind::PermissionDenied)); }
+            if !seen.insert((meta.dev(), meta.ino())) { continue; }
+            total = total.saturating_add(meta.blocks().saturating_mul(512));
+            if meta.is_dir() {
+                total = total.saturating_add(walk(&pinned, device, depth + 1, seen, remaining)?);
+            }
+        }
+        Ok(total)
+    }
+    walk(&root, device, 0, &mut seen, &mut remaining)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
