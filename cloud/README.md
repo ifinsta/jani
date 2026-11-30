@@ -250,3 +250,46 @@ gateway-owned, private receipt database outside worker mounts. The old
 These changes require native and hosted regression tests, genuine Accounts
 passkey journeys, sandbox fault injection, and independent review before
 any production claim. No production deployment is approved.
+
+
+## Phase 6: filesystem containment candidate
+
+Set `JANI_CLOUD_PROFILE=production` to reject shared networking, missing
+bubblewrap, shared Unix UIDs, optional cgroup enforcement, missing resource
+ceilings, insecure SIWI cookies and direct command consent. Explicit CPU limits
+are required; disk accounting remains a soft quota. The default development
+profile is not production authorization. Shell execution remains refused by
+the production profile. This startup check is not an independent attestation.
+
+The Linux gateway now reads approval snapshots using pinned file descriptors
+and bounded regular-file reads (no symlinks, hardlinks, special files or wrong
+owners). It does not open worker-owned task databases or verification receipts
+for the approval console. Task context and verification fields are temporarily
+null; reintroduce them through an isolated, independently verified reader.
+
+Existing UID-isolated workspaces are never recursively chowned or re-seeded by
+the gateway. Workspace reset returns 503 in UID-isolated mode pending a
+maintenance helper that runs with the workspace's own identity. The UID
+registry reserves the high-water mark before publishing a new mapping and
+refuses duplicate or inconsistent allocations. Operators must reserve the UID
+range exclusively for Jani at the OS level.
+
+Before upgrading, stop the gateway and workers, take an offline backup, and
+verify gateway ownership and permissions for its data root and control
+directories. The `uids`, `profiles`, `over-quota` and `audit` directories must
+be gateway-owned and mode 0700; `users` and `run` must not be writable by
+workspaces. An existing insecure directory or incomplete UID reservation
+blocks startup/allocation rather than being silently repaired. Do not
+recursively chown worker data to repair it.
+
+Disk accounting uses descriptor-relative inode traversal, limits traversal
+to 100,000 entries and 128 levels, and treats unexpected failures as
+over-quota. Worker stderr is drained without forwarding it to the privileged
+gateway log. The reported workspace socket must match the expected fixed
+runtime path.
+
+Remaining gates: privileged helper authority against a hostile local user,
+atomic approval/audit persistence, verified process-tree/cgroup teardown,
+egress policy enforcement, OS UID reservation, adversarial mount and race
+tests, full runtime and independent evidence. No production release is
+approved by this change.
