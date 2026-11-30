@@ -28,12 +28,52 @@ const AUDIT_RUN_ID: &str = "mcp-gateway";
 const AUDIT_POLICY_REVISION: &str = "mcp-governance-v1";
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn read_file(path: &Path, limit: u64) -> JResult<String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("MCP_FILE_UNAVAILABLE: {e}"))?;
+fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).map_err(|_| "MCP_FILE_UNAVAILABLE")?;
+    let meta = file.metadata().map_err(|_| "MCP_FILE_UNAVAILABLE")?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > limit {
         return Err("MCP_FILE_UNSAFE_OR_TOO_LARGE".into());
     }
-    fs::read_to_string(path).map_err(|e| format!("MCP_FILE_UNAVAILABLE: {e}"))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if secret && (meta.permissions().mode() & 0o077 != 0 || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() }) {
+            return Err("MCP_TOKEN_FILE_MUST_BE_PRIVATE_AND_OWNED".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("MCP_FILE_REPARSE_POINT_DENIED".into());
+        }
+        // No ACL ownership proof is implemented on this platform.
+        if secret {
+            return Err("MCP_TOKEN_FILE_ACL_UNVERIFIED".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "MCP_FILE_UNAVAILABLE")?;
+    if bytes.len() as u64 > limit {
+        return Err("MCP_FILE_UNSAFE_OR_TOO_LARGE".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "MCP_FILE_INVALID_UTF8".into())
+}
+
+fn read_file(path: &Path, limit: u64) -> JResult<String> {
+    read_bounded(path, limit, false)
 }
 
 fn json_file(path: &Path, limit: u64) -> JResult<Value> {
@@ -69,18 +109,7 @@ fn audit(cfg: &Config, action: &str, allowed: bool, code: &str) -> JResult<()> {
 }
 
 fn token_file(path: &Path) -> JResult<String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "MCP_TOKEN_UNAVAILABLE".to_string())?;
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_TOKEN_BYTES {
-        return Err("MCP_TOKEN_UNSAFE".into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err("MCP_TOKEN_FILE_PERMISSIONS_MUST_BE_0600".into());
-        }
-    }
-    let token = read_file(path, MAX_TOKEN_BYTES)?;
+    let token = read_bounded(path, MAX_TOKEN_BYTES, true)?;
     let token = token.trim();
     if token.is_empty() || token.chars().any(char::is_whitespace) {
         return Err("MCP_TOKEN_INVALID".into());
@@ -463,9 +492,9 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     // Reserve the logical invocation before transport. No automatic retry,
     // even after a timeout or a differently signed delegation for the same effect.
     let effect_key = invocation_key(&contract, &call)?;
-    let mut ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
     require_live_authority(cfg, &identity, &delegation)?;
     audit(cfg, &action, true, "MCP_REQUEST_AUTHORIZED_INTENT")?;
+    let mut ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
     ledger.reserve(&effect_key, &call.request_digest)?;
     require_live_authority(cfg, &identity, &delegation)?;
     let response = send(&contract, &delegation, &call, &token)?;
@@ -665,6 +694,29 @@ mod tests {
         assert_eq!(paths, 2);
         fs::remove_dir_all(temp).unwrap();
     }
+    #[cfg(unix)]
+    #[test]
+    fn credential_reader_refuses_symlink_hardlink_and_public_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!(
+            "jani-mcp-token-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("token");
+        fs::write(&path, "fixture-token").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(token_file(&path).unwrap(), "fixture-token");
+        symlink(&path, dir.join("link")).unwrap();
+        assert!(token_file(&dir.join("link")).is_err());
+        fs::hard_link(&path, dir.join("hard")).unwrap();
+        assert!(token_file(&path).is_err());
+        fs::remove_file(dir.join("hard")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(token_file(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn jsonrpc_sse_parser_refuses_missing_matching_response() {
         let id = json!("x");
