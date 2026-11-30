@@ -17,6 +17,15 @@ def completion(text):
                          "finish_reason":"stop"}],"usage":{"prompt_tokens":15}}
 
 class Contract(unittest.TestCase):
+    def test_bridge_authentication(self):
+        token = "a" * 40
+        self.assertTrue(bridge.authorized("Bearer " + token, token))
+        self.assertFalse(bridge.authorized(None, token))
+        self.assertFalse(bridge.authorized("Bearer " + "b" * 40, token))
+        self.assertFalse(bridge.authorized("Bearer " + token + " ", token))
+        with self.assertRaises(ValueError):
+            bridge.serve(16840, "http://127.0.0.1:16839", "")
+
     def test_json_fence_uses_only_advertised_function(self):
         data='''```json
 {"name":"read","arguments":{"path":"src/audit.csv"}}
