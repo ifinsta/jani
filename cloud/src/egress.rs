@@ -493,6 +493,37 @@ mod tests {
     }
 
     #[test]
+    fn adversarial_special_address_matrix() {
+        let mut cases = 0;
+        for host in 1..=16 {
+            for prefix in [
+                "0.0.0.",
+                "10.0.0.",
+                "100.64.0.",
+                "127.0.0.",
+                "169.254.1.",
+                "172.16.0.",
+                "192.0.0.",
+                "192.0.2.",
+                "192.168.1.",
+                "198.18.0.",
+                "198.51.100.",
+                "203.0.113.",
+                "224.0.0.",
+                "240.0.0.",
+                "fc00::",
+                "2001:db8::",
+            ] {
+                let address = format!("{prefix}{host}");
+                assert!(is_internal(&address.parse().unwrap()), "{address}");
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 256);
+        println!("adversarial egress address matrix: {cases} cases");
+    }
+
+    #[test]
     fn internal_addresses_are_recognised() {
         for ip in [
             "127.0.0.1",
