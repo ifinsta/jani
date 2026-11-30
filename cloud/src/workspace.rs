@@ -21,7 +21,10 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -138,6 +141,7 @@ pub struct Manager {
     plan: Plan,
     running: Mutex<HashMap<String, Running>>,
     over_quota: Mutex<HashSet<String>>,
+    halted: AtomicBool,
 }
 
 /// Stable, non-reversible directory name for an ifinsta subject. `sub` is
@@ -382,6 +386,7 @@ impl Manager {
             plan,
             running: Mutex::new(HashMap::new()),
             over_quota: Mutex::new(HashSet::new()),
+            halted: AtomicBool::new(false),
         })
     }
 
@@ -440,6 +445,9 @@ impl Manager {
             }
         }
         let mut running = self.running.lock().await;
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(Failure::Start("workspace admission halted".into()));
+        }
         if let Some(entry) = running.get_mut(&key) {
             match entry.child.try_wait() {
                 Ok(None) => {
@@ -478,6 +486,42 @@ impl Manager {
             }
             None => false,
         }
+    }
+
+    /// Latch admission closed before taking the running-workspace lock. The latch
+    /// cannot be cleared in process; restart and explicit operator recovery are required.
+    pub fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_halted(&self) -> bool {
+        self.halted.load(Ordering::SeqCst)
+    }
+
+    /// Stop tracked children, retaining entries whose termination was not confirmed.
+    /// This does not prove termination of descendants outside the sandbox.
+    pub async fn halt_and_stop(&self) -> (usize, usize) {
+        self.halt();
+        let mut running = self.running.lock().await;
+        let mut stopped = 0;
+        let mut failed = 0;
+        let keys: Vec<_> = running.keys().cloned().collect();
+        for key in keys {
+            if let Some(mut entry) = running.remove(&key) {
+                entry.shutdown();
+                match tokio::time::timeout(Duration::from_secs(5), entry.child.wait()).await {
+                    Ok(Ok(_)) => {
+                        Cgroups::remove(&entry.joined);
+                        stopped += 1;
+                    }
+                    _ => {
+                        failed += 1;
+                        running.insert(key, entry);
+                    }
+                }
+            }
+        }
+        (stopped, failed)
     }
 
     /// Stop every workspace. Used on shutdown.
@@ -1090,6 +1134,30 @@ mod tests {
             plan.notes.iter().any(|n| n.contains("SHARED")),
             "shared network is called out"
         );
+    }
+
+    #[tokio::test]
+    async fn halted_manager_refuses_workspace_admission() {
+        let dir = std::env::temp_dir();
+        let mut s = settings(&dir);
+        s.limits.disk_mb = None;
+        let manager = Manager::new(
+            s,
+            Plan {
+                sandbox: Sandbox::Off,
+                isolated_net: false,
+                egress: Arc::new(Allow::default()),
+                cgroups: None,
+                notes: vec![],
+            },
+        );
+        assert!(!manager.is_halted());
+        assert_eq!(manager.halt_and_stop().await, (0, 0));
+        assert!(manager.is_halted());
+        assert!(matches!(
+            manager.endpoint("synthetic-user").await,
+            Err(Failure::Start(_))
+        ));
     }
 
     #[tokio::test]
