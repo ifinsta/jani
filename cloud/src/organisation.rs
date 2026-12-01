@@ -160,35 +160,62 @@ impl Scope {
 
     fn missions(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
-        let rows = self.open()?.scope_missions(
-            &principal, &self.binding.tenant, &self.binding.department, after, limit,
-        ).map_err(anyhow::Error::msg)?;
-        Ok(rows.map(|rows| json!({
-            "tenant":self.binding.tenant, "department":self.binding.department,
-            "missions":rows, "executionEnabled":false
-        })))
+        let rows = self
+            .open()?
+            .scope_missions(
+                &principal,
+                &self.binding.tenant,
+                &self.binding.department,
+                after,
+                limit,
+            )
+            .map_err(anyhow::Error::msg)?;
+        Ok(rows.map(|rows| {
+            json!({
+                "tenant":self.binding.tenant, "department":self.binding.department,
+                "missions":rows, "executionEnabled":false
+            })
+        }))
     }
 
     fn members(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
-        let rows = self.open()?.scope_members(
-            &principal, &self.binding.tenant, &self.binding.department, after, limit,
-        ).map_err(anyhow::Error::msg)?;
-        Ok(rows.map(|rows| json!({
-            "tenant":self.binding.tenant, "department":self.binding.department,
-            "members":rows, "executionEnabled":false
-        })))
+        let rows = self
+            .open()?
+            .scope_members(
+                &principal,
+                &self.binding.tenant,
+                &self.binding.department,
+                after,
+                limit,
+            )
+            .map_err(anyhow::Error::msg)?;
+        Ok(rows.map(|rows| {
+            json!({
+                "tenant":self.binding.tenant, "department":self.binding.department,
+                "members":rows, "executionEnabled":false
+            })
+        }))
     }
 
     fn events(&self, person: &Person, after: u64, limit: u32) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
-        let rows = self.open()?.scope_events(
-            &principal, &self.binding.tenant, &self.binding.department, after, limit,
-        ).map_err(anyhow::Error::msg)?;
-        Ok(rows.map(|rows| json!({
-            "tenant":self.binding.tenant, "department":self.binding.department,
-            "events":rows, "executionEnabled":false
-        })))
+        let rows = self
+            .open()?
+            .scope_events(
+                &principal,
+                &self.binding.tenant,
+                &self.binding.department,
+                after,
+                limit,
+            )
+            .map_err(anyhow::Error::msg)?;
+        Ok(rows.map(|rows| {
+            json!({
+                "tenant":self.binding.tenant, "department":self.binding.department,
+                "events":rows, "executionEnabled":false
+            })
+        }))
     }
 
     fn tasks(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
@@ -314,12 +341,17 @@ pub async fn missions(
         return unavailable().await;
     };
     if person.degraded {
-        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
     if !(1..=100).contains(&query.limit) || (!query.after.is_empty() && !valid_id(&query.after)) {
         return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
     }
-    match tokio::task::spawn_blocking(move || scope.missions(&person, &query.after, query.limit)).await {
+    match tokio::task::spawn_blocking(move || scope.missions(&person, &query.after, query.limit))
+        .await
+    {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
@@ -334,14 +366,20 @@ pub async fn members(
         return unavailable().await;
     };
     if person.degraded {
-        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
-    if !(1..=100).contains(&query.limit) || (!query.after.is_empty()
-        && (query.after.len() != 64 || !query.after.bytes().all(|b| b.is_ascii_hexdigit())))
+    if !(1..=100).contains(&query.limit)
+        || (!query.after.is_empty()
+            && (query.after.len() != 64 || !query.after.bytes().all(|b| b.is_ascii_hexdigit())))
     {
         return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
     }
-    match tokio::task::spawn_blocking(move || scope.members(&person, &query.after, query.limit)).await {
+    match tokio::task::spawn_blocking(move || scope.members(&person, &query.after, query.limit))
+        .await
+    {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
@@ -365,12 +403,16 @@ pub async fn events(
         return unavailable().await;
     };
     if person.degraded {
-        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
     if !(1..=100).contains(&query.limit) || query.after > i64::MAX as u64 {
         return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
     }
-    match tokio::task::spawn_blocking(move || scope.events(&person, query.after, query.limit)).await {
+    match tokio::task::spawn_blocking(move || scope.events(&person, query.after, query.limit)).await
+    {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
@@ -381,17 +423,27 @@ pub async fn dashboard(State(app): State<Arc<App>>, person: Person) -> Response 
         return unavailable().await;
     };
     if person.degraded {
-        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
     match tokio::task::spawn_blocking(move || scope.summary(&person)).await {
-        Ok(Ok(Some(_))) => headers(Html(include_str!("organisation_dashboard.html")).into_response(), None),
+        Ok(Ok(Some(_))) => headers(
+            Html(include_str!("organisation_dashboard.html")).into_response(),
+            None,
+        ),
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
 }
 
 pub async fn dashboard_script() -> Response {
-    crate::asset(include_str!("organisation_dashboard.js"), "text/javascript; charset=utf-8").await
+    crate::asset(
+        include_str!("organisation_dashboard.js"),
+        "text/javascript; charset=utf-8",
+    )
+    .await
 }
 
 pub async fn root(
