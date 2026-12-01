@@ -864,11 +864,15 @@ describe("fixed organisation management scope", { skip: (process.getuid?.() !== 
       assert.equal((await get(alice, "/cloud/organisation/tasks")).status(), 200);
       await alice.reload();
       await alice.getByText("Live authorised data; no execution privileges.").waitFor();
-      await alice.getByText("No records in this scope").waitFor();
+      await alice.locator("#tasks-status").getByText("No records in this scope").waitFor();
       assert.equal(await alice.locator("#directory").isVisible(), false);
       assert.equal(await alice.locator("#audit").isVisible(), false);
       assert.equal((await get(alice, "/cloud/organisation/members")).status(), 403);
       assert.equal((await get(alice, "/cloud/organisation/events")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/missionAdmin")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/missionHistory")).status(), 403);
+      assert.equal(await alice.locator("#mission-admin").isVisible(), false);
+      assert.equal(await alice.locator("#mission-audit").isVisible(), false);
       assert.equal((await get(bob, "/cloud/organisation/members")).status(), 403);
       assert.equal((await get(bob, "/cloud/organisation/events")).status(), 403);
       assert.equal((await get(alice, "/cloud/organisation/events?tenant=foreign")).status(), 400);
