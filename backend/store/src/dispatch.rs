@@ -157,7 +157,11 @@ fn digest(s: &str) -> bool {
 }
 impl DispatchStore {
     pub fn open(path: &Path) -> Result<Self> {
-        super::safe(path)?;
+        // SQLite's in-memory database is not a file; on Windows `:memory:` is not even a valid
+        // file name, so the symlink check must not be asked about it.
+        if path != Path::new(":memory:") {
+            super::safe(path)?;
+        }
         let db = Connection::open(path).map_err(sql)?;
         super::harden(&db)?;
         db.execute_batch(
