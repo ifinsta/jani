@@ -438,6 +438,226 @@ mod tests {
         cfg.policy_path = Some(pp);
         cfg.policy_keys = vec![key(5, "policy")];
         let engine = crate::policy::PolicyEngine::load(&cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = |path: &std::path::Path, raw: &[u8]| {
+                fs::write(path, raw).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            };
+            let mut federation = cfg.clone();
+            federation.contract_path = None;
+            federation.mcp_work_contract_digest = None;
+            federation.mcp_contract_path = None;
+            federation.mcp_delegation_path = None;
+            federation.mcp_contract_keys.clear();
+            federation.mcp_delegation_keys.clear();
+            federation.mcp_receipt_keys.clear();
+            let mut members = Vec::new();
+            for (id, seed) in [("alpha", 20u8), ("beta", 30u8)] {
+                let mut source = contract.clone();
+                source.server.id = id.into();
+                source.server.endpoint = format!("https://{id}.example.com/mcp");
+                source.server.audience = source.server.endpoint.clone();
+                source.server.receipt_key_id = format!("{id}-receipt");
+                source.signature = Some(sign(
+                    seed,
+                    &format!("{id}-contract"),
+                    &source.signing_bytes().unwrap(),
+                ));
+                let mut delegation = grant.clone();
+                delegation.server_id = id.into();
+                delegation.audience = source.server.audience.clone();
+                delegation.signature = Some(sign(
+                    seed + 1,
+                    &format!("{id}-grant"),
+                    &delegation.signing_bytes().unwrap(),
+                ));
+                let cp = root.join(format!("{id}-contract.json"));
+                let gp = root.join(format!("{id}-grant.json"));
+                let tp = root.join(format!("{id}-credential"));
+                private(&cp, &serde_json::to_vec(&source).unwrap());
+                private(&gp, &serde_json::to_vec(&delegation).unwrap());
+                private(&tp, crate::types::new_id(id).as_bytes());
+                members.push(json!({"id":id,"contract":cp,"contractDigest":source.digest().unwrap(),"delegation":gp,
+                    "delegationDigest":delegation.digest().unwrap(),"tokenFile":tp,"contractKeys":[key(seed,&format!("{id}-contract"))],
+                    "delegationKeys":[key(seed+1,&format!("{id}-grant"))],"receiptKeys":[key(seed+2,&format!("{id}-receipt"))]}));
+            }
+            let manifest = json!({"version":1,"sources":members});
+            let path = root.join("federation.json");
+            let write = |cfg: &mut Config, value: &Value| {
+                let raw = serde_json::to_vec(value).unwrap();
+                private(&path, &raw);
+                cfg.mcp_federation_path = Some(path.clone());
+                cfg.mcp_federation_digest = Some(sha256_hex(&raw));
+            };
+            write(&mut federation, &manifest);
+            let registry = crate::mcp_federation::load(&federation, &who, &engine).unwrap();
+            assert_eq!(registry.sources.len(), 2);
+            assert_ne!(
+                registry.sources[0].cfg.mcp_session_binding,
+                registry.sources[1].cfg.mcp_session_binding
+            );
+            assert_ne!(
+                registry.sources[0].cfg.mcp_token_path,
+                registry.sources[1].cfg.mcp_token_path
+            );
+            let binding = registry.binding;
+            federation.command = "mcp".into();
+            federation.sub = Some("federation-verify".into());
+            assert_eq!(
+                crate::mcp::command(&federation).unwrap()["bindingDigest"],
+                binding
+            );
+            federation.mcp_session_binding = Some(binding.clone());
+            federation.mcp_agent_only = true;
+            let governance = crate::data::Governance::new(
+                engine.data_policy(),
+                "org",
+                "human",
+                &federation.purpose,
+            );
+            let catalogue = crate::http::legacy_block_on(crate::mcp::AgentCatalogue::discover(
+                &federation,
+                &governance,
+                || std::future::ready(Ok(())),
+            ))
+            .unwrap();
+            assert!(catalogue.specs().is_empty());
+            let mut wrong_binding = federation.clone();
+            wrong_binding.mcp_session_binding = Some("a".repeat(64));
+            assert!(
+                crate::http::legacy_block_on(crate::mcp::AgentCatalogue::discover(
+                    &wrong_binding,
+                    &governance,
+                    || std::future::ready(Ok(()))
+                ))
+                .is_err()
+            );
+            for (field, value) in [
+                ("id", json!("alpha")),
+                (
+                    "contractKeys",
+                    manifest["sources"][0]["contractKeys"].clone(),
+                ),
+                ("tokenFile", manifest["sources"][0]["tokenFile"].clone()),
+                ("contractDigest", json!("f".repeat(64))),
+                ("delegationDigest", json!("e".repeat(64))),
+                ("receiptKeys", json!([key(1, "identity-alias")])),
+                ("unexpected", json!(true)),
+            ] {
+                let mut invalid = manifest.clone();
+                invalid["sources"][1][field] = value;
+                write(&mut federation, &invalid);
+                assert!(
+                    crate::mcp_federation::load(&federation, &who, &engine).is_err(),
+                    "{field}"
+                );
+            }
+            let previous = federation.mcp_federation_digest.clone();
+            write(&mut federation, &manifest);
+            let correct = federation.mcp_federation_digest.clone();
+            federation.mcp_federation_digest = previous;
+            assert!(crate::mcp_federation::load(&federation, &who, &engine).is_err());
+            federation.mcp_federation_digest = correct;
+            federation.revoked_keys.push("beta-receipt".into());
+            assert!(crate::mcp_federation::load(&federation, &who, &engine).is_err());
+            federation.revoked_keys.clear();
+            federation.state_dir = root.join("federation-state");
+            let mut store = jani_store::tasks::TaskStore::open(&federation.state_dir).unwrap();
+            let checkpoint = TaskCheckpoint {
+                tenant: who.tenant.clone(),
+                task_id: "task".into(),
+                epoch: 1,
+                status: "running".into(),
+                run_id: Some("run".into()),
+                approval_id: None,
+                principal: who.principal.clone(),
+                purpose: federation.purpose.clone(),
+                workspace: root.display().to_string(),
+                messages: vec![
+                    json!({"role":"system","content":"You are Jani in restricted public MCP mode."}),
+                    json!({"role":"user","content":"Read from both sources."}),
+                ],
+                updated_at: 0,
+            };
+            store.start_restricted_mcp(&checkpoint).unwrap();
+            store
+                .checkpoint(
+                    "org",
+                    "task",
+                    1,
+                    "running",
+                    Some("run"),
+                    None,
+                    "human",
+                    &federation.purpose,
+                    &root.display().to_string(),
+                    &checkpoint.messages,
+                )
+                .unwrap();
+            store.mcp_boundary(&checkpoint, &binding, true).unwrap();
+            federation.sub = Some("recovery-status".into());
+            assert_eq!(
+                crate::mcp::command(&federation).unwrap()["recoverable"],
+                true
+            );
+            let raw = fs::read(&path).unwrap();
+            let mut changed = raw.clone();
+            changed.push(b' ');
+            private(&path, &changed);
+            federation.mcp_federation_digest = Some(sha256_hex(&changed));
+            assert!(crate::mcp::command(&federation)
+                .unwrap_err()
+                .contains("MCP_RECOVERY_BINDING_MISMATCH"));
+            private(&path, &raw);
+            federation.mcp_federation_digest = Some(sha256_hex(&raw));
+            let resumed = store
+                .claim_restricted_mcp(
+                    "org",
+                    "task",
+                    "human",
+                    &federation.purpose,
+                    &root.display().to_string(),
+                    &binding,
+                )
+                .unwrap();
+            assert_eq!(resumed.epoch, 2);
+            assert_eq!(resumed.messages, checkpoint.messages);
+            drop(store);
+
+            // An independently signed policy grants these two fixture reads.
+            // Exercise the actual gateway preparation and durable replay fence,
+            // never transport to the example endpoints.
+            let mut value = serde_json::to_value(&policy).unwrap();
+            value["spec"]["rules"] = json!([
+                {"action":"mcp.news.read","resource":"mcp:alpha:news","effect":"read"},
+                {"action":"mcp.news.read","resource":"mcp:beta:news","effect":"read"}
+            ]);
+            let mut allowed: jani_core::policy::PolicyBundle =
+                serde_json::from_value(value).unwrap();
+            let sig = sign(5, "policy", &allowed.signing_bytes().unwrap());
+            allowed.signature = Some(jani_core::policy::PolicySignature {
+                key_id: sig.key_id,
+                value: sig.value,
+            });
+            let allowed_path = root.join("federation-policy.json");
+            private(&allowed_path, &serde_json::to_vec(&allowed).unwrap());
+            federation.policy_path = Some(allowed_path);
+            federation.state_dir = root.join("federation-preparation-state");
+            let allowed_engine = crate::policy::PolicyEngine::load(&federation).unwrap();
+            let registry = crate::mcp_federation::load(&federation, &who, &allowed_engine).unwrap();
+            for source in registry.sources {
+                let mut route = source.cfg;
+                route.sub = Some("call-agent".into());
+                route.positional = vec!["news.read".into(), "news".into()];
+                assert!(
+                    crate::mcp::reserve_test_read(&route, json!({"resource":"other"})).is_err()
+                );
+                crate::mcp::reserve_test_read(&route, json!({"resource":"news"})).unwrap();
+                assert!(crate::mcp::reserve_test_read(&route, json!({"resource":"news"})).is_err());
+            }
+        }
         use jani_core::mcp_assignment::{
             CompletionCertificate, CompletionContext, Context, Grant, SignedCompletion, SignedGrant,
         };

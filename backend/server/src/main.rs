@@ -18,6 +18,7 @@ mod lab;
 mod mcp;
 mod mcp_certification;
 mod mcp_dispatch;
+mod mcp_federation;
 mod mcp_manager;
 mod mcp_read_approval;
 mod mcp_supervisor;

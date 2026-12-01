@@ -203,6 +203,8 @@ pub struct Config {
     pub plugin_dir: Option<PathBuf>,
     pub plugin_keys: Vec<String>,
     pub mcp_contract_path: Option<PathBuf>,
+    pub mcp_federation_path: Option<PathBuf>,
+    pub mcp_federation_digest: Option<String>,
     pub mcp_contract_digest: Option<String>,
     pub mcp_work_contract_digest: Option<String>,
     pub mcp_assignment_path: Option<PathBuf>,
@@ -322,7 +324,7 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|approval-context|certification-context|certify [OPTIONS]
+  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|approval-context|certification-context|certify|federation-verify [OPTIONS]
   jani mcp dispatch-enqueue PROFILE|dispatch-once|dispatch-watch|dispatch-status --mcp-dispatch-dir DIR [OPTIONS]
   jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
@@ -356,6 +358,8 @@ OPTIONS:
   --sandbox-net POLICY    deny | loopback | host (default deny)
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
+  --mcp-federation FILE   Operator-pinned source registry (restricted reads)
+  --mcp-federation-digest SHA256  Exact registry file digest
   --mcp-contract FILE     Signed MCP governance contract
   --mcp-completion-certificate FILE  Independent signed completion certificate
   --mcp-read-approvals FILE    Bounded array of manager-signed read approvals
@@ -646,6 +650,8 @@ impl Config {
             plugin_dir: None,
             plugin_keys: Vec::new(),
             mcp_contract_path: None,
+            mcp_federation_path: None,
+            mcp_federation_digest: None,
             mcp_contract_digest: None,
             mcp_work_contract_digest: None,
             mcp_assignment_path: None,
@@ -1149,6 +1155,12 @@ impl Config {
                     cfg.plugin_dir = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
                 "--plugin-key" => cfg.plugin_keys.push(take_value(args, &mut i, a)?),
+                "--mcp-federation" => {
+                    cfg.mcp_federation_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-federation-digest" => {
+                    cfg.mcp_federation_digest = Some(take_value(args, &mut i, a)?)
+                }
                 "--mcp-contract" => {
                     cfg.mcp_contract_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
@@ -1461,14 +1473,47 @@ impl Config {
         {
             return Err("MCP_WORK_CONTRACT_REQUIRES_RESTRICTED_PROFILE".into());
         }
+        let federation = cfg.mcp_federation_path.is_some();
+        let federation_inspect = cfg.command == "mcp"
+            && matches!(
+                cfg.sub.as_deref(),
+                Some("federation-verify" | "recovery-status")
+            );
+        if federation != cfg.mcp_federation_digest.is_some()
+            || (cfg.command == "mcp"
+                && cfg.sub.as_deref() == Some("federation-verify")
+                && !federation)
+        {
+            return Err("MCP_FEDERATION_PIN_REQUIRED".into());
+        }
+        if federation
+            && (!(cfg.mcp_agent_only || federation_inspect)
+                || cfg.contract_path.is_some()
+                || cfg.mcp_assignment_path.is_some()
+                || cfg.task_id.is_none()
+                || cfg.identity_path.is_none()
+                || cfg.policy_path.is_none()
+                || cfg.mcp_contract_path.is_some()
+                || cfg.mcp_delegation_path.is_some()
+                || cfg.mcp_token_path.is_some()
+                || cfg.mcp_contract_digest.is_some()
+                || cfg.mcp_delegation_digest.is_some()
+                || !cfg.mcp_contract_keys.is_empty()
+                || !cfg.mcp_delegation_keys.is_empty()
+                || !cfg.mcp_receipt_keys.is_empty()
+                || cfg.allow_write
+                || cfg.allow_exec)
+        {
+            return Err("MCP_FEDERATION_PROFILE_INVALID".into());
+        }
         if cfg.mcp_agent_only
             && (!matches!(cfg.command.as_str(), "run" | "resume")
                 || cfg.contract_path.is_some() != cfg.mcp_work_contract_digest.is_some()
                 || cfg.task_id.is_none()
                 || cfg.identity_path.is_none()
                 || cfg.policy_path.is_none()
-                || cfg.mcp_contract_path.is_none()
-                || cfg.mcp_delegation_path.is_none()
+                || (!federation
+                    && (cfg.mcp_contract_path.is_none() || cfg.mcp_delegation_path.is_none()))
                 || cfg.allow_write
                 || cfg.allow_exec)
         {

@@ -161,6 +161,24 @@ Each dispatch-once processes at most one eligible assignment or reconciles its d
 
 Scope: single-host polling-based event intake with trusted operator launch profiles and shared protected local state. No network event receiver, authenticated external submission API, distributed lease coordination, automatic approval acquisition, automatic certification signer, or live production source interoperability is claimed. The controller inherits the trusted host environment/settings; run it under a dedicated service account with stable configuration and supervision. External signer and credentials remain outside the model.
 
+## Restricted public-read federation (07C.6A)
+
+A restricted run/resume may replace its single-source MCP options with an operator-pinned registry of two to four independently signed sources. The registry must be a private regular owner-only file (0600, absolute path; Unix ownership checks). Use stable protected parent directories.
+
+The JSON object has version:1 and sources:[...] with two to four members. Each member has id, contract, contractDigest, delegation, delegationDigest, tokenFile, contractKeys, delegationKeys, receiptKeys. Paths must be absolute, digests are lowercase SHA-256 hex, and key lists contain ID:HEX_PUBLIC_KEY specifications. Each source must have its own exact signed server ID, endpoint, audience, trust roots and private token file. Do not include raw tokens or private signing keys in the registry. The member digests are existing signed-object digests; the registry pin is SHA-256 of the exact file bytes. The registry is limited to 128 KiB and eight roots per member trust domain. Key material cannot be reused between sources or source/identity/policy/verifier domains; token file paths and current token values must differ. This profile uses the same human, tenant, task, purpose and signed organizational policy for every source.
+
+```bash
+jani mcp federation-verify --mcp-federation /trusted/sources.json --mcp-federation-digest SHA256 [IDENTITY_AND_POLICY_OPTIONS]
+jani run "Read authorized public data" --mcp-agent-only --mcp-federation /trusted/sources.json --mcp-federation-digest SHA256 [IDENTITY_AND_POLICY_OPTIONS]
+jani mcp recovery-status --mcp-federation /trusted/sources.json --mcp-federation-digest SHA256 [IDENTITY_AND_POLICY_OPTIONS]
+```
+
+Include explicit task, signed human identity and signed policy in the common options. Do not mix registry and standalone source options. Federation-verify is offline and checks every member, exact digest pins, trust separation and current authority; it returns source IDs, signed-object digests, binding and earliest expiry. It does not verify actual server availability.
+
+The restricted runtime rechecks the full registry before contacting the first source and at model/source execution boundaries. It reserves one discovery tool-call budget unit per member, then performs each live catalogue intersection sequentially and merges only verified public-read capabilities, at most 64 total. Contract-digest-qualified aliases route through an immutable per-source config, including its own delegation and credential file. Same-named resources on different sources have independent scheduling keys; same source and exact resource are serialized within each wave. Existing 32-node graph and four-wide execution bounds apply globally. Each response is verified by its own source receipt keys and labeled with the routed serverId. The invocation ledger includes source ID and audience, so the same logical read across two sources can be reserved independently while replay at either source remains fenced. All-member binding and earliest expiry protect recovery. Unknown remote effects are not replayed. Direct standalone remote calls cannot take over an admitted restricted task.
+
+Scope: restricted read-only sessions without enterprise work contracts or manager assignments. Cross-source enterprise acceptance, manager approvals, assignment federation, queued enterprise dispatch and independent multi-source certification remain next gates. Positive multi-source HTTPS execution has not been verified. The route/scheduler test uses synthetic results; signed source fixtures exercise offline authority, discovery and gateway preparation, not remote transport. Registry drift fails closed, without fallback to a changed source set.
+
 ## Server implementer checklist
 1. Expose a fixed tools/call operation approved in the signed governance contract, with closed input schema and explicit read or prepare mode.
 2. Independently verify bearer token issuer/audience/scopes, current source principal rights, field/row filters and exact resource binding.
