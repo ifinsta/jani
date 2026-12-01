@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jani organisation management</title><link rel="stylesheet" href="/cloud.css">
+<script src="/cloud/organisation/dashboard.js" defer></script></head>
+<body><main><h1>Organisation management</h1>
+<p>Read-only management. Execution is disabled in this profile.</p>
+<p id="status" role="status">Checking access…</p>
+<section id="scope" hidden><h2>Authorised scope</h2><p id="identity"></p>
+<h2>Assignments</h2><p id="tasks-status" role="status"></p>
+<table><thead><tr><th>Task</th><th>State</th><th>Agent</th><th>Epoch</th><th>Expiry (Unix)</th></tr></thead><tbody id="tasks"></tbody></table>
+<button id="tasks-next" type="button" hidden>Next assignments</button>
+<section id="directory" hidden><h2>Active departmental members</h2><p id="members-status" role="status"></p>
+<table><thead><tr><th>Principal reference</th><th>Role</th></tr></thead><tbody id="members"></tbody></table>
+<button id="members-next" type="button" hidden>Next members</button></section>
+<section id="audit" hidden><h2>Dispatch history</h2><p>Metadata only; not a consolidated journal or legal-hold export.</p><p id="events-status" role="status"></p>
+<table><thead><tr><th>Sequence</th><th>Task</th><th>Actor</th><th>Action</th><th>Epoch</th><th>Time (Unix)</th></tr></thead><tbody id="events"></tbody></table>
+<button id="events-next" type="button" hidden>Next events</button></section>
+<h2>Other enterprise capabilities</h2><p>Mission publication, shared budgets, distributed fleet, domain policy administration and verified residency are not available in this management profile.</p>
+</section></main></body></html>
