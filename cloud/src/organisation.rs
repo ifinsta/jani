@@ -158,6 +158,17 @@ impl Scope {
         }))
     }
 
+    fn missions(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
+        let principal = self.principal(person)?;
+        let rows = self.open()?.scope_missions(
+            &principal, &self.binding.tenant, &self.binding.department, after, limit,
+        ).map_err(anyhow::Error::msg)?;
+        Ok(rows.map(|rows| json!({
+            "tenant":self.binding.tenant, "department":self.binding.department,
+            "missions":rows, "executionEnabled":false
+        })))
+    }
+
     fn members(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
         let rows = self.open()?.scope_members(
@@ -289,6 +300,26 @@ pub async fn tasks(
     }
     match tokio::task::spawn_blocking(move || scope.tasks(&person, &query.after, query.limit)).await
     {
+        Ok(value) => result(value),
+        Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
+    }
+}
+
+pub async fn missions(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Query(query): Query<TaskQuery>,
+) -> Response {
+    let Some(scope) = app.organisation.clone() else {
+        return unavailable().await;
+    };
+    if person.degraded {
+        return reply(StatusCode::UNAUTHORIZED, json!({"error":"fresh_session_required"}));
+    }
+    if !(1..=100).contains(&query.limit) || (!query.after.is_empty() && !valid_id(&query.after)) {
+        return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
+    }
+    match tokio::task::spawn_blocking(move || scope.missions(&person, &query.after, query.limit)).await {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
