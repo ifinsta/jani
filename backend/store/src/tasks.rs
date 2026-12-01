@@ -97,6 +97,10 @@ impl TaskStore {
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (tenant, task_id)
             );
+            CREATE TABLE IF NOT EXISTS restricted_mcp_sessions (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL,
+                PRIMARY KEY (tenant, task_id)
+            );
             CREATE TABLE IF NOT EXISTS task_steps (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant TEXT NOT NULL,
@@ -299,6 +303,57 @@ impl TaskStore {
         Ok(turn_status)
     }
 
+    fn restricted_marker(conn: &Connection, tenant: &str, task_id: &str) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM restricted_mcp_sessions WHERE tenant=?1 AND task_id=?2)",
+            params![tenant, task_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn legacy_restricted(cp: &TaskCheckpoint) -> bool {
+        cp.messages.first().is_some_and(|m| {
+            m["role"] == "system"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("You are Jani in restricted public MCP mode."))
+        })
+    }
+
+    pub fn is_restricted_mcp(&self, tenant: &str, task_id: &str) -> Result<bool, String> {
+        Ok(Self::restricted_marker(&self.conn, tenant, task_id)?
+            || self
+                .load(tenant, task_id)?
+                .as_ref()
+                .is_some_and(Self::legacy_restricted))
+    }
+
+    /// Atomically establish a fresh restricted task and a durable mode fence.
+    /// A crash cannot turn a restricted session into an ordinary coding task.
+    pub fn start_restricted_mcp(&mut self, cp: &TaskCheckpoint) -> Result<(), String> {
+        let encoded = serde_json::to_string(&cp.messages).map_err(|e| e.to_string())?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        if Self::load_checkpoint(&tx, &cp.tenant, &cp.task_id)?.is_some()
+            || Self::restricted_marker(&tx, &cp.tenant, &cp.task_id)?
+            || Self::dispatch_owns_task(&tx, &cp.tenant, &cp.task_id, false)?
+        {
+            return Err("MCP_RESTRICTED_TASK_ALREADY_EXISTS: reconciliation required".into());
+        }
+        tx.execute(
+            "INSERT INTO restricted_mcp_sessions(tenant,task_id) VALUES(?1,?2)",
+            params![cp.tenant, cp.task_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("INSERT INTO task_sessions(tenant,task_id,epoch,status,principal,purpose,workspace,messages_json,updated_at)
+            VALUES(?1,?2,1,'ready',?3,?4,?5,?6,?7)",
+            params![cp.tenant,cp.task_id,cp.principal,cp.purpose,cp.workspace,encoded,now() as i64]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn checkpoint(
         &mut self,
@@ -330,6 +385,14 @@ impl TaskStore {
             if (epoch as i64) < cur {
                 return Err(format!("stale worker epoch {epoch} < persisted {cur}"));
             }
+        }
+        if status == "ready"
+            && (Self::restricted_marker(&tx, tenant, task_id)?
+                || Self::load_checkpoint(&tx, tenant, task_id)?
+                    .as_ref()
+                    .is_some_and(Self::legacy_restricted))
+        {
+            return Err("MCP_RESTRICTED_TASK_ALREADY_EXISTS: reconciliation required".into());
         }
         if status == "ready" && epoch == 1 && Self::dispatch_owns_task(&tx, tenant, task_id, false)?
         {
@@ -435,6 +498,9 @@ impl TaskStore {
         let Some(mut checkpoint) = Self::load_checkpoint(&tx, tenant, task_id)? else {
             return Ok(None);
         };
+        if Self::restricted_marker(&tx, tenant, task_id)? || Self::legacy_restricted(&checkpoint) {
+            return Err("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION".into());
+        }
         if checkpoint.status == "killed" {
             return Err(format!("task '{task_id}' was killed by fleet control"));
         }
@@ -741,6 +807,69 @@ impl TaskStore {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn restricted_mcp_mode_survives_restart_and_denies_ordinary_resume() {
+        let dir = crate::test_temp_dir("jani-restricted-mcp-mode");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let cp = TaskCheckpoint {
+            tenant: "tenant".into(),
+            task_id: "task".into(),
+            epoch: 1,
+            status: "ready".into(),
+            run_id: None,
+            approval_id: None,
+            principal: "human".into(),
+            purpose: "SOFTWARE_DEV".into(),
+            workspace: ".".into(),
+            messages: vec![],
+            updated_at: 0,
+        };
+        store.start_restricted_mcp(&cp).unwrap();
+        store
+            .checkpoint(
+                "tenant",
+                "task",
+                1,
+                "running",
+                Some("run"),
+                None,
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                &[],
+            )
+            .unwrap();
+        drop(store);
+        let mut store = TaskStore::open(&dir).unwrap();
+        assert!(store.is_restricted_mcp("tenant", "task").unwrap());
+        assert!(!store.is_restricted_mcp("other", "task").unwrap());
+        assert!(store.start_restricted_mcp(&cp).is_err());
+        assert!(store.claim_checkpoint("tenant", "task").is_err());
+        assert!(store
+            .checkpoint(
+                "tenant",
+                "task",
+                1,
+                "ready",
+                None,
+                None,
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                &[]
+            )
+            .is_err());
+        assert_eq!(
+            store.load("tenant", "task").unwrap().unwrap().status,
+            "running"
+        );
+        store.checkpoint("tenant","legacy",1,"ready",None,None,"human","SOFTWARE_DEV",".",&[json!({"role":"system","content":"You are Jani in restricted public MCP mode. Legacy."})]).unwrap();
+        assert!(store.is_restricted_mcp("tenant", "legacy").unwrap());
+        assert!(store.claim_checkpoint("tenant", "legacy").is_err());
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn dispatch_rolls_back_partial_claim_and_requires_exact_terminal_checkpoint() {

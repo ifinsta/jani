@@ -922,6 +922,55 @@ async fn command_inner(
     Ok(result)
 }
 
+const MAX_AGENT_BATCH: usize = 32;
+const AGENT_WAVE_WIDTH: usize = 4;
+
+struct BatchJob {
+    index: usize,
+    name: String,
+    args: Value,
+    resource: String,
+}
+
+// Preserve order for conflicting resources. Independent reads from the same
+// model reply can overlap; dependent reads belong in a later model reply.
+fn independent_waves(jobs: Vec<BatchJob>) -> Vec<Vec<BatchJob>> {
+    let mut waves = Vec::new();
+    let mut wave: Vec<BatchJob> = Vec::new();
+    for job in jobs {
+        if wave.len() == AGENT_WAVE_WIDTH || wave.iter().any(|j| j.resource == job.resource) {
+            waves.push(std::mem::take(&mut wave));
+        }
+        wave.push(job);
+    }
+    if !wave.is_empty() {
+        waves.push(wave);
+    }
+    waves
+}
+
+async fn execute_wave<F, Fut, T>(wave: Vec<BatchJob>, run: F) -> Vec<T>
+where
+    F: Fn(BatchJob) -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let mut jobs = wave.into_iter();
+    let run = &run;
+    let one = |job: Option<BatchJob>| async move {
+        match job {
+            Some(job) => Some(run(job).await),
+            None => None,
+        }
+    };
+    let (a, b, c, d) = tokio::join!(
+        one(jobs.next()),
+        one(jobs.next()),
+        one(jobs.next()),
+        one(jobs.next())
+    );
+    [a, b, c, d].into_iter().flatten().collect()
+}
+
 /// Registry constructed only from this process's verified live catalogue.
 pub(crate) struct AgentCatalogue {
     pins: (String, String),
@@ -1028,6 +1077,99 @@ impl AgentCatalogue {
         cfg.sub = Some("discover-agent-live".into());
         let value = command_inner(&cfg, None, guard).await?;
         Self::from_verified(&value, governance)
+    }
+
+    pub(crate) fn validate_batch(&self, calls: &[Value]) -> JResult<()> {
+        self.require_current()?;
+        if calls.len() > MAX_AGENT_BATCH {
+            return Err("MCP_AGENT_BATCH_LIMIT".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for call in calls {
+            let id = call["id"]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 256)
+                .ok_or("MCP_AGENT_CALL_ID_INVALID")?;
+            if !ids.insert(id) {
+                return Err("MCP_AGENT_DUPLICATE_CALL_ID".into());
+            }
+            if !call["function"]["name"].as_str().is_some_and(|name| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            }) {
+                return Err("MCP_AGENT_TOOL_NAME_INVALID".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn invoke_batch(
+        &self,
+        cfg: &Config,
+        calls: &[Value],
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+        authority: jani_core::authority::AuthorityWindow,
+        guard: impl Fn() -> JResult<()>,
+    ) -> JResult<Vec<Value>> {
+        self.validate_batch(calls)?;
+        let denied =
+            || json!({"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"});
+        let mut results = vec![denied(); calls.len()];
+        let mut jobs = Vec::new();
+        for (index, call) in calls.iter().enumerate() {
+            let name = call["function"]["name"].as_str().unwrap_or_default();
+            let Some((_, spec)) = self.entries.get(name) else {
+                continue;
+            };
+            let Some(raw) = call["function"]["arguments"]
+                .as_str()
+                .filter(|s| s.len() as u64 <= MAX_ARGS)
+            else {
+                continue;
+            };
+            let Ok(args) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            if jani_core::schema::validate(&args, &spec["function"]["parameters"]).is_err() {
+                continue;
+            }
+            let Some(resource) = args["resource"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            jobs.push(BatchJob {
+                index,
+                name: name.into(),
+                args,
+                resource,
+            });
+        }
+        let guard = &guard;
+        for wave in independent_waves(jobs) {
+            tokio::task::block_in_place(guard)?;
+            self.require_current()?;
+            let outcomes = execute_wave(wave, |job| async move {
+                let result = async {
+                    let _permit = crate::broker::admit(cancelled, authority).await?;
+                    tokio::task::block_in_place(guard)?;
+                    self.invoke(cfg, &job.name, job.args, guard).await
+                }
+                .await;
+                (job.index, result)
+            })
+            .await;
+            tokio::task::block_in_place(guard)?;
+            self.require_current()?;
+            for (index, result) in outcomes {
+                results[index] = match result {
+                    Ok(value) => json!({"status":crate::types::tool_status::OK,"data":value}),
+                    Err(_) => denied(),
+                };
+            }
+        }
+        Ok(results)
     }
 
     pub(crate) async fn invoke(
@@ -1335,6 +1477,164 @@ mod tests {
         assert!(parse_reply("{\"id\":\"no\"}", "application/json", &id).is_err());
     }
     /// Local transport fixture; only the private transport helper accepts this
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_mcp_wave_overlaps_and_preserves_order() {
+        let jobs = ["a", "b", "a", "c", "d", "e", "f", "g"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, resource)| BatchJob {
+                index,
+                name: "read".into(),
+                args: json!({"resource":resource}),
+                resource: resource.into(),
+            })
+            .collect();
+        let waves = independent_waves(jobs);
+        assert_eq!(
+            waves.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![2, 4, 2]
+        );
+        let mut output = Vec::new();
+        for wave in waves {
+            let barrier = tokio::sync::Barrier::new(wave.len());
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                execute_wave(wave, |job| {
+                    let barrier = &barrier;
+                    async move {
+                        // A sequential executor cannot reach this barrier.
+                        barrier.wait().await;
+                        tokio::time::sleep(Duration::from_millis(10 - job.index as u64)).await;
+                        job.index
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            output.extend(result);
+        }
+        assert_eq!(output, (0..8).collect::<Vec<_>>());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_wave_overlaps_real_http_transport_and_matches_rpc_ids() {
+        use std::io::{BufRead, BufReader};
+        use std::time::Instant;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut pending = Vec::new();
+            while pending.len() < AGENT_WAVE_WIDTH {
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "requests did not overlap");
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            len = value.trim().parse().unwrap();
+                        }
+                    }
+                }
+                let mut data = vec![0; len];
+                reader.read_exact(&mut data).unwrap();
+                let req: Value = serde_json::from_slice(&data).unwrap();
+                assert_eq!(req["method"], "tools/call");
+                pending.push((stream, req));
+            }
+            // Nothing is returned until every request has arrived; reverse replies.
+            for (mut stream, req) in pending.into_iter().rev() {
+                let body=json!({"jsonrpc":"2.0","id":req["id"],"result":{"resource":req["params"]["resource"]}}).to_string();
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let client = rpc_client().unwrap();
+        let jobs = (0..AGENT_WAVE_WIDTH)
+            .map(|index| BatchJob {
+                index,
+                name: "read".into(),
+                args: json!({"resource":format!("r{index}")}),
+                resource: format!("r{index}"),
+            })
+            .collect();
+        let replies = tokio::time::timeout(
+            Duration::from_secs(8),
+            execute_wave(jobs, |job| {
+                let client = &client;
+                let endpoint = &endpoint;
+                async move {
+                    let id = json!(job.index);
+                    let body =
+                        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":job.args});
+                    post_rpc(
+                        client,
+                        endpoint,
+                        "fixture-token",
+                        "tools/call",
+                        Some(&job.name),
+                        &body,
+                        &id,
+                    )
+                    .await
+                    .unwrap()
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        server.join().unwrap();
+        for (index, reply) in replies.iter().enumerate() {
+            assert_eq!(reply["id"], json!(index));
+            assert_eq!(reply["result"]["resource"], format!("r{index}"));
+        }
+    }
+
+    #[test]
+    fn agent_batch_rejects_duplicate_ids_and_oversize_before_dispatch() {
+        let catalogue = AgentCatalogue {
+            pins: ("a".into(), "b".into()),
+            expires_at: now_unix() + 60,
+            entries: Default::default(),
+        };
+        let call =
+            |i| json!({"id":format!("call-{i}"),"function":{"name":"read","arguments":"{}"}});
+        assert!(catalogue.validate_batch(&[call(1), call(2)]).is_ok());
+        assert_eq!(
+            catalogue.validate_batch(&[call(1), call(1)]).unwrap_err(),
+            "MCP_AGENT_DUPLICATE_CALL_ID"
+        );
+        assert_eq!(
+            catalogue
+                .validate_batch(&(0..33).map(call).collect::<Vec<_>>())
+                .unwrap_err(),
+            "MCP_AGENT_BATCH_LIMIT"
+        );
+        assert!(catalogue
+            .validate_batch(&[json!({"function":{"name":"read"}})])
+            .is_err());
+    }
+
     #[test]
     fn agent_registry_rejects_nonpublic_offline_expired_and_forged_tools() {
         let policy = jani_core::policy::DataPolicySpec {
