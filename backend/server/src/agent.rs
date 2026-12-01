@@ -370,7 +370,9 @@ impl Session {
         };
         let restricted = tasks.is_restricted_mcp(&identity.tenant, &task_id)?;
         let mcp_binding = if cfg.mcp_agent_only {
-            Some(crate::mcp::recovery_binding(cfg, &identity, &policy)?)
+            let binding = crate::mcp::recovery_binding(cfg, &identity, &policy)?;
+            crate::mcp_supervisor::require_expected_binding(&binding)?;
+            Some(binding)
         } else {
             None
         };
@@ -387,7 +389,7 @@ impl Session {
                 )?;
             }
             Some(
-                tasks.claim_restricted_mcp(
+                tasks.claim_restricted_mcp_expected(
                     &identity.tenant,
                     &task_id,
                     &identity.principal,
@@ -396,6 +398,7 @@ impl Session {
                     mcp_binding
                         .as_deref()
                         .ok_or("MCP_RECOVERY_BINDING_MISSING")?,
+                    crate::mcp_supervisor::expected_epoch()?,
                 )?,
             )
         } else {
