@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MAX_ATTEMPTS: u64 = 6;
+/// Internal sentinel emitted only after a trusted HTTP 429 response.
+pub(crate) const RATE_LIMITED: &str = "MODEL_PROVIDER_RATE_LIMITED";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_STREAM_BLOCKS: usize = 64;
 const MAX_MODEL_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -182,6 +184,7 @@ pub struct ChatModel {
     protocol: ModelProtocol,
     max_output_tokens: usize,
     authority: AuthorityWindow,
+    strict_attempt: bool,
 }
 
 impl ChatModel {
@@ -216,7 +219,13 @@ impl ChatModel {
             protocol: choice.protocol,
             max_output_tokens: choice.max_output_tokens,
             authority,
+            strict_attempt: false,
         })
+    }
+
+    pub fn strict_attempt(mut self) -> Self {
+        self.strict_attempt = true;
+        self
     }
 
     async fn send(
@@ -293,7 +302,7 @@ impl ChatModel {
             attempt += 1;
             let resp = match self.send(&request, cancelled).await {
                 Ok(resp) => resp,
-                Err(_) if attempt < MAX_ATTEMPTS => {
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
                     pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
@@ -303,10 +312,14 @@ impl ChatModel {
                 }
             };
             let status = resp.status();
+            if self.strict_attempt && status.as_u16() == 429 {
+                ensure_active(cancelled)?;
+                return Err(RATE_LIMITED.into());
+            }
             let body = match read_response_text(resp, cancelled, AuthorityWindow::default()).await {
                 Ok(body) => body,
                 Err(_error) if is_cancelled(cancelled) => return Err("MODEL_CANCELLED".into()),
-                Err(_) if attempt < MAX_ATTEMPTS => {
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
                     pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
@@ -331,7 +344,7 @@ impl ChatModel {
                         ensure_active(cancelled)?;
                         return Ok(reply);
                     }
-                    Err(_) if attempt < MAX_ATTEMPTS => {
+                    Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
                         pause_before_retry(attempt, cancelled, self.authority).await?;
                         continue;
                     }
@@ -342,7 +355,7 @@ impl ChatModel {
                 }
             }
             let retryable = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
-            if retryable && attempt < MAX_ATTEMPTS {
+            if retryable && !self.strict_attempt && attempt < MAX_ATTEMPTS {
                 pause_before_retry(attempt, cancelled, self.authority).await?;
                 continue;
             }
@@ -391,7 +404,7 @@ impl ChatModel {
             attempt += 1;
             let resp = match self.send(&request, cancelled).await {
                 Ok(resp) => resp,
-                Err(_) if attempt < MAX_ATTEMPTS => {
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
                     pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
@@ -401,6 +414,10 @@ impl ChatModel {
                 }
             };
             let status = resp.status();
+            if self.strict_attempt && status.as_u16() == 429 {
+                ensure_active(cancelled)?;
+                return Err(RATE_LIMITED.into());
+            }
             if status.is_success() {
                 let mut emitted = false;
                 let outcome = {
@@ -438,7 +455,7 @@ impl ChatModel {
                     Err(_error) if is_cancelled(cancelled) => {
                         return Err("MODEL_CANCELLED".into());
                     }
-                    Err(_) if !emitted && attempt < MAX_ATTEMPTS => {
+                    Err(_) if !emitted && !self.strict_attempt && attempt < MAX_ATTEMPTS => {
                         pause_before_retry(attempt, cancelled, self.authority).await?;
                         continue;
                     }
@@ -455,7 +472,7 @@ impl ChatModel {
             let body = match read_response_text(resp, cancelled, AuthorityWindow::default()).await {
                 Ok(body) => body,
                 Err(_error) if is_cancelled(cancelled) => return Err("MODEL_CANCELLED".into()),
-                Err(_) if attempt < MAX_ATTEMPTS => {
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
                     pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
@@ -467,7 +484,7 @@ impl ChatModel {
             };
             ensure_active(cancelled)?;
             let retryable = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
-            if retryable && attempt < MAX_ATTEMPTS {
+            if retryable && !self.strict_attempt && attempt < MAX_ATTEMPTS {
                 pause_before_retry(attempt, cancelled, self.authority).await?;
                 continue;
             }
@@ -1583,6 +1600,7 @@ mod tests {
             key: "dummy-key".into(),
             protocol: crate::types::ModelProtocol::OpenAi,
             max_output_tokens: 128,
+            strict_attempt: false,
         };
         let error = model
             .complete_with(&[], &[], "auto", Some(&cancelled))
@@ -1604,6 +1622,7 @@ mod tests {
             key: "fixture-key".into(),
             protocol: crate::types::ModelProtocol::OpenAi,
             max_output_tokens: 128,
+            strict_attempt: false,
         }
     }
 

@@ -21,6 +21,7 @@ mod mirror;
 mod model;
 mod native;
 mod plugins;
+mod provider;
 mod repl;
 mod sandbox;
 mod skills;

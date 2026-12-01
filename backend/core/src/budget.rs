@@ -228,6 +228,30 @@ impl BudgetLedger {
         res
     }
 
+    /// Re-read durable usage before admission, including before a fallback.
+    pub fn refresh_model_budget(&mut self) -> Result<(), String> {
+        self.lock
+            .lock()
+            .map_err(|e| format!("cannot lock budget ledger: {e}"))?;
+        let result = (|| {
+            self.reload_locked()?;
+            self.check_model_budget()
+        })();
+        let _ = self.lock.unlock();
+        result
+    }
+
+    /// Operator-declared fallback price must not exceed the rates used by this
+    /// task's ledger. These rates are a configured estimate, not a billing API.
+    pub fn check_provider_price(&self, input: f64, output: f64) -> Result<(), String> {
+        valid_non_negative_f64(input, "fallback input rate")?;
+        valid_non_negative_f64(output, "fallback output rate")?;
+        if input > self.usd_per_1k_input || output > self.usd_per_1k_output {
+            return Err("fallback price exceeds the task's configured accounting rates".into());
+        }
+        Ok(())
+    }
+
     pub fn check_model_budget(&self) -> Result<(), String> {
         self.check_deadline()?;
         if let Some(max) = self.max_usd {

@@ -932,6 +932,8 @@ fn overview(shared: &Shared) -> JResult<Value> {
             "endpointHost": host,
             "protocol": cfg.protocol.as_str(),
             "keyConfigured": cfg.api_key.is_some(),
+            "providerHealth": crate::provider::Provider::for_choice(&crate::config::ModelChoice::from_config(cfg))
+                .and_then(|provider| provider.snapshot()).unwrap_or_else(|_| json!({"available": false})),
             "profile": cfg.model_profile,
             "profiles": cfg.model_choices.iter().map(|c| json!({"label": c.label, "model": c.model})).collect::<Vec<_>>(),
         },
