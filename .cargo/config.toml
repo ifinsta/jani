@@ -1,0 +1,4 @@
+# Windows gives the main thread a 1 MiB stack; the jani CLI overflowed it in `work run` (debug builds).
+# Linux and macOS default to 8 MiB, so give MSVC builds the same.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]
