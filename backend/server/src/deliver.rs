@@ -458,7 +458,7 @@ pub fn deliver(
     spec: &Spec,
     consent: Option<SharedConsent>,
 ) -> JResult<Delivery> {
-    deliver_with_guard(cfg, catalog, spec, consent, &|| Ok(()))
+    deliver_with_guard(cfg, catalog, spec, consent, &|| Ok(()), false)
 }
 
 pub(crate) fn deliver_with_guard(
@@ -467,6 +467,7 @@ pub(crate) fn deliver_with_guard(
     spec: &Spec,
     consent: Option<SharedConsent>,
     check_claim: &dyn Fn() -> JResult<()>,
+    finalization_only: bool,
 ) -> JResult<Delivery> {
     let never_cancelled = AtomicBool::new(false);
     let cancel = spec.cancel.as_deref().unwrap_or(&never_cancelled);
@@ -474,7 +475,7 @@ pub(crate) fn deliver_with_guard(
         ensure_active(cancel)?;
         check_claim()
     };
-    ensure_active(cancel)?;
+    check_finalization()?;
     let id = spec
         .id
         .clone()
@@ -485,6 +486,9 @@ pub(crate) fn deliver_with_guard(
         .map(|generation| completion::load(cfg, &report_dir, &id, generation, spec.resume))
         .transpose()?
         .flatten();
+    if finalization_only && saved.is_none() {
+        return Err("sealed finalization missing; refusing to restart agent work".into());
+    }
     if saved.as_ref().is_some_and(completion::Saved::linked)
         && (!report_dir.join("tree").is_dir() || !report_dir.join("workspace.json").is_file())
     {
@@ -556,7 +560,7 @@ pub(crate) fn deliver_with_guard(
     let mut question: Option<(String, Vec<String>)> = None;
     for round in 0..=spec.repair_rounds {
         rounds = round + 1;
-        ensure_active(cancel)?;
+        check_finalization()?;
         match agent.run_turn_cancellable(&prompt, cancel) {
             Ok(text) => answer = text,
             Err(e) => {
@@ -573,7 +577,7 @@ pub(crate) fn deliver_with_guard(
         }
         let mut results = Vec::with_capacity(spec.accept.len());
         for argv in &spec.accept {
-            ensure_active(cancel)?;
+            check_finalization()?;
             let check = run_check(&run_cfg, round + 1, argv);
             record(
                 &mut journal,

@@ -180,8 +180,10 @@ impl McpContract {
         if self.operations.is_empty() || self.operations.len() > 128 {
             return Err("CONTRACT_OPERATIONS_INVALID".into());
         }
+        let mut tools = std::collections::BTreeSet::new();
         for (name, operation) in &self.operations {
-            if !identifier(name)
+            if !tools.insert(&operation.tool)
+                || !identifier(name)
                 || !identifier(&operation.tool)
                 || operation.required_roles.is_empty()
                 || operation.required_entitlements.is_empty()
@@ -254,12 +256,19 @@ impl Delegation {
             || self.entitlements.is_empty()
             || self.resources.is_empty()
             || self.operations.is_empty()
+            || [
+                self.roles.len(),
+                self.entitlements.len(),
+                self.resources.len(),
+                self.operations.len(),
+            ]
+            .iter()
+            .any(|count| *count > 128)
             || self.roles.iter().any(|x| !identifier(x))
             || self.entitlements.iter().any(|x| !identifier(x))
-            || self
-                .resources
-                .iter()
-                .any(|x| x.is_empty() || x.len() > 180 || x.contains('*'))
+            || self.resources.iter().any(|x| {
+                x.is_empty() || x.len() > 180 || x.contains('*') || x.chars().any(char::is_control)
+            })
             || self.operations.iter().any(|x| !identifier(x))
         {
             return Err("DELEGATION_ENTITLEMENT_PROOF_MISSING".into());
@@ -289,47 +298,88 @@ fn schema_is_closed(value: &Value, depth: usize) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
     };
-    if obj.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "type"
-                | "properties"
-                | "required"
-                | "additionalProperties"
-                | "items"
-                | "enum"
-                | "minimum"
-                | "maximum"
-        )
-    }) {
+    let Some(kind) = obj.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    let allowed = match kind {
+        "object" => &[
+            "type",
+            "properties",
+            "required",
+            "additionalProperties",
+            "enum",
+        ][..],
+        "array" => &["type", "items", "enum"][..],
+        "integer" | "number" => &["type", "minimum", "maximum", "enum"][..],
+        "string" | "boolean" | "null" => &["type", "enum"][..],
+        _ => return false,
+    };
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
         return false;
     }
-    if let Some(properties) = obj.get("properties") {
-        let Some(props) = properties.as_object() else {
+    if let Some(values) = obj.get("enum") {
+        let Some(values) = values.as_array() else {
             return false;
         };
-        if props.len() > 64 || props.values().any(|v| !schema_is_closed(v, depth + 1)) {
+        if values.is_empty() || values.len() > 128 {
             return false;
         }
-    }
-    if let Some(items) = obj.get("items") {
-        if !schema_is_closed(items, depth + 1) {
-            return false;
-        }
-    }
-    if let Some(required) = obj.get("required") {
-        if required
-            .as_array()
-            .is_none_or(|r| r.iter().any(|v| !v.is_string()))
+        let mut typed = value.clone();
+        typed.as_object_mut().unwrap().remove("enum");
+        if values
+            .iter()
+            .any(|v| jani_core::schema::validate(v, &typed).is_err())
         {
             return false;
         }
     }
-    if obj
-        .get("additionalProperties")
-        .is_some_and(|v| v != &Value::Bool(false))
-    {
-        return false;
+    match kind {
+        "object" => {
+            let Some(props) = obj.get("properties").and_then(Value::as_object) else {
+                return false;
+            };
+            if obj.get("additionalProperties") != Some(&Value::Bool(false))
+                || props.len() > 64
+                || props.values().any(|v| !schema_is_closed(v, depth + 1))
+            {
+                return false;
+            }
+            if let Some(required) = obj.get("required") {
+                let Some(required) = required.as_array() else {
+                    return false;
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                if required.iter().any(|v| {
+                    v.as_str()
+                        .is_none_or(|s| !props.contains_key(s) || !seen.insert(s))
+                }) {
+                    return false;
+                }
+            }
+        }
+        "array"
+            if !obj
+                .get("items")
+                .is_some_and(|v| schema_is_closed(v, depth + 1)) =>
+        {
+            return false;
+        }
+        "integer" | "number" => {
+            for name in ["minimum", "maximum"] {
+                if obj.get(name).is_some_and(|v| v.as_f64().is_none()) {
+                    return false;
+                }
+            }
+            if let (Some(min), Some(max)) = (
+                obj.get("minimum").and_then(Value::as_f64),
+                obj.get("maximum").and_then(Value::as_f64),
+            ) {
+                if min > max {
+                    return false;
+                }
+            }
+        }
+        _ => {}
     }
     true
 }
@@ -339,6 +389,118 @@ fn identifier(s: &str) -> bool {
         && s.len() <= 96
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
+}
+
+/// A signed-contract-derived catalogue entry, not an invocation grant.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredCapability {
+    pub operation: String,
+    pub tool: String,
+    pub mode: Mode,
+    pub input_schema: Value,
+    pub resources: Vec<String>,
+    pub max_request_classification: Classification,
+    pub max_response_classification: Classification,
+    pub version: String,
+}
+
+/// Discover only delegated operations and exact resources. The caller must
+/// supply its current policy filter; authorization of actual arguments and
+/// response receipts is still required at invocation. No network is involved.
+pub fn discover(
+    contract: &McpContract,
+    delegation: &Delegation,
+    context: &Context<'_>,
+    mut permits: impl FnMut(&str, Mode, &str) -> bool,
+) -> Result<Vec<DiscoveredCapability>, String> {
+    contract.verify(context.contract_keys)?;
+    delegation.verify(context, &contract.server)?;
+    let version = contract.digest()?;
+    let mut entries = Vec::new();
+    for (name, spec) in &contract.operations {
+        if spec.mode == Mode::UserCommit
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+            || !delegation.operations.contains(name)
+            || !spec
+                .required_roles
+                .iter()
+                .any(|role| delegation.roles.contains(role))
+            || !spec
+                .required_entitlements
+                .iter()
+                .all(|ent| delegation.entitlements.contains(ent))
+        {
+            continue;
+        }
+        let resource_schema = &spec.input_schema["properties"]["resource"];
+        let mut resources: Vec<String> = delegation
+            .resources
+            .iter()
+            .filter(|resource| {
+                jani_core::schema::validate(&json!(resource), resource_schema).is_ok()
+            })
+            .filter(|resource| permits(name, spec.mode, resource))
+            .cloned()
+            .collect();
+        resources.sort();
+        resources.dedup();
+        if resources.is_empty() {
+            continue;
+        }
+        // Do not disclose schema enum values for resources outside this grant.
+        // Resource enumeration is narrowed without altering other signed fields.
+        // Object-level enum constraints may themselves contain resources; such
+        // schemas are supported for invocation but not exposed by discovery.
+        if spec.input_schema.get("enum").is_some() {
+            continue;
+        }
+        let mut schema = spec.input_schema.clone();
+        schema["properties"]["resource"]["enum"] = json!(resources);
+        entries.push(DiscoveredCapability {
+            operation: name.clone(),
+            tool: spec.tool.clone(),
+            mode: spec.mode,
+            input_schema: schema,
+            resources,
+            max_request_classification: spec
+                .max_request_classification
+                .min(delegation.max_classification),
+            max_response_classification: spec
+                .max_response_classification
+                .min(delegation.max_classification),
+            version: version.clone(),
+        });
+    }
+    Ok(entries)
+}
+
+/// The initial model-facing profile never grants prepare, commit or nonpublic
+/// operations, even when a delegation has a narrower classification ceiling.
+impl Operation {
+    pub fn is_public_read(&self) -> bool {
+        self.mode == Mode::Read
+            && self.max_request_classification == Classification::Public
+            && self.max_response_classification == Classification::Public
+    }
+}
+
+/// Discovery only. Actual invocation must revalidate authority and arguments.
+pub fn discover_public_read_agent(
+    contract: &McpContract,
+    delegation: &Delegation,
+    context: &Context<'_>,
+    mut permits: impl FnMut(&str, Mode, &str) -> bool,
+) -> Result<Vec<DiscoveredCapability>, String> {
+    discover(contract, delegation, context, |name, mode, resource| {
+        contract
+            .operations
+            .get(name)
+            .is_some_and(Operation::is_public_read)
+            && permits(name, mode, resource)
+    })
 }
 
 /// Only exact resources are supported in v1; wildcard authorization belongs to
@@ -392,7 +554,11 @@ pub fn authorize(
     if object.get("resource").and_then(Value::as_str) != Some(resource) {
         return Err("CONTRACT_RESOURCE_ARGUMENT_MISMATCH".into());
     }
-    if resource.is_empty() || resource.len() > 180 || resource.contains('*') {
+    if resource.is_empty()
+        || resource.len() > 180
+        || resource.contains('*')
+        || resource.chars().any(char::is_control)
+    {
         return Err("CONTRACT_RESOURCE_INVALID".into());
     }
     let mut call = AuthorizedCall {
@@ -663,6 +829,41 @@ mod tests {
             Classification::Internal,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn contract_rejects_tool_alias_between_read_and_user_commit() {
+        let (mut contract, _) = sample();
+        let commit_tool = contract.operations["records.update"].tool.clone();
+        contract
+            .operations
+            .get_mut("organization.news.read")
+            .unwrap()
+            .tool = commit_tool;
+        resign_contract(&mut contract);
+        assert!(contract.verify(&trust(0x11, "contract")).is_err());
+    }
+
+    #[test]
+    fn strict_schema_rejects_untyped_nested_and_malformed_constraints() {
+        for schema in [
+            json!({}),
+            json!({"type":"object","properties":{}}),
+            json!({"type":"object","properties":{"nested":{}},"additionalProperties":false}),
+            json!({"type":"array"}),
+            json!({"type":"string","enum":"not-an-array"}),
+            json!({"type":"integer","minimum":"1"}),
+            json!({"type":"integer","minimum":10,"maximum":1}),
+            json!({"type":"object","properties":{},"additionalProperties":false,"required":["unknown"]}),
+        ] {
+            assert!(!schema_is_closed(&schema, 0), "{schema}");
+        }
+        let valid = json!({"type":"object","properties":{"nested":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer","minimum":1}},"required":["n"],"additionalProperties":false}}},"required":["nested"],"additionalProperties":false});
+        assert!(schema_is_closed(&valid, 0));
+        assert!(jani_core::schema::validate(&json!({"nested":[{"n":1}]}), &valid).is_ok());
+        assert!(
+            jani_core::schema::validate(&json!({"nested":[{"n":1,"extra":true}]}), &valid).is_err()
+        );
     }
 
     #[test]
@@ -999,5 +1200,134 @@ mod tests {
         assert!(
             verify_response(&c, &d, &call, &response, &trust(0x44, "mcp-server"), 200).is_err()
         );
+    }
+    #[test]
+    fn discovery_filters_grants_policy_resources_and_commit_operations() {
+        let (mut contract, mut grant) = sample();
+        grant.operations.push("records.update".into());
+        grant.roles.push("admin".into());
+        grant.entitlements.push("records.update".into());
+        grant.resources.push("organization:news".into());
+        contract
+            .operations
+            .get_mut("organization.news.read")
+            .unwrap()
+            .input_schema["properties"]["resource"]["enum"] =
+            json!(["organization:news", "not-delegated"]);
+        resign_contract(&mut contract);
+        resign_delegation(&mut grant);
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let context = ctx(&c, &d);
+        let entries = discover(&contract, &grant, &context, |name, _, resource| {
+            name == "organization.news.read" && resource == "organization:news"
+        })
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].resources, ["organization:news"]);
+        assert_eq!(
+            entries[0].input_schema["properties"]["resource"]["enum"],
+            json!(["organization:news"])
+        );
+        assert_eq!(entries[0].version, contract.digest().unwrap());
+        assert!(!serde_json::to_string(&entries)
+            .unwrap()
+            .contains("not-delegated"));
+        let all = discover(&contract, &grant, &context, |_, _, _| true).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|entry| entry.mode != Mode::UserCommit));
+        grant.entitlements.retain(|ent| ent != "news.read");
+        resign_delegation(&mut grant);
+        assert_eq!(
+            discover(&contract, &grant, &context, |_, _, _| true)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn public_agent_discovery_excludes_nonpublic_and_mutating_operations() {
+        let (mut contract, mut grant) = sample();
+        for spec in contract.operations.values_mut() {
+            spec.max_request_classification = Classification::Public;
+            spec.max_response_classification = Classification::Public;
+        }
+        grant.operations.push("records.update".into());
+        grant.roles.push("admin".into());
+        grant.entitlements.push("records.update".into());
+        resign_contract(&mut contract);
+        resign_delegation(&mut grant);
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let context = ctx(&c, &d);
+        let entries = discover_public_read_agent(&contract, &grant, &context, |name, mode, _| {
+            assert_eq!(mode, Mode::Read);
+            assert_eq!(name, "organization.news.read");
+            true
+        })
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].operation, "organization.news.read");
+        assert!(
+            discover_public_read_agent(&contract, &grant, &context, |_, _, _| false)
+                .unwrap()
+                .is_empty()
+        );
+        grant.max_classification = Classification::Public;
+        resign_delegation(&mut grant);
+        for (request, response) in [
+            (Classification::Internal, Classification::Public),
+            (Classification::Public, Classification::Internal),
+        ] {
+            let spec = contract
+                .operations
+                .get_mut("organization.news.read")
+                .unwrap();
+            spec.max_request_classification = request;
+            spec.max_response_classification = response;
+            resign_contract(&mut contract);
+            assert!(
+                discover_public_read_agent(&contract, &grant, &context, |_, _, _| true)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn public_agent_discovery_requires_current_signed_authority() {
+        let (mut contract, mut grant) = sample();
+        let spec = contract
+            .operations
+            .get_mut("organization.news.read")
+            .unwrap();
+        spec.max_request_classification = Classification::Public;
+        spec.max_response_classification = Classification::Public;
+        resign_contract(&mut contract);
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let mut context = ctx(&c, &d);
+        context.now = grant.expires_at;
+        assert!(discover_public_read_agent(&contract, &grant, &context, |_, _, _| true).is_err());
+        context = ctx(&c, &d);
+        grant.resources.push("tampered".into());
+        assert!(discover_public_read_agent(&contract, &grant, &context, |_, _, _| true).is_err());
+    }
+
+    #[test]
+    fn discovery_refuses_expired_foreign_and_tampered_signed_inputs() {
+        let (contract, mut grant) = sample();
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let mut context = ctx(&c, &d);
+        context.now = grant.expires_at;
+        assert!(discover(&contract, &grant, &context, |_, _, _| true).is_err());
+        context = ctx(&c, &d);
+        context.tenant = "other";
+        assert!(discover(&contract, &grant, &context, |_, _, _| true).is_err());
+        context = ctx(&c, &d);
+        grant.resources.push("tampered".into());
+        assert!(discover(&contract, &grant, &context, |_, _, _| true).is_err());
     }
 }

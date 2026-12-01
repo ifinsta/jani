@@ -81,13 +81,20 @@ pub fn activate(
         opts.mode(0o600);
     }
     let mut file = opts.open(&tmp).map_err(|e| e.to_string())?;
-    file.write_all(&encoded).map_err(|e| e.to_string())?;
-    let _ = file.sync_all();
+    if let Err(e) = file.write_all(&encoded).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     drop(file);
     fs::rename(&tmp, &path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e.to_string()
     })?;
+    #[cfg(unix)]
+    fs::File::open(state_dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| format!("cannot synchronize kill switch directory: {e}"))?;
     Ok(rec)
 }
 

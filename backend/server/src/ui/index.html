@@ -1497,9 +1497,9 @@ function mdBlocks(lines,env,tight){
   return out;
 }
 function md(src,opt){
-  src=String(src==null?'':src).replace(/\r\n?/g,'\n');
+  src=String(src==null?'':src).replace(/\r\n?/g,'\n').replace(/[\u0001\u0002]/g,'\uFFFD');
   if(src.length>MDX.max)return '<pre class="mdplain">'+esc(src)+'</pre>';
-  var env={refs:{},fns:{},order:[],pre:'m'+((opt&&opt.id)||0)+'-'};
+  var env={refs:Object.create(null),fns:Object.create(null),order:[],pre:'m'+((opt&&opt.id)||0)+'-'};
   var lines=src.split('\n'),keep=[],inFence=false,fm;
   for(var i=0;i<lines.length;i++){
     var l=lines[i];
@@ -1630,7 +1630,7 @@ function exportRun(id,kind){
     var R=m.R,nonce=(document.querySelector('script[nonce]')||{}).nonce||'';
     if(kind==='report'){
       var html=rptHtml(R,nonce);
-      if(w){w.document.open();w.document.write(html);w.document.close();try{w.opener=null}catch(e){}toast('Report opened in a new tab. Use Print or save as PDF there.')}
+      if(w){try{w.opener=null}catch(e){}w.document.open();w.document.write(html);w.document.close();toast('Report opened in a new tab. Use Print or save as PDF there.')}
       else{saveBlob(rptName(id)+'-report.html',html,'text/html');toast('Saved the report. Open it and choose Print, then Save as PDF.')}
     }else if(kind==='md'){saveBlob(rptName(id)+'-report.md',rptMd(R),'text/markdown');toast('Saved the Markdown report')}
     else if(kind==='csv'){saveBlob(rptName(id)+'-timeline.csv',rptCsv(R),'text/csv');toast('Saved the spreadsheet')}

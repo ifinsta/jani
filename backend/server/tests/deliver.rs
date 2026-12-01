@@ -28,11 +28,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> String {
 
 /// A git repository with a bug and a test that catches it.
 fn fixture() -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("jani-deliver-{}-{stamp:x}", std::process::id()));
+    let dir = support::unique_temp_dir("jani-deliver");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("calc.py"), BUGGY).unwrap();
     std::fs::write(dir.join("test_calc.py"), TEST).unwrap();

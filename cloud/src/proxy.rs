@@ -32,6 +32,9 @@ pub fn allowed_path(path: &str) -> bool {
     (path == "/" || path.starts_with("/api/"))
         && !path.contains("..")
         && !path.contains("//")
+        && !path.contains('%')
+        && !path.split('/').any(|segment| segment == ".")
+        && !path.chars().any(char::is_control)
         && !path.contains('\\')
 }
 
@@ -69,12 +72,21 @@ const FORWARD_RESPONSE: [HeaderName; 6] = [
 
 async fn call(
     socket: &Path,
+    expected_uid: Option<u32>,
     request: hyper::Request<Full<Bytes>>,
 ) -> Result<(StatusCode, HeaderMap, Bytes), String> {
     let work = async {
         let stream = UnixStream::connect(socket)
             .await
             .map_err(|e| format!("connect: {e}"))?;
+        if let Some(uid) = expected_uid {
+            let peer = stream
+                .peer_cred()
+                .map_err(|_| "cannot verify workspace peer identity".to_string())?;
+            if peer.uid() != uid {
+                return Err("workspace peer identity mismatch".to_string());
+            }
+        }
         let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|e| format!("handshake: {e}"))?;
@@ -149,9 +161,6 @@ pub async fn forward(app: &App, sub: &str, req: Request) -> Response {
             out = out.header(name, v);
         }
     }
-    if parts.uri.path() == "/api/consent" && !app.allow_consent_proxy {
-        return forbidden("direct command consent via cloud proxy is disabled");
-    }
     if parts.method == Method::POST {
         out = out.header(header::ORIGIN, format!("http://{WORKSPACE_HOST}"));
     }
@@ -166,7 +175,8 @@ pub async fn forward(app: &App, sub: &str, req: Request) -> Response {
         )
             .into_response();
     };
-    let (status, headers, body) = match call(&endpoint.socket, request).await {
+    let (status, headers, body) = match call(&endpoint.socket, endpoint.expected_uid, request).await
+    {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, "workspace did not answer");
@@ -204,6 +214,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adversarial_encoded_path_matrix() {
+        let mut cases = 0;
+        for byte in 0..=255u8 {
+            for path in [
+                format!("/api/%{byte:02x}/overview"),
+                format!("/api/overview/%{byte:02x}"),
+            ] {
+                assert!(!allowed_path(&path), "{path}");
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 512);
+        println!("adversarial proxy path matrix: {cases} cases");
+    }
+
+    #[test]
     fn only_the_page_and_the_api_are_forwarded() {
         for ok in ["/", "/api/overview", "/api/session"] {
             assert!(allowed_path(ok), "{ok}");
@@ -213,6 +239,11 @@ mod tests {
             "/cloud/stop",
             "/etc/passwd",
             "/api/../x",
+            "/api/./x",
+            "/api/%2e%2e/x",
+            "/api/a%2fb",
+            "/api/%252e",
+            "/api/%00",
             "//api/x",
             "/apix",
             "/api\\x",

@@ -70,7 +70,7 @@ struct Rule {
 pub enum Request<'a> {
     Read { path: &'a str, directory: bool },
     Write { path: &'a str },
-    Command { line: String },
+    Command { argv: Vec<String> },
 }
 
 impl Request<'_> {
@@ -161,7 +161,11 @@ impl Policy {
             return Verdict::Unrestricted;
         };
 
-        if let Some(rule) = self.ask.iter().find(|rule| rule.matches(request)) {
+        if let Some(rule) = self
+            .ask
+            .iter()
+            .find(|rule| rule.matches_restrictive(request))
+        {
             return Verdict::Ask {
                 rule: rule.raw.clone(),
             };
@@ -283,6 +287,13 @@ impl Rule {
         self.matches_with_ancestors(request, false)
     }
 
+    fn matches_restrictive(&self, request: &Request<'_>) -> bool {
+        if let (Category::Bash, Request::Command { argv }) = (self.category, request) {
+            return command_matches_argv(&self.pattern, argv, true);
+        }
+        self.matches(request)
+    }
+
     fn matches_with_ancestors(&self, request: &Request<'_>, ancestor_rules: bool) -> bool {
         match (self.category, request) {
             (Category::Read, Request::Read { path, directory }) => {
@@ -291,7 +302,9 @@ impl Rule {
             (Category::Write, Request::Write { path }) => {
                 path_matches(&self.pattern, path, false, false)
             }
-            (Category::Bash, Request::Command { line }) => command_matches(&self.pattern, line),
+            (Category::Bash, Request::Command { argv }) => {
+                command_matches_argv(&self.pattern, argv, ancestor_rules)
+            }
             _ => false,
         }
     }
@@ -350,25 +363,73 @@ fn path_matches(pattern: &str, path: &str, directory: bool, ancestor_rules: bool
     false
 }
 
-fn command_matches(pattern: &str, line: &str) -> bool {
+/// Patterns are matched against individual argv elements, never a reconstructed
+/// command line. A standalone run of stars spans zero or more arguments.
+/// Restrictive rules also match long options with attached values and trailing
+/// arguments after a final option, without widening grants.
+fn command_matches_argv(pattern: &str, argv: &[String], restrictive: bool) -> bool {
+    if argv.is_empty() {
+        return false;
+    }
     if pattern == "*" {
         return true;
     }
-    // Claude accepts both `Bash(cargo test:*)` and `Bash(cargo test *)` as a
-    // prefix grant. Match the command itself too, so `cargo test` is covered by
-    // a rule that names its arguments.
-    if let Some(prefix) = pattern
+    let colon_prefix = pattern
         .strip_suffix(":*")
         .or_else(|| pattern.strip_suffix(" *"))
-    {
-        let prefix = prefix.trim_end();
-        if !prefix.contains('*') {
-            return line == prefix
-                || line.starts_with(&format!("{prefix} "))
-                || line.starts_with(&format!("{prefix}:"));
-        }
+        .is_some_and(|prefix| !prefix.contains('*'));
+    let (pattern, colon_suffix) = pattern
+        .strip_suffix(":*")
+        .map_or((pattern, false), |prefix| (prefix, true));
+    let mut tokens: Vec<&str> = pattern.split_whitespace().collect();
+    if colon_suffix {
+        tokens.push("*");
     }
-    glob_match_command(pattern, line)
+    if restrictive && tokens.last().is_some_and(|token| token.starts_with("--")) {
+        tokens.push("*");
+    }
+    let mut states = vec![false; argv.len() + 1];
+    states[0] = true;
+    for (index, token) in tokens.iter().enumerate() {
+        let mut next = vec![false; argv.len() + 1];
+        if token.bytes().all(|byte| byte == b'*') {
+            let mut reachable = false;
+            for (j, state) in states.iter().enumerate() {
+                reachable |= *state;
+                next[j] = reachable;
+            }
+        } else {
+            for (j, arg) in argv.iter().enumerate() {
+                if !states[j] {
+                    continue;
+                }
+                let attached_option = restrictive
+                    && token.starts_with("--")
+                    && arg
+                        .strip_prefix(*token)
+                        .is_some_and(|suffix| suffix.starts_with('='));
+                let colon_match = colon_prefix
+                    && index + 2 == tokens.len()
+                    && arg
+                        .strip_prefix(*token)
+                        .is_some_and(|suffix| suffix.starts_with(':'));
+                if glob_match_command(token, arg) || attached_option || colon_match {
+                    next[j + 1] = true;
+                }
+            }
+        }
+        states = next;
+    }
+    states[argv.len()]
+}
+
+#[cfg(test)]
+fn command_matches(pattern: &str, line: &str) -> bool {
+    let argv = line
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    command_matches_argv(pattern, &argv, false)
 }
 
 #[cfg(test)]
@@ -398,7 +459,7 @@ mod tests {
 
     fn command(line: &str) -> Request<'static> {
         Request::Command {
-            line: line.to_string(),
+            argv: line.split_whitespace().map(str::to_owned).collect(),
         }
     }
 
@@ -672,6 +733,75 @@ mod tests {
             policy.check(Some(&command("git push origin/main")), Effect::Control),
             Verdict::Allow
         );
+    }
+
+    #[test]
+    fn adversarial_argv_option_matrix() {
+        let policy = policy(
+            Mode::Default,
+            &["Bash(git *)"],
+            &["Bash(git * --force-with-lease)"],
+            &["Bash(git * --force)"],
+        );
+        let mut cases = 0;
+        for before in 0..16 {
+            for after in 0..16 {
+                for option in ["--force", "--force=true"] {
+                    let mut argv = vec!["git".to_owned(), "push".to_owned()];
+                    argv.extend((0..before).map(|i| format!("before-{i}")));
+                    argv.push(option.to_owned());
+                    argv.extend((0..after).map(|i| format!("after-{i}")));
+                    let req = Request::Command { argv };
+                    assert!(
+                        matches!(
+                            policy.check(Some(&req), Effect::Control),
+                            Verdict::Deny { .. }
+                        ),
+                        "{before}/{after}/{option}"
+                    );
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 512);
+        println!("adversarial argv matrix: {cases} cases");
+    }
+
+    #[test]
+    fn argv_boundaries_and_restrictive_option_matching() {
+        let policy = policy(
+            Mode::Default,
+            &["Bash(git *)", "Bash(echo hello world)"],
+            &["Bash(git * --force-with-lease)"],
+            &["Bash(git * --force)"],
+        );
+        for argv in [
+            vec!["git", "push", "--force", "origin"],
+            vec!["git", "--force", "push", "origin"],
+            vec!["git", "push", "--force=true"],
+        ] {
+            let req = Request::Command {
+                argv: argv.into_iter().map(str::to_owned).collect(),
+            };
+            assert!(matches!(
+                policy.check(Some(&req), Effect::Control),
+                Verdict::Deny { .. }
+            ));
+        }
+        let req = Request::Command {
+            argv: vec!["echo".into(), "hello world".into()],
+        };
+        assert!(matches!(
+            policy.check(Some(&req), Effect::Control),
+            Verdict::Deny { .. }
+        ));
+        let req = Request::Command {
+            argv: vec!["git".into(), "push".into(), "--force-with-lease=ref".into()],
+        };
+        assert!(matches!(
+            policy.check(Some(&req), Effect::Control),
+            Verdict::Ask { .. }
+        ));
     }
 
     #[test]
