@@ -476,6 +476,82 @@ fn require_live_authority(
     Ok(())
 }
 
+fn binding_digest(
+    cfg: &Config,
+    who: &identity::VerifiedIdentity,
+    policy: &PolicyEngine,
+    contract: &McpContract,
+    grant: &Delegation,
+) -> JResult<String> {
+    if !who.verified || who.subject_type != "human" {
+        return Err("MCP_RECOVERY_IDENTITY_REQUIRED".into());
+    }
+    let bundle = policy
+        .effective
+        .bundle
+        .as_ref()
+        .ok_or("MCP_RECOVERY_POLICY_REQUIRED")?;
+    let value = json!({
+        "policy":sha256_hex(&bundle.signing_bytes()?),
+        "contract":contract.digest()?,"delegation":grant.digest()?,
+        "tenant":who.tenant,"principal":who.principal,"issuer":who.issuer,"subject":who.subject_type,
+        "roles":who.roles,"groups":who.groups,"approvals":who.approval_scopes,"identityExpiry":who.expires_at,
+        "purpose":cfg.purpose,"agent":cfg.mcp_agent,"mode":cfg.mode.as_str(),
+        "identityKeys":cfg.identity_keys,"policyKeys":cfg.policy_keys,"contractKeys":cfg.mcp_contract_keys,
+        "delegationKeys":cfg.mcp_delegation_keys,"receiptKeys":cfg.mcp_receipt_keys,"revoked":cfg.revoked_keys,
+    });
+    Ok(sha256_hex(&jani_core::crypto::canonical_json(&value)?))
+}
+
+pub(crate) fn recovery_binding(
+    cfg: &Config,
+    who: &identity::VerifiedIdentity,
+    policy: &PolicyEngine,
+) -> JResult<String> {
+    let contract: McpContract = serde_json::from_value(json_file(
+        cfg.mcp_contract_path.as_deref().ok_or("CONTRACT_MISSING")?,
+        MAX_JSON,
+    )?)
+    .map_err(|_| "CONTRACT_MALFORMED")?;
+    let grant: Delegation = serde_json::from_value(json_file(
+        cfg.mcp_delegation_path
+            .as_deref()
+            .ok_or("ENTITLEMENT_PROOF_MISSING")?,
+        MAX_JSON,
+    )?)
+    .map_err(|_| "DELEGATION_MALFORMED")?;
+    let ctx = Context {
+        tenant: &who.tenant,
+        initiator: &who.principal,
+        agent: &cfg.mcp_agent,
+        task_id: cfg.task_id.as_deref().ok_or("AUTH_CONTEXT_MISSING")?,
+        purpose: &cfg.purpose,
+        now: now_unix(),
+        contract_keys: &cfg.mcp_contract_keys,
+        delegation_keys: &cfg.mcp_delegation_keys,
+    };
+    contract.verify(ctx.contract_keys)?;
+    grant.verify(&ctx, &contract.server)?;
+    verify_signing_domains(cfg, &contract, &grant)?;
+    require_live_authority(cfg, who, &grant)?;
+    binding_digest(cfg, who, policy, &contract, &grant)
+}
+
+fn enforce_session_binding(
+    cfg: &Config,
+    who: &identity::VerifiedIdentity,
+    policy: &PolicyEngine,
+    contract: &McpContract,
+    grant: &Delegation,
+) -> JResult<()> {
+    if let Some(pin) = &cfg.mcp_session_binding {
+        if &binding_digest(cfg, who, policy, contract, grant)? != pin {
+            return Err("MCP_RECOVERY_BINDING_MISMATCH".into());
+        }
+    }
+    Ok(())
+}
+
 fn invocation_key(contract: &McpContract, call: &jani_mcp::AuthorizedCall) -> JResult<String> {
     // Exclude renewable credentials, agent labels and contract revisions:
     // rotating those cannot reset a logical task's exact request fence.
@@ -677,6 +753,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             | "call"
             | "call-agent"
             | "validate-response"
+            | "recovery-status"
     ) {
         return Err("CONTRACT_UNSUPPORTED_OPERATION".into());
     }
@@ -732,6 +809,31 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         return Err("MCP_DELEGATION_VERSION_MISMATCH".into());
     }
 
+    if sub == "recovery-status" {
+        require_live_authority(cfg, &identity, &delegation)?;
+        let engine = PolicyEngine::load(cfg)?;
+        engine
+            .authority_window(Some(&identity))
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        let binding = binding_digest(cfg, &identity, &engine, &contract, &delegation)?;
+        let store = jani_store::tasks::TaskStore::open(&cfg.state_dir)?;
+        let result = store.restricted_mcp_recovery_status(
+            &identity.tenant,
+            task_id,
+            &identity.principal,
+            &cfg.purpose,
+            &cfg.root.display().to_string(),
+            &binding,
+        )?;
+        audit(
+            cfg,
+            "mcp.recovery.status",
+            true,
+            "MCP_RECOVERY_STATUS_INSPECTED",
+        )?;
+        return Ok(Prepared::Immediate(result));
+    }
     if sub == "verify" {
         return Ok(Prepared::Immediate(json!({
             "valid":true,"server":contract.server.id,"operations":contract.operations.keys().collect::<Vec<_>>(),
@@ -745,6 +847,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     ) {
         require_live_authority(cfg, &identity, &delegation)?;
         let engine = PolicyEngine::load(cfg)?;
+        enforce_session_binding(cfg, &identity, &engine, &contract, &delegation)?;
         engine
             .authority_window(Some(&identity))
             .require_current()
@@ -913,6 +1016,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         )?,
     };
     let engine = PolicyEngine::load(cfg)?;
+    enforce_session_binding(cfg, &identity, &engine, &contract, &delegation)?;
     let policy_authority = engine.authority_window(Some(&identity));
     policy_authority
         .require_current()
