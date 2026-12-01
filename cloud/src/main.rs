@@ -8,7 +8,10 @@ mod approvals;
 mod auth;
 mod cgroup;
 mod egress;
+mod intake;
+mod organisation;
 mod proxy;
+mod secure_fs;
 mod workspace;
 
 use anyhow::{Context, Result};
@@ -24,6 +27,7 @@ use cgroup::{Limits, Mode};
 use serde::Deserialize;
 use serde_json::json;
 use siwi::{Config, MemoryStore, Siwi};
+use siwi_axum::SensitiveSiwiUser;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use workspace::{Failure, Manager, NetMode, Sandbox, Settings};
 
@@ -32,8 +36,9 @@ pub struct App {
     /// Exact origin of the registered redirect URI; the only Origin we accept.
     pub origin: String,
     pub tenant: String,
+    pub organisation: Option<organisation::Scope>,
     pub allow_consent_proxy: bool,
-    pub intake_token: Option<String>,
+    pub inbox_dir: Option<PathBuf>,
     pub approvers: approvals::Approvers,
     pub profiles: approvals::Profiles,
     pub data_dir: PathBuf,
@@ -117,6 +122,8 @@ fn settings_from_env() -> Result<Settings> {
         template: std::env::var("JANI_CLOUD_TEMPLATE").ok().map(PathBuf::from),
         settings_file: std::env::var("JANI_CLOUD_SETTINGS").ok().map(PathBuf::from),
         max_active: number("JANI_CLOUD_MAX_ACTIVE", 8)? as usize,
+        max_waiting: usize::try_from(number("JANI_CLOUD_MAX_WAITING", 0)?)
+            .context("JANI_CLOUD_MAX_WAITING is too large")?,
         idle_ttl: Duration::from_secs(number("JANI_CLOUD_IDLE_SECONDS", 1800)?),
         sandbox,
         uid_base: match std::env::var("JANI_CLOUD_UID_BASE") {
@@ -160,6 +167,35 @@ fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("decide-approval") {
         return approvals::helper(&args[2..]);
     }
+    if args.get(1).map(String::as_str) == Some("org-admin") {
+        if args.len() != 3 || !is_root() {
+            anyhow::bail!("org-admin requires root and one operation: enroll, disable or offboard");
+        }
+        use std::io::Read;
+        let config = Config::from_env()?;
+        let settings = settings_from_env()?;
+        let data = &settings.data_dir;
+        std::fs::create_dir_all(data)?;
+        secure_fs::control_dir(data, false)?;
+        let data = std::fs::canonicalize(data)?;
+        let _lock = organisation::instance_lock(&data)?;
+        let tenant = std::env::var("JANI_CLOUD_TENANT").context("explicit tenant required")?;
+        let department =
+            std::env::var("JANI_CLOUD_DEPARTMENT").context("explicit department required")?;
+        let scope = organisation::Scope::configure(
+            &data,
+            &tenant,
+            &department,
+            &config.issuer,
+            &config.client_id,
+        )?;
+        let mut input = Vec::new();
+        std::io::stdin()
+            .take(16 * 1024 + 1)
+            .read_to_end(&mut input)?;
+        println!("{}", organisation::administer(&scope, &args[2], &input)?);
+        return Ok(());
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -197,17 +233,47 @@ async fn run() -> Result<()> {
         .init();
     let config = Config::from_env()?;
     let origin = config.redirect_uri.origin().ascii_serialization();
-    let settings = settings_from_env()?;
+    let mut settings = settings_from_env()?;
     let plan = settings.plan(is_root())?;
+    let production = match std::env::var("JANI_CLOUD_PROFILE").as_deref() {
+        Ok("production") => true,
+        Ok("development") | Err(_) => false,
+        Ok(_) => anyhow::bail!("JANI_CLOUD_PROFILE must be production or development"),
+    };
+    if production {
+        settings.require_production(&plan)?;
+        if !config.secure_cookies() {
+            anyhow::bail!("production requires secure SIWI cookies");
+        }
+        if std::env::var("JANI_CLOUD_ALLOW_CONSENT").as_deref() == Ok("1") {
+            anyhow::bail!("production forbids direct command consent");
+        }
+    } else {
+        tracing::warn!("development isolation profile; not a production deployment");
+    }
     std::fs::create_dir_all(&settings.data_dir)?;
+    secure_fs::control_dir(&settings.data_dir, false)?;
+    settings.data_dir = std::fs::canonicalize(&settings.data_dir)?;
+    for name in ["users", "run"] {
+        secure_fs::control_dir(&settings.data_dir.join(name), false)?;
+    }
+    for name in ["uids", "profiles", "over-quota", "audit"] {
+        secure_fs::control_dir(&settings.data_dir.join(name), true)?;
+    }
     let _instance_lock = {
+        use std::os::unix::fs::OpenOptionsExt;
         let lock_file = std::fs::OpenOptions::new()
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(settings.data_dir.join(".lock"))
             .context("cannot open jani-cloud startup lock")?;
+        if !lock_file.metadata()?.is_file() {
+            anyhow::bail!("startup lock must be a regular file");
+        }
         lock_file
             .try_lock()
             .context("another jani-cloud instance already owns data_dir")?;
@@ -219,6 +285,7 @@ async fn run() -> Result<()> {
         isolated_network = plan.isolated_net,
         egress_allow = %plan.egress.describe(),
         max_active = settings.max_active,
+        max_waiting = settings.max_waiting,
         "workspace isolation"
     );
     for note in &plan.notes {
@@ -232,6 +299,36 @@ async fn run() -> Result<()> {
         Err(_) => {
             tracing::warn!("IFINSTA_REDIS_URL not set: sessions live in memory and end when the gateway restarts");
             Arc::new(MemoryStore::new())
+        }
+    };
+    let department = match std::env::var("JANI_CLOUD_DEPARTMENT") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let organisation = match department {
+        Some(department) => {
+            let tenant = std::env::var("JANI_CLOUD_TENANT")
+                .context("managed scope requires an explicit tenant")?;
+            if settings.uid_base.is_none() || !is_root() {
+                anyhow::bail!("managed scope requires dedicated Unix UIDs and a root gateway");
+            }
+            Some(organisation::Scope::configure(
+                &settings.data_dir,
+                &tenant,
+                &department,
+                &config.issuer,
+                &config.client_id,
+            )?)
+        }
+        None => {
+            if production || std::fs::symlink_metadata(settings.data_dir.join("management")).is_ok()
+            {
+                anyhow::bail!(
+                    "production and existing managed data roots require an explicit department"
+                );
+            }
+            None
         }
     };
     let siwi = Arc::new(Siwi::new(config, store)?);
@@ -272,16 +369,25 @@ async fn run() -> Result<()> {
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| jani_core::config::defaults::TENANT.into());
     let allow_consent_proxy = std::env::var("JANI_CLOUD_ALLOW_CONSENT").as_deref() == Ok("1");
-    let intake_token = std::env::var("JANI_CLOUD_INTAKE_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    if std::env::var_os("JANI_CLOUD_INTAKE_TOKEN").is_some() {
+        tracing::warn!("legacy intake token is retired and is not used");
+    }
+    if !matches!(jani_core::kill::is_killed(&data_dir, &tenant), Ok(None)) {
+        manager.halt();
+        tracing::warn!("workspace admission is halted by persisted or unreadable stop state");
+    }
+    let inbox_dir = if organisation.is_some() {
+        None
+    } else {
+        intake::configure(&data_dir, uid_isolation)?
+    };
     let app = Arc::new(App {
         manager,
         origin,
         tenant,
+        organisation,
         allow_consent_proxy,
-        intake_token,
+        inbox_dir,
         approvers,
         profiles,
         data_dir,
@@ -327,6 +433,36 @@ async fn shutdown_signal() {
 }
 
 fn router(state: AppState) -> Router {
+    if state.app.organisation.is_some() {
+        // Explicit allowlist. All other HTTP paths, including legacy worker
+        // proxy, approvals, intake and stop/reset, are denied before routing.
+        return Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route("/cloud.css", get(asset_css))
+            .route("/cloud.js", get(asset_js))
+            .route("/", get(organisation::root))
+            .route("/cloud/identity", get(organisation::identity))
+            .route("/cloud/organisation", get(organisation::summary))
+            .route("/cloud/organisation/tasks", get(organisation::tasks))
+            .route("/cloud/organisation/missions", get(organisation::missions))
+            .route(
+                "/cloud/organisation/missionAdmin",
+                get(organisation::mission_admin_list).post(organisation::mission_change),
+            )
+            .route(
+                "/cloud/organisation/missionHistory",
+                get(organisation::mission_history),
+            )
+            .route("/cloud/organisation/members", get(organisation::members))
+            .route("/cloud/organisation/events", get(organisation::events))
+            .route(
+                "/cloud/organisation/dashboard.js",
+                get(organisation::dashboard_script),
+            )
+            .merge(siwi_axum::routes(state.siwi.clone()))
+            .fallback(organisation::unavailable)
+            .with_state(state);
+    }
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/cloud.css", get(asset_css))
@@ -338,7 +474,7 @@ fn router(state: AppState) -> Router {
         .route("/cloud/approvals", get(approvals_list))
         .route("/cloud/approvals/decide", post(approvals_decide))
         .route("/cloud/kill-switch", post(kill_switch))
-        .route("/cloud/intake", post(intake_webhook))
+        .route("/cloud/intake", post(intake::submit).get(intake::list))
         .route("/cloud/approver", get(approver_page))
         .route(
             "/cloud-approver.js",
@@ -461,6 +597,26 @@ async fn gateway(
             Redirect::to("/").into_response()
         };
     };
+    if app.manager.is_halted()
+        || !matches!(
+            jani_core::kill::is_killed(&app.data_dir, &app.tenant),
+            Ok(None)
+        )
+    {
+        app.manager.halt_and_stop().await;
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "workspace_admission_halted"})),
+        )
+            .into_response();
+    }
+    if user.degraded && req.method() != axum::http::Method::GET {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "fresh_session_required"})),
+        )
+            .into_response();
+    }
     app.profiles.record(&workspace::user_key(&user.sub), &user);
     proxy::forward(&app, &user.sub, req).await
 }
@@ -484,6 +640,31 @@ pub fn failure_response(f: &Failure, html: bool) -> Response {
             Json(json!({"error": "workspace_unavailable", "message": "All workspaces are busy. Try again in a moment."})),
         )
             .into_response(),
+        Failure::Queued { position } => {
+            let mut response = if html {
+                headers(
+                    Html(format!(
+                        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workspace queue</title><link rel=\"stylesheet\" href=\"/cloud.css\"></head><body><main class=\"c-cloud\"><div><h1>Waiting for a workspace</h1><p>Queue position: {position}. No task has started.</p><p><a href=\"/\">Check again</a> within two minutes to keep your place.</p></div></main></body></html>"
+                    ))
+                    .into_response(),
+                    None,
+                )
+                .with_status(StatusCode::SERVICE_UNAVAILABLE)
+            } else {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "workspace_queued", "position": position, "message": "Waiting for a workspace. No task has started."})),
+                )
+                    .into_response()
+            };
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
         Failure::Start(_) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({"error": "workspace_unavailable", "message": "Your workspace could not start. Try again shortly."})),
@@ -532,7 +713,7 @@ const status = document.getElementById("status");
 document.getElementById("reset").addEventListener("click", async () => {
   status.textContent = "Deleting…";
   const r = await fetch("/cloud/reset", { method: "POST", credentials: "same-origin", headers: { "x-siwi": "1", "content-type": "application/json" }, body: "{}" });
-  if (r.ok) location.reload(); else status.textContent = "Could not delete (" + r.status + "). Try again.";
+  if (r.ok) location.reload(); else if (r.status === 503) status.textContent = "Isolated maintenance is required. Contact your workspace administrator."; else status.textContent = "Could not delete (" + r.status + ").";
 });
 "#;
 
@@ -546,6 +727,13 @@ async fn storage(State(app): State<Arc<App>>, user: Person) -> Response {
 async fn reset(State(app): State<Arc<App>>, user: Person, req: Request) -> Response {
     if let Err(why) = proxy::same_origin(&app, req.headers()) {
         return proxy::forbidden(why);
+    }
+    if app.uid_isolation {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "isolated_maintenance_required"})),
+        )
+            .into_response();
     }
     match app.manager.reset(&user.sub).await {
         Ok(()) => Json(json!({"ok": true})).into_response(),
@@ -579,10 +767,16 @@ async fn me(State(app): State<Arc<App>>, person: Person) -> Response {
     let approver = app.approvers.is_approver(&person);
     let pending = if approver {
         let me = workspace::user_key(&person.sub);
-        approvals::list_pending(&app.data_dir, &app.profiles, &me)
-            .iter()
-            .filter(|v| v["own"] == false)
-            .count()
+        approvals::list_pending(
+            &app.data_dir,
+            &app.profiles,
+            &me,
+            &app.tenant,
+            app.uid_isolation,
+        )
+        .iter()
+        .filter(|v| v["own"] == false)
+        .count()
     } else {
         0
     };
@@ -602,21 +796,40 @@ async fn approvals_list(State(app): State<Arc<App>>, person: Person) -> Response
         return not_an_approver();
     }
     let me = workspace::user_key(&person.sub);
-    Json(json!({"pending": approvals::list_pending(&app.data_dir, &app.profiles, &me)}))
-        .into_response()
+    headers(
+        Json(json!({"pending": approvals::list_pending(&app.data_dir, &app.profiles, &me, &app.tenant, app.uid_isolation)})).into_response(),
+        None,
+    )
 }
 
 async fn approvals_decide(
     State(app): State<Arc<App>>,
     person: Person,
+    sensitive: SensitiveSiwiUser,
     headers: axum::http::HeaderMap,
     Json(body): Json<DecideBody>,
 ) -> Response {
-    if person.degraded || !app.approvers.is_approver(&person) {
+    if person.degraded || sensitive.user().sub != person.sub || !app.approvers.is_approver(&person)
+    {
         return not_an_approver();
     }
     if let Err(why) = proxy::same_origin(&app, &headers) {
         return proxy::forbidden(why);
+    }
+    if app.manager.is_halted()
+        || !matches!(
+            jani_core::kill::is_killed(&app.data_dir, &app.tenant),
+            Ok(None)
+        )
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "workspace_admission_halted"})),
+        )
+            .into_response();
+    }
+    if body.user == workspace::user_key(&person.sub) {
+        return (StatusCode::CONFLICT, Json(json!({"error": "refused", "message": "separation of duties: requester cannot decide their own approval"}))).into_response();
     }
     match approvals::decide(
         &app.data_dir,
@@ -624,17 +837,15 @@ async fn approvals_decide(
         app.uid_isolation,
         &app.tenant,
         &person,
-        &body.user,
-        &body.id,
+        (&body.user, &body.id),
         body.approve,
     )
     .await
     {
         Ok(result) => Json(result).into_response(),
-        // The store's own words (separation of duties, expired, wrong role) are the useful ones.
-        Err(e) => (
+        Err(_) => (
             StatusCode::CONFLICT,
-            Json(json!({"error": "refused", "message": format!("{e:#}")})),
+            Json(json!({"error": "refused", "message": "Approval refused or requires reconciliation."})),
         )
             .into_response(),
     }
@@ -678,8 +889,9 @@ if (killBtn) {
     if (!killArmed) { killArmed = true; killBtn.textContent = "Confirm fleet kill switch"; return; }
     killArmed = false; killBtn.textContent = "Activate org kill switch"; status.textContent = "Stopping fleet…";
     const res = await fetch("/cloud/kill-switch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-siwi": "1" }, body: JSON.stringify({ reason: "approver console trigger" }) });
+    if (res.status === 401) { location.assign("/siwi/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2Fcloud%2Fapprover"); return; }
     const out = await res.json().catch(() => ({}));
-    status.textContent = res.ok ? ("Kill switch active. Stopped " + (out.stopped || 0) + " workspaces.") : (out.message || "Refused (" + res.status + ").");
+    status.textContent = res.ok ? ("Gateway halted. Stopped " + (out.stopped || 0) + " tracked workspaces; reconciliation required.") : (out.message || "Stop incomplete (" + res.status + ").");
   });
 }
 async function load() {
@@ -698,7 +910,7 @@ async function load() {
     cell(mono(a.capability));
     const ctx = (a.taskContext && a.taskContext.purpose ? a.taskContext.purpose : a.taskId) + " | " + (a.verification ? (a.verification.passed ? "verified" : "failed-checks") : "unverified");
     cell(ctx);
-    cell(mono(a.resourcePreview || a.resource));
+    cell(mono(a.resourcePreview || "[unavailable]"));
     cell(a.risk);
     cell(when(a.expiresAt));
     const actions = cell();
@@ -715,6 +927,7 @@ async function load() {
           if (!mine) { armed = { key, approve }; load(); return; }
           armed = null; status.textContent = "Recording…";
           const res = await fetch("/cloud/approvals/decide", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-siwi": "1" }, body: JSON.stringify({ user: a.user, id: a.approvalId, approve }) });
+          if (res.status === 401) { location.assign("/siwi/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2Fcloud%2Fapprover"); return; }
           const out = await res.json().catch(() => ({}));
           status.textContent = res.ok ? (approve ? "Approved." : "Rejected.") : (out.message || "Refused (" + res.status + ").");
           load();
@@ -736,11 +949,17 @@ struct KillSwitchBody {
     reason: Option<String>,
 }
 
-async fn kill_switch(State(app): State<Arc<App>>, person: Person, req: Request) -> Response {
+async fn kill_switch(
+    State(app): State<Arc<App>>,
+    person: Person,
+    sensitive: SensitiveSiwiUser,
+    req: Request,
+) -> Response {
     if let Err(why) = proxy::same_origin(&app, req.headers()) {
         return proxy::forbidden(why);
     }
-    if person.degraded || !app.approvers.is_approver(&person) {
+    if person.degraded || sensitive.user().sub != person.sub || !app.approvers.is_approver(&person)
+    {
         return not_an_approver();
     }
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
@@ -753,234 +972,64 @@ async fn kill_switch(State(app): State<Arc<App>>, person: Person, req: Request) 
                 .into_response()
         }
     };
-    let parsed: KillSwitchBody =
-        serde_json::from_slice(&body_bytes).unwrap_or(KillSwitchBody { reason: None });
+    let Ok(parsed) = serde_json::from_slice::<KillSwitchBody>(&body_bytes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid stop request"})),
+        )
+            .into_response();
+    };
     let reason = parsed
         .reason
         .as_deref()
         .unwrap_or("cloud approver emergency kill switch");
-    if let Err(e) = jani_core::kill::activate(&app.data_dir, Some(&app.tenant), &person.sub, reason)
-    {
-        tracing::error!(error = %e, "kill switch activation failed");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "kill_switch_failed"})),
-        )
-            .into_response();
-    }
-    let mut killed_tasks = 0usize;
-    if let Ok(entries) = std::fs::read_dir(app.data_dir.join("users")) {
-        for entry in entries.flatten() {
-            let key = entry.file_name().to_string_lossy().into_owned();
-            if workspace::user_key(&key) != key && !key.chars().all(|c| c.is_ascii_hexdigit()) {
-                continue;
+    // Refuse new admission even if the durable marker cannot be written.
+    app.manager.halt();
+    let persisted =
+        match jani_core::kill::activate(&app.data_dir, Some(&app.tenant), &person.sub, reason) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::error!(error = %e, "kill switch persistence failed");
+                false
             }
-            let st = entry.path().join("state");
-            if st.is_dir() {
-                let _ = jani_core::kill::activate(&st, Some(&app.tenant), &person.sub, reason);
-                if let Ok(mut store) = jani_store::tasks::TaskStore::open(&st) {
-                    killed_tasks += store.kill_tenant(&app.tenant).unwrap_or(0);
-                }
-            }
-        }
-    }
-    let stopped = app.manager.stop_all().await;
-    Json(json!({
-        "ok": true,
-        "stopped": stopped,
-        "killedTasks": killed_tasks,
-    }))
-    .into_response()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IntakeBody {
-    user: String,
-    source: String,
-    event: String,
-    reference: String,
-    delivery_id: String,
-    #[serde(default)]
-    prompt: Option<String>,
-}
-
-fn constant_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let len = ab.len().max(bb.len());
-    let mut diff = ab.len() ^ bb.len();
-    for i in 0..len {
-        diff |= usize::from(ab.get(i).copied().unwrap_or(0) ^ bb.get(i).copied().unwrap_or(0));
-    }
-    diff == 0
-}
-
-async fn intake_webhook(
-    State(app): State<Arc<App>>,
-    MaybePerson(person): MaybePerson,
-    req: Request,
-) -> Response {
-    let authorized_by_token = match (
-        app.intake_token.as_deref(),
-        req.headers()
-            .get("x-jani-intake-token")
-            .and_then(|v| v.to_str().ok()),
-    ) {
-        (Some(expected), Some(presented)) => constant_eq(expected, presented),
-        _ => false,
+        };
+    let (stopped, failed) = app.manager.halt_and_stop().await;
+    // Do not traverse or mutate worker-owned directories as the gateway.
+    // Local child termination is not proof of external effect containment.
+    let status = if persisted && failed == 0 {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
     };
-    let authorized_by_person = person.as_ref().is_some_and(|p| !p.degraded);
-    if !authorized_by_token && !authorized_by_person {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "intake requires valid X-Jani-Intake-Token or fresh session"})),
-        )
-            .into_response();
-    }
-    if authorized_by_person && !authorized_by_token {
-        if let Err(why) = proxy::same_origin(&app, req.headers()) {
-            return proxy::forbidden(why);
-        }
-    }
-    let body = match axum::body::to_bytes(req.into_body(), 128 * 1024).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "invalid body"})),
-            )
-                .into_response()
-        }
-    };
-    let Ok(payload) = serde_json::from_slice::<IntakeBody>(&body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid intake JSON"})),
-        )
-            .into_response();
-    };
-    if !jani_core::types::valid_id(&payload.source, 64)
-        || !jani_core::types::valid_id(&payload.delivery_id, 96)
-        || payload.reference.trim().is_empty()
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid intake identifiers"})),
-        )
-            .into_response();
-    }
-    if jani_core::kill::is_killed(&app.data_dir, &app.tenant)
-        .unwrap_or(None)
-        .is_some()
-    {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "kill_switch_active"})),
-        )
-            .into_response();
-    }
-    let user_dir_key = workspace::user_key(&payload.user);
-    let state_dir = app.data_dir.join("users").join(&user_dir_key).join("state");
-    if let Err(e) = std::fs::create_dir_all(state_dir.join("intake")) {
-        tracing::error!(error = %e, "intake mkdir failed");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "intake_storage_failed"})),
-        )
-            .into_response();
-    }
-    let task_id = format!(
-        "intake-{}",
-        jani_core::types::sha256_hex(payload.reference.as_bytes())
-            .chars()
-            .take(12)
-            .collect::<String>()
-    );
-    let key = format!(
-        "intake:{}:{}:{}",
-        payload.source, payload.reference, payload.delivery_id
-    );
-    let digest = jani_core::types::sha256_hex(&body);
-    let mut store = match jani_store::tasks::TaskStore::open(&state_dir) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::error!(error = %e, "intake task store failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "task_store_failed"})),
-            )
-                .into_response();
-        }
-    };
-    let _ = store.checkpoint(
-        &app.tenant,
-        &task_id,
-        1,
-        "queued",
-        None,
-        None,
-        &payload.user,
-        "webhook-intake",
-        "",
-        &[],
-    );
-    match store.begin_effect(
-        &app.tenant,
-        &task_id,
-        1,
-        &key,
-        "intake.webhook",
-        &payload.reference,
-        &digest,
-    ) {
-        Ok(jani_store::tasks::EffectGate::AlreadyApplied(_)) => (
-            StatusCode::OK,
-            Json(json!({"ok": true, "deduplicated": true, "taskId": task_id})),
-        )
-            .into_response(),
-        Ok(jani_store::tasks::EffectGate::InFlight) => (
-            StatusCode::CONFLICT,
-            Json(json!({"error": "duplicate delivery in flight"})),
-        )
-            .into_response(),
-        Ok(jani_store::tasks::EffectGate::Proceed) => {
-            let (scrubbed_prompt, _) =
-                jani_core::data::redact_text(payload.prompt.as_deref().unwrap_or(""));
-            let envelope = json!({
-                "taskId": task_id,
-                "source": payload.source,
-                "event": payload.event,
-                "reference": payload.reference,
-                "deliveryId": payload.delivery_id,
-                "prompt": scrubbed_prompt,
-            });
-            let dest = state_dir
-                .join("intake")
-                .join(format!("{}.json", payload.delivery_id));
-            let _ = std::fs::write(
-                &dest,
-                serde_json::to_vec_pretty(&envelope).unwrap_or_default(),
-            );
-            let _ = store.finish_effect(&app.tenant, &task_id, &key, true, Some(&envelope));
-            (
-                StatusCode::ACCEPTED,
-                Json(json!({"ok": true, "queued": true, "taskId": task_id})),
-            )
-                .into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
-    }
+    (
+        status,
+        Json(json!({
+            "ok": persisted && failed == 0,
+            "admissionHalted": true,
+            "persisted": persisted,
+            "stopped": stopped,
+            "unconfirmedStops": failed,
+            "taskStateReconciled": false,
+            "containmentScope": "tracked_gateway_children_only",
+        })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn constant_eq_handles_mismatched_lengths() {
-        assert!(constant_eq("secret-token", "secret-token"));
-        assert!(!constant_eq("secret-token", "secret-toke"));
-        assert!(!constant_eq("secret-token", "secret-tokex"));
+    #[tokio::test]
+    async fn legacy_intake_never_acknowledges_work() {
+        let response = intake::disabled();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"],
+            "intake_temporarily_disabled"
+        );
     }
 }

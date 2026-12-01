@@ -283,6 +283,47 @@ describe("operating limits", () => {
     }
   });
 
+  test("opt-in admission queue reserves the next free slot for the first waiter", async () => {
+    const own = await startStack({ gatewayEnv: {
+      JANI_CLOUD_MAX_ACTIVE: "1", JANI_CLOUD_MAX_WAITING: "2",
+    } });
+    const b = await chromium.launch();
+    try {
+      stack = own;
+      const a = await signInByRedirect(await b.newContext(), USERS.alice);
+      const bobPage = await (await b.newContext()).newPage();
+      await bobPage.goto(`${own.APP}/siwi/login?return_to=/`);
+      await accountsLogin(bobPage, USERS.bob);
+      await bobPage.getByRole("heading", { name: "Waiting for a workspace" }).waitFor();
+      assert.match(await bobPage.textContent("body"), /Queue position: 1/);
+
+      const check = (page) => page.evaluate(async () => {
+        const r = await fetch("/api/overview");
+        return { status: r.status, retry: r.headers.get("retry-after"), body: await r.json() };
+      });
+      const waiting = await check(bobPage);
+      assert.equal(waiting.status, 503);
+      assert.equal(waiting.retry, "5");
+      assert.equal(waiting.body.error, "workspace_queued");
+      assert.equal(waiting.body.position, 1);
+      assert.equal(janiPids().length, 1, "waiting did not start another workspace");
+
+      assert.equal(await a.evaluate(async () => (await fetch("/cloud/stop", { method: "POST" })).status), 200);
+      const behind = await check(a);
+      assert.equal(behind.status, 503);
+      assert.equal(behind.body.position, 2, "a newcomer cannot take the reserved slot");
+
+      await bobPage.getByRole("link", { name: "Check again" }).click();
+      await bobPage.waitForFunction(() => document.querySelector("#acctWho")?.textContent.includes("@"), null, { timeout: 30000 });
+      assert.equal((await check(bobPage)).status, 200);
+      assert.equal((await check(a)).body.position, 1);
+      assert.equal(janiPids().length, 1);
+    } finally {
+      await b.close();
+      await own.stop();
+    }
+  });
+
   for (const [signal, label] of [["SIGTERM", "is stopped"], ["SIGKILL", "is killed"]]) {
     // Under docker/gateway.sh the process the harness signals is the `docker run`
     // client, and killing that leaves the container running. The container's own
@@ -539,6 +580,12 @@ def test_fill():
     const denied = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: "http://attacker.example", "x-siwi": "1" }, body: "{}" });
     assert.equal(denied.status, 403);
     const reset = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: own.APP, "x-siwi": "1" }, body: "{}" });
+    if (own.uidIsolation) {
+      assert.equal(reset.status, 503, "privileged recursive reset is retired");
+      assert.equal((await reset.json()).error, "isolated_maintenance_required");
+      assert.equal((await fetch(own.APP + "/api/overview", { headers: { cookie } })).status, 507);
+      return;
+    }
     assert.equal(reset.status, 200);
     const again = await fetch(own.APP + "/", { headers: { cookie } });
     assert.equal(again.status, 200, "the workspace starts again");
@@ -587,6 +634,26 @@ describe("approvals by a designated approver", () => {
   const me = (page) => page.evaluate(async () => (await fetch("/cloud/me")).json());
   const aliceDir = () => join(own.data, "users", keyOf(aliceSub));
   const store = () => JSON.parse(readFileSync(join(aliceDir(), "state/approvals.json"), "utf8"));
+  const passkeySessions = new WeakMap();
+  async function freshPasskey(page, returnTo = "/cloud/approver") {
+    if (!passkeySessions.has(page)) {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("WebAuthn.enable");
+      await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+        protocol: "ctap2", transport: "usb", hasResidentKey: true,
+        hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+      }});
+      await page.goto(own.ACCOUNTS + "/security");
+      await page.locator("#enroll").click();
+      await page.waitForFunction(() => document.getElementById("status")?.textContent.includes("registered successfully"));
+      passkeySessions.set(page, cdp);
+    }
+    const query = new URLSearchParams({ intent: "step_up", acr: "urn:ifinsta:acr:2", max_age: "300", return_to: returnTo });
+    await page.goto(own.APP + "/siwi/login?" + query);
+    await page.waitForURL(u => u.origin === own.ACCOUNTS && u.pathname === "/oidc/step-up");
+    await page.locator("#verify").click();
+    await page.waitForURL(own.APP + returnTo);
+  }
 
   before(async () => {
     own = await startStack({
@@ -645,7 +712,20 @@ describe("approvals by a designated approver", () => {
     await bob.reload();
     await bob.waitForFunction(() => !document.querySelector("#apLink").hidden, null, { timeout: 20000 });
     assert.match(await bob.textContent("#apLink"), /Approvals\s*1/, "a badge counts the waiting requests");
-    await bob.click("#apLink");
+    const pendingId = store().find((r) => r.status === "pending").approvalId;
+    const denied = await fetch(own.APP + "/cloud/approvals/decide", {
+      method: "POST",
+      headers: { cookie: await cookieOf(bob), origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+      body: JSON.stringify({ user: keyOf(aliceSub), id: pendingId, approve: true }),
+    });
+    assert.equal(denied.status, 401, "password-only approver cannot decide");
+    const challenge = await denied.json();
+    assert.equal(challenge.error, "insufficient_user_authentication");
+    assert.equal(challenge.acr_values, "urn:ifinsta:acr:2");
+    assert.equal(challenge.max_age, 300);
+    assert.match(denied.headers.get("www-authenticate"), /insufficient_user_authentication/);
+    assert.equal(store().find(r => r.approvalId === pendingId).status, "pending");
+    await freshPasskey(bob);
     await bob.waitForSelector("[data-testid=approvals] table");
     const row = (await bob.locator("[data-testid=approvals] tbody tr").first().textContent()).replace(/\s+/g, " ");
     assert.match(row, new RegExp(USERS.alice), "shows who asked");
@@ -689,21 +769,24 @@ describe("approvals by a designated approver", () => {
     await turn(alice, "write b.txt");
     const pending = store().find((r) => r.status === "pending");
     assert.ok(pending, "a second request is waiting");
+    await freshPasskey(alice, "/");
     const cookie = await cookieOf(alice);
     const list = await (await fetch(own.APP + "/cloud/approvals", { headers: { cookie } })).json();
     assert.equal(list.pending.find((p) => p.approvalId === pending.approvalId).own, true, "flagged as her own");
-    const res = await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "content-type": "application/json" }, body: JSON.stringify({ user: keyOf(aliceSub), id: pending.approvalId, approve: true }) });
+    const res = await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" }, body: JSON.stringify({ user: keyOf(aliceSub), id: pending.approvalId, approve: true }) });
     assert.equal(res.status, 409);
     assert.match((await res.json()).message, /separation of duties/i);
     assert.equal(store().find((r) => r.approvalId === pending.approvalId).status, "pending", "unchanged");
   });
 
   test("deciding needs a same-origin request and a well-formed target", async () => {
+    await freshPasskey(bob);
     const cookie = await cookieOf(bob);
     const pending = store().find((r) => r.status === "pending");
-    const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
+    const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "x-siwi": "1", "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
     const ok = { user: keyOf(aliceSub), id: pending.approvalId, approve: false };
     assert.equal((await post({}, ok)).status, 403, "no Origin");
+    assert.equal((await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "content-type": "application/json" }, body: JSON.stringify(ok) })).status, 403, "no SIWI CSRF header");
     assert.equal((await post({ origin: "http://attacker.example" }, ok)).status, 403, "foreign Origin");
     assert.equal((await post({ origin: own.APP, "sec-fetch-site": "cross-site" }, ok)).status, 403);
     for (const bad of [{ ...ok, user: "../../etc" }, { ...ok, user: "z".repeat(24) }, { ...ok, id: "../x" }]) {
@@ -713,5 +796,142 @@ describe("approvals by a designated approver", () => {
     // And rejecting works, and is recorded as a denial.
     assert.equal((await post({ origin: own.APP }, ok)).status, 200);
     assert.equal(store().find((r) => r.approvalId === pending.approvalId).status, "rejected");
+  });
+
+  test("legacy intake refuses anonymous and authenticated delivery without acknowledgement", async () => {
+    for (const cookie of ["", await cookieOf(alice), await cookieOf(bob)]) {
+      const response = await fetch(own.APP + "/cloud/intake", {
+        method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+        body: JSON.stringify({ user: aliceSub, source: "synthetic", event: "test", reference: "fixture", deliveryId: "fixture" }),
+      });
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).error, "intake_temporarily_disabled");
+    }
+  });
+
+  test("emergency stop denies new workspace admission", async () => {
+    await freshPasskey(bob);
+    const cookie = await cookieOf(bob);
+    const response = await fetch(own.APP + "/cloud/kill-switch", {
+      method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+      body: JSON.stringify({ reason: "synthetic test" }),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.admissionHalted, true);
+    assert.equal(result.persisted, true);
+    assert.equal(result.unconfirmedStops, 0);
+    assert.equal(result.taskStateReconciled, false);
+    assert.equal((await fetch(own.APP + "/api/overview", { headers: { cookie } })).status, 503);
+  });
+});
+
+
+describe("opt-in local receipt inbox", { skip: (process.getuid?.() !== 0 || process.env.E2E_NO_UID === "1") && "requires separate per-workspace UIDs" }, () => {
+  test("owner scope, exact replay and durable receipt acknowledgement", async () => {
+    const own = await startStack({ gatewayEnv: { JANI_CLOUD_INBOX_ENABLED: "1" } });
+    stack = own;
+    const b = await chromium.launch();
+    try {
+      const alice = await signInByRedirect(await b.newContext(), USERS.alice);
+      const bob = await signInByRedirect(await b.newContext(), USERS.bob);
+      const me = page => page.evaluate(async () => (await fetch("/cloud/me")).json());
+      const cookie = async page => (await page.context().cookies(own.APP)).map(c => c.name + "=" + c.value).join("; ");
+      const a = (await me(alice)).sub;
+      const bSub = (await me(bob)).sub;
+      const payload = { user: a, source: "fixture", event: "review", reference: "synthetic-record", deliveryId: "d1", prompt: "synthetic" };
+      const post = async (page, body) => fetch(own.APP + "/cloud/intake", {
+        method: "POST",
+        headers: { cookie: await cookie(page), origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const list = async page => (await fetch(own.APP + "/cloud/intake", { headers: { cookie: await cookie(page) } })).json();
+      assert.notEqual(a, bSub);
+      assert.equal((await post(bob, payload)).status, 403);
+      assert.equal((await post(alice, { ...payload, tenant: "foreign" })).status, 400);
+      const accepted = await post(alice, payload);
+      assert.equal(accepted.status, 201);
+      const receipt = await accepted.json();
+      assert.equal(receipt.received, true);
+      assert.equal(receipt.executionEnabled, false);
+      assert.equal(receipt.queued, undefined);
+      const replay = await post(alice, payload);
+      assert.equal(replay.status, 200);
+      assert.equal((await replay.json()).receiptId, receipt.receiptId);
+      assert.equal((await post(alice, { ...payload, prompt: "different" })).status, 409);
+      assert.equal((await list(alice)).receipts.length, 1);
+      assert.equal((await list(bob)).receipts.length, 0);
+      assert.ok(!existsSync(join(own.data, "users", keyOf(a), "state/intake")));
+      assert.equal((await post(bob, { ...payload, user: bSub })).status, 201);
+      assert.equal((await list(bob)).receipts.length, 1);
+      assert.equal((await list(alice)).receipts.length, 1);
+    } finally {
+      await b.close();
+      await own.stop();
+    }
+  });
+});
+
+
+describe("fixed organisation management scope", { skip: (process.getuid?.() !== 0 || process.env.E2E_NO_UID === "1") && "requires OS administration and dedicated UIDs" }, () => {
+  test("real identity, offline enrollment, no legacy execution and durable offboarding", async () => {
+    const own = await startStack({ gatewayEnv: { JANI_CLOUD_TENANT: "fixture-org", JANI_CLOUD_DEPARTMENT: "risk" } });
+    stack = own;
+    const b = await chromium.launch();
+    try {
+      const login = async email => {
+        const page = await (await b.newContext()).newPage();
+        await page.goto(own.APP + "/siwi/login?return_to=/");
+        await accountsLogin(page, email);
+        await page.waitForURL(own.APP + "/");
+        return page;
+      };
+      const get = (page, path) => page.context().request.get(own.APP + path);
+      let alice = await login(USERS.alice);
+      let bob = await login(USERS.bob);
+      const identity = await (await get(alice, "/cloud/identity")).json();
+      assert.equal(identity.issuer, own.ISSUER);
+      assert.equal((await get(alice, "/cloud/organisation")).status(), 403);
+      await own.stopGateway();
+      assert.equal(own.orgAdmin("enroll", { subject: identity.subject, role: "operator" }).role, "operator");
+      await own.startGateway();
+      alice = await login(USERS.alice);
+      bob = await login(USERS.bob);
+      const info = await get(alice, "/cloud/organisation");
+      assert.equal(info.status(), 200);
+      assert.deepEqual(await info.json(), { tenant: "fixture-org", department: "risk", role: "operator", executionEnabled: false, mode: "organisation_management_preview" });
+      assert.equal((await get(bob, "/cloud/organisation/tasks")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/tasks?tenant=foreign")).status(), 400);
+      assert.equal((await get(alice, "/cloud/organisation/tasks")).status(), 200);
+      await alice.reload();
+      await alice.getByText("Live authorised data; no execution privileges.").waitFor();
+      await alice.locator("#tasks-status").getByText("No records in this scope").waitFor();
+      assert.equal(await alice.locator("#directory").isVisible(), false);
+      assert.equal(await alice.locator("#audit").isVisible(), false);
+      assert.equal((await get(alice, "/cloud/organisation/members")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/events")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/missionAdmin")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/missionHistory")).status(), 403);
+      assert.equal(await alice.locator("#mission-admin").isVisible(), false);
+      assert.equal(await alice.locator("#mission-audit").isVisible(), false);
+      assert.equal((await get(bob, "/cloud/organisation/members")).status(), 403);
+      assert.equal((await get(bob, "/cloud/organisation/events")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/events?tenant=foreign")).status(), 400);
+      for (const path of ["/api/overview", "/cloud/approvals", "/cloud/intake", "/cloud/me"]) {
+        assert.equal((await get(alice, path)).status(), 403);
+      }
+      assert.equal((await alice.context().request.post(own.APP + "/cloud/kill-switch", { data: {} })).status(), 403);
+      assert.equal(readdirSync(join(own.data, "users")).length, 0);
+      await own.stopGateway();
+      assert.equal(own.orgAdmin("offboard", { subject: identity.subject }).disabledMemberships, 1);
+      assert.throws(() => own.orgAdmin("enroll", { subject: identity.subject, role: "operator" }));
+      await own.startGateway();
+      alice = await login(USERS.alice);
+      assert.equal((await get(alice, "/cloud/organisation")).status(), 403);
+      assert.equal((await get(alice, "/cloud/organisation/tasks")).status(), 403);
+    } finally {
+      await b.close();
+      await own.stop();
+    }
   });
 });

@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod missions;
 mod session_intent;
+pub use missions::{MissionDraft, MissionRevision};
 pub use session_intent::{IssueSession, SessionIntent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +109,32 @@ impl Role {
         }
     }
 }
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMember {
+    pub principal: String,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedEvent {
+    pub sequence: u64,
+    pub task: String,
+    pub epoch: u64,
+    pub actor: String,
+    pub action: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScopedEventQuery<'a> {
+    pub after: u64,
+    pub limit: u32,
+    pub task: &'a str,
+    pub action: &'a str,
+}
+
 pub struct DispatchStore {
     db: Connection,
 }
@@ -135,6 +163,9 @@ impl DispatchStore {
             tenant TEXT NOT NULL, department TEXT NOT NULL, principal TEXT NOT NULL,
             role TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY(tenant,department,principal));
+        CREATE TABLE IF NOT EXISTS tenant_offboarding(
+            tenant TEXT NOT NULL, principal TEXT NOT NULL,
+            PRIMARY KEY(tenant,principal));
         CREATE TABLE IF NOT EXISTS lease(
             tenant TEXT NOT NULL,task TEXT NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,
             maker TEXT NOT NULL,approver TEXT,evidence TEXT,PRIMARY KEY(tenant,task));
@@ -147,6 +178,7 @@ impl DispatchStore {
         )
         .map_err(sql)?;
         session_intent::setup(&db)?;
+        missions::setup(&db)?;
         Ok(Self { db })
     }
     // Administrative bootstrap only; intentionally not an agent-facing operation.
@@ -160,13 +192,23 @@ impl DispatchStore {
         if ![tenant, department, principal].iter().all(|v| id(v)) {
             return Err("invalid member".into());
         }
-        self.db
-            .execute(
-                "INSERT INTO member(tenant,department,principal,role) VALUES(?1,?2,?3,?4)",
-                params![tenant, department, principal, role.name()],
+        let tx = self.tx()?;
+        let offboarded: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tenant_offboarding WHERE tenant=?1 AND principal=?2)",
+                params![tenant, principal],
+                |r| r.get(0),
             )
             .map_err(sql)?;
-        Ok(())
+        if offboarded {
+            return Err("principal offboarded from tenant".into());
+        }
+        tx.execute(
+            "INSERT INTO member(tenant,department,principal,role) VALUES(?1,?2,?3,?4)",
+            params![tenant, department, principal, role.name()],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
     /// Offline privileged enrollment. No email, display name, or role claim
     /// is used. A disabled membership cannot be silently re-enrolled.
@@ -217,6 +259,168 @@ impl DispatchStore {
             return Err("membership listing limit exceeded".into());
         }
         Ok(result)
+    }
+
+    /// Exact enabled membership lookup for a fixed deployment scope. No
+    /// email, client-provided role or membership in a different scope qualifies.
+    pub fn membership_role(
+        &self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+    ) -> Result<Option<Role>> {
+        if !digest(principal) || !id(tenant) || !id(department) {
+            return Err("invalid membership scope".into());
+        }
+        let role: Option<String> = self
+            .db
+            .query_row(
+                "SELECT role FROM member WHERE principal=?1 AND tenant=?2
+             AND department=?3 AND enabled=1",
+                params![principal, tenant, department],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        role.as_deref().map(Role::parse).transpose()
+    }
+
+    /// Manager-only directory projection; stable RP references, never email or tokens.
+    /// The role and data are checked in the same read transaction.
+    pub fn scope_members(
+        &mut self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+        after: &str,
+        limit: u32,
+    ) -> Result<Option<Vec<ScopedMember>>> {
+        if !digest(principal)
+            || !id(tenant)
+            || !id(department)
+            || (!after.is_empty() && !digest(after))
+            || !(1..=100).contains(&limit)
+        {
+            return Err("invalid directory query".into());
+        }
+        let tx = self.db.transaction().map_err(sql)?;
+        let role: Option<String> = tx.query_row(
+            "SELECT role FROM member WHERE tenant=?1 AND department=?2 AND principal=?3 AND enabled=1",
+            params![tenant, department, principal], |r| r.get(0),
+        ).optional().map_err(sql)?;
+        if role.as_deref() != Some(Role::Manager.name()) {
+            return Ok(None);
+        }
+        let rows = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT principal,role FROM member WHERE tenant=?1 AND department=?2
+                 AND enabled=1 AND principal>?3 ORDER BY principal LIMIT ?4",
+                )
+                .map_err(sql)?;
+            let mapped = stmt
+                .query_map(params![tenant, department, after, limit], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(sql)?;
+            let mut rows = Vec::new();
+            for row in mapped {
+                let (principal, role) = row.map_err(sql)?;
+                rows.push(ScopedMember {
+                    principal,
+                    role: Role::parse(&role)?,
+                });
+            }
+            rows
+        };
+        tx.commit().map_err(sql)?;
+        Ok(Some(rows))
+    }
+
+    /// Auditor-only dispatch history. This is not a global journal or legal-hold export.
+    /// Current lease department is invariant across all reoffers of a task.
+    pub fn scope_events(
+        &mut self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<Vec<ScopedEvent>>> {
+        self.scope_events_filtered(
+            principal,
+            tenant,
+            department,
+            ScopedEventQuery {
+                after,
+                limit,
+                task: "",
+                action: "",
+            },
+        )
+    }
+
+    /// Exact-match filters keep the search bound to the same authorised scope.
+    pub fn scope_events_filtered(
+        &mut self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+        query: ScopedEventQuery<'_>,
+    ) -> Result<Option<Vec<ScopedEvent>>> {
+        let ScopedEventQuery {
+            after,
+            limit,
+            task,
+            action,
+        } = query;
+        if (!task.is_empty() && !id(task))
+            || (!action.is_empty() && !id(action))
+            || !digest(principal)
+            || !id(tenant)
+            || !id(department)
+            || after > i64::MAX as u64
+            || !(1..=100).contains(&limit)
+        {
+            return Err("invalid audit query".into());
+        }
+        let tx = self.db.transaction().map_err(sql)?;
+        let role: Option<String> = tx.query_row(
+            "SELECT role FROM member WHERE tenant=?1 AND department=?2 AND principal=?3 AND enabled=1",
+            params![tenant, department, principal], |r| r.get(0),
+        ).optional().map_err(sql)?;
+        if role.as_deref() != Some(Role::Auditor.name()) {
+            return Ok(None);
+        }
+        let rows = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT e.seq,e.task,e.epoch,e.actor,e.action,e.at FROM event e
+                 JOIN lease l ON l.tenant=e.tenant AND l.task=e.task
+                 WHERE e.tenant=?1 AND json_extract(l.body,'$.department')=?2
+                 AND e.seq>?3 AND (?5='' OR e.task=?5) AND (?6='' OR e.action=?6)
+                 ORDER BY e.seq LIMIT ?4",
+                )
+                .map_err(sql)?;
+            let mapped = stmt
+                .query_map(
+                    params![tenant, department, after, limit, task, action],
+                    |r| {
+                        Ok(ScopedEvent {
+                            sequence: r.get(0)?,
+                            task: r.get(1)?,
+                            epoch: r.get(2)?,
+                            actor: r.get(3)?,
+                            action: r.get(4)?,
+                            at: r.get(5)?,
+                        })
+                    },
+                )
+                .map_err(sql)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?
+        };
+        tx.commit().map_err(sql)?;
+        Ok(Some(rows))
     }
 
     /// Read-only redacted dashboard. Membership and records are evaluated in
@@ -341,6 +545,56 @@ impl DispatchStore {
         .map_err(sql)?;
         tx.commit().map_err(sql)
     }
+    /// Privileged organisation offboarding; never exposed to an agent or browser.
+    /// The durable tombstone also blocks enrollment into a new department.
+    /// Repeating a completed offboarding is safe and returns zero changed rows.
+    /// Claimed intents and running work are not cancelled by this method.
+    pub fn offboard_identity(
+        &mut self,
+        tenant: &str,
+        identity: (&str, &str, &str),
+    ) -> Result<usize> {
+        if !id(tenant) {
+            return Err("invalid tenant".into());
+        }
+        let principal = principal_ref(identity.0, identity.1, identity.2)?;
+        let tx = self.tx()?;
+        let known: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM member WHERE tenant=?1 AND principal=?2)",
+                params![tenant, principal],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if !known {
+            return Err("unknown tenant member".into());
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO tenant_offboarding(tenant,principal) VALUES(?1,?2)",
+            params![tenant, principal],
+        )
+        .map_err(sql)?;
+        let changed = tx
+            .execute(
+                "UPDATE member SET enabled=0 WHERE tenant=?1 AND principal=?2 AND enabled=1",
+                params![tenant, principal],
+            )
+            .map_err(sql)?;
+        tx.execute(
+            "UPDATE session_intent SET state='revoked'
+             WHERE tenant=?1 AND state='issued'
+             AND (principal=?2 OR EXISTS (
+                  SELECT 1 FROM lease
+                  WHERE lease.tenant=session_intent.tenant
+                    AND lease.task=session_intent.task
+                    AND (lease.maker=?2 OR lease.approver=?2)))",
+            params![tenant, principal],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(changed)
+    }
+
     fn tx(&mut self) -> Result<Transaction<'_>> {
         self.db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -697,6 +951,36 @@ impl DispatchStore {
         Self::event(&tx, &l.offer, actor, "revoked", None, now)?;
         tx.commit().map_err(sql)
     }
+    /// Trusted coordinator only: quarantine an expired running lease without
+    /// granting a successor permission to execute. A timeout is not evidence
+    /// that effects did not occur. The same epoch may never be readmitted.
+    pub fn quarantine_expired(
+        &mut self,
+        scope: (&str, &str),
+        task: &str,
+        epoch: u64,
+        actor: &str,
+        now: u64,
+    ) -> Result<()> {
+        let tx = self.tx()?;
+        let l = Self::get(&tx, scope.0, task)?;
+        Self::role(&tx, &l.offer, actor, Role::Supervisor)?;
+        if l.offer.department != scope.1
+            || l.offer.epoch != epoch
+            || l.state != "running"
+            || l.offer.expires > now
+        {
+            return Err("expired running lease required".into());
+        }
+        tx.execute(
+            "UPDATE lease SET state='uncertain' WHERE tenant=?1 AND task=?2",
+            params![scope.0, task],
+        )
+        .map_err(sql)?;
+        Self::event(&tx, &l.offer, actor, "uncertain", None, now)?;
+        tx.commit().map_err(sql)
+    }
+
     pub fn submit(
         &mut self,
         tenant: &str,
@@ -795,20 +1079,10 @@ impl DispatchStore {
 #[cfg(test)]
 mod dashboard_tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
     struct Temp(std::path::PathBuf);
     impl Temp {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "jani-dispatch-dashboard-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir(&p).unwrap();
-            Self(p)
+            Self(crate::test_temp_dir("jani-dispatch-dashboard"))
         }
     }
     impl Drop for Temp {
@@ -834,6 +1108,24 @@ mod dashboard_tests {
             context: "PRIVATE_CONTRACT".into(),
         }
     }
+    #[test]
+    fn exact_scope_role_denies_foreign_department_and_revocation() {
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let p = db
+            .enroll_identity("org-a", "risk", (ISS, RP, "alice"), Role::Supervisor)
+            .unwrap();
+        assert_eq!(
+            db.membership_role(&p, "org-a", "risk").unwrap(),
+            Some(Role::Supervisor)
+        );
+        assert_eq!(db.membership_role(&p, "org-a", "sales").unwrap(), None);
+        assert_eq!(db.membership_role(&p, "org-b", "risk").unwrap(), None);
+        let foreign = principal_ref(ISS, "foreign-rp", "alice").unwrap();
+        assert_eq!(db.membership_role(&foreign, "org-a", "risk").unwrap(), None);
+        db.disable("org-a", "risk", &p).unwrap();
+        assert_eq!(db.membership_role(&p, "org-a", "risk").unwrap(), None);
+    }
+
     #[test]
     fn exact_rp_identity_and_persistent_memberships() {
         let temp = Temp::new();
@@ -869,6 +1161,163 @@ mod dashboard_tests {
             .enroll_identity("bank-a", "risk", (ISS, RP, "subject"), Role::Manager)
             .is_err());
     }
+    #[test]
+    fn organisation_offboarding_is_durable_idempotent_and_tenant_scoped() {
+        let temp = Temp::new();
+        let path = temp.0.join("dispatch.sqlite");
+        let mut db = DispatchStore::open(&path).unwrap();
+        let identity = (ISS, RP, "subject");
+        let p = enroll(&mut db, "bank-a", "risk", "subject", Role::Manager);
+        enroll(&mut db, "bank-a", "sales", "subject", Role::Auditor);
+        enroll(&mut db, "bank-b", "risk", "subject", Role::Operator);
+        let other = enroll(&mut db, "bank-a", "risk", "other", Role::Operator);
+        assert!(db
+            .offboard_identity("bank-a", (ISS, "other-rp", "subject"))
+            .is_err());
+        assert!(db.offboard_identity("../bank-a", identity).is_err());
+        assert_eq!(db.offboard_identity("bank-a", identity).unwrap(), 2);
+        assert_eq!(db.offboard_identity("bank-a", identity).unwrap(), 0);
+        drop(db);
+        let mut db = DispatchStore::open(&path).unwrap();
+        assert_eq!(
+            db.memberships(&p).unwrap(),
+            vec![MembershipSummary {
+                tenant: "bank-b".into(),
+                department: "risk".into(),
+                role: Role::Operator
+            }]
+        );
+        assert_eq!(db.memberships(&other).unwrap().len(), 1);
+        assert!(db
+            .enroll_identity("bank-a", "new", identity, Role::Manager)
+            .is_err());
+        assert!(db.provision("bank-a", "new", &p, Role::Manager).is_err());
+        assert!(db
+            .enroll_identity("bank-b", "new", identity, Role::Manager)
+            .is_ok());
+    }
+
+    #[test]
+    fn directory_and_audit_projections_are_role_and_scope_bound() {
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let manager = enroll(&mut db, "bank-a", "risk", "m", Role::Manager);
+        let auditor = enroll(&mut db, "bank-a", "risk", "a", Role::Auditor);
+        let operator = enroll(&mut db, "bank-a", "risk", "o", Role::Operator);
+        let foreign_manager = enroll(&mut db, "bank-a", "sales", "foreign", Role::Manager);
+        let foreign_operator = enroll(&mut db, "bank-a", "sales", "foreign-o", Role::Operator);
+        db.propose(&manager, &offer("bank-a", "risk", "A", &operator), 100)
+            .unwrap();
+        db.propose(
+            &foreign_manager,
+            &offer("bank-a", "sales", "B", &foreign_operator),
+            100,
+        )
+        .unwrap();
+        let first = db
+            .scope_members(&manager, "bank-a", "risk", "", 1)
+            .unwrap()
+            .unwrap();
+        let remaining = db
+            .scope_members(&manager, "bank-a", "risk", &first[0].principal, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.len() + remaining.len(), 3);
+        assert!(!remaining
+            .iter()
+            .chain(first.iter())
+            .any(|row| row.principal == foreign_operator));
+        assert!(db
+            .scope_members(&operator, "bank-a", "risk", "", 100)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .scope_members(&manager, "bank-a", "sales", "", 100)
+            .unwrap()
+            .is_none());
+        let events = db
+            .scope_events(&auditor, "bank-a", "risk", 0, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].task, "A");
+        let q = ScopedEventQuery {
+            after: 0,
+            limit: 100,
+            task: "A",
+            action: "propose",
+        };
+        assert_eq!(
+            db.scope_events_filtered(&auditor, "bank-a", "risk", q)
+                .unwrap()
+                .unwrap(),
+            events
+        );
+        assert!(db
+            .scope_events_filtered(
+                &auditor,
+                "bank-a",
+                "risk",
+                ScopedEventQuery { task: "B", ..q }
+            )
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .scope_events_filtered(
+                &auditor,
+                "bank-a",
+                "risk",
+                ScopedEventQuery {
+                    action: "review",
+                    ..q
+                }
+            )
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .scope_events_filtered(&manager, "bank-a", "risk", q)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .scope_events_filtered(
+                &auditor,
+                "bank-a",
+                "risk",
+                ScopedEventQuery {
+                    task: "A' OR 1=1",
+                    ..q
+                }
+            )
+            .is_err());
+        assert!(db
+            .scope_events(&auditor, "bank-a", "risk", events[0].sequence, 100)
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .scope_events(&manager, "bank-a", "risk", 0, 100)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .scope_events(&auditor, "bank-a", "sales", 0, 100)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .scope_events(&auditor, "bank-a", "risk", u64::MAX, 100)
+            .is_err());
+        db.disable("bank-a", "risk", &auditor).unwrap();
+        assert!(db
+            .scope_events(&auditor, "bank-a", "risk", 0, 100)
+            .unwrap()
+            .is_none());
+        db.disable("bank-a", "risk", &manager).unwrap();
+        assert!(db
+            .scope_members(&manager, "bank-a", "risk", "", 100)
+            .unwrap()
+            .is_none());
+    }
+
     #[test]
     fn dashboard_scope_owner_redaction_and_paging() {
         let temp = Temp::new();
@@ -1065,6 +1514,52 @@ mod dashboard_tests {
             db.audit("bank-a", "T1", &audit).unwrap().0.state,
             "accepted"
         );
+    }
+
+    #[test]
+    fn expired_dispatch_is_quarantined_across_connections_without_readmission() {
+        let temp = Temp::new();
+        let path = temp.0.join("quarantine.db");
+        let mut db = DispatchStore::open(&path).unwrap();
+        let m = enroll(&mut db, "bank-a", "risk", "m", Role::Manager);
+        let s = enroll(&mut db, "bank-a", "risk", "s", Role::Supervisor);
+        let o = enroll(&mut db, "bank-a", "risk", "o", Role::Operator);
+        let a = enroll(&mut db, "bank-a", "risk", "a", Role::Auditor);
+        let mut plan = offer("bank-a", "risk", "T1", &o);
+        plan.context = PLANNING_CONTEXT.into();
+        db.propose(&m, &plan, 100).unwrap();
+        db.approve_planning(("bank-a", "risk"), "T1", 1, &s, 101)
+            .unwrap();
+        db.promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| {
+            Ok(promoted(p, "nonce-quarantine"))
+        })
+        .unwrap();
+        let mut peer = DispatchStore::open(&path).unwrap();
+        assert!(peer
+            .quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 103)
+            .is_err());
+        assert!(peer
+            .quarantine_expired(("bank-a", "sales"), "T1", 1, &s, 201)
+            .is_err());
+        assert!(peer
+            .quarantine_expired(("bank-a", "risk"), "T1", 2, &s, 201)
+            .is_err());
+        assert!(peer
+            .quarantine_expired(("bank-a", "risk"), "T1", 1, &o, 201)
+            .is_err());
+        peer.quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 201)
+            .unwrap();
+        assert_eq!(db.audit("bank-a", "T1", &a).unwrap().0.state, "uncertain");
+        assert!(db
+            .submit("bank-a", "T1", 1, &o, &"a".repeat(64), 202)
+            .is_err());
+        let mut replacement = offer("bank-a", "risk", "T1", &o);
+        replacement.epoch = 2;
+        replacement.expires = 300;
+        assert!(db.propose(&m, &replacement, 202).is_err());
+        assert!(db
+            .quarantine_expired(("bank-a", "risk"), "T1", 1, &s, 202)
+            .is_err());
     }
 
     #[test]

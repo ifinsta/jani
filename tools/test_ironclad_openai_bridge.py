@@ -17,6 +17,32 @@ def completion(text):
                          "finish_reason":"stop"}],"usage":{"prompt_tokens":15}}
 
 class Contract(unittest.TestCase):
+    def test_adversarial_bearer_matrix(self):
+        token = "a" * 40
+        cases = 0
+        for position in range(len(token)):
+            for replacement in "bcdef":
+                altered = token[:position] + replacement + token[position + 1:]
+                self.assertFalse(bridge.authorized("Bearer " + altered, token))
+                cases += 1
+        for header in (
+            None, "", token, "Bearer", "bearer " + token,
+            "Bearer  " + token, "Bearer " + token + " ", "Basic " + token,
+        ):
+            self.assertFalse(bridge.authorized(header, token))
+            cases += 1
+        self.assertEqual(cases, 208)
+        print(f"adversarial bearer matrix: {cases} cases")
+
+    def test_bridge_authentication(self):
+        token = "a" * 40
+        self.assertTrue(bridge.authorized("Bearer " + token, token))
+        self.assertFalse(bridge.authorized(None, token))
+        self.assertFalse(bridge.authorized("Bearer " + "b" * 40, token))
+        self.assertFalse(bridge.authorized("Bearer " + token + " ", token))
+        with self.assertRaises(ValueError):
+            bridge.serve(16840, "http://127.0.0.1:16839", "")
+
     def test_json_fence_uses_only_advertised_function(self):
         data='''```json
 {"name":"read","arguments":{"path":"src/audit.csv"}}

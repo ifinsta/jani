@@ -3,6 +3,29 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Reserve a unique fixture directory atomically. Wall-clock nanoseconds
+/// alone can collide on virtualized hosts or between concurrent test threads.
+pub fn unique_temp_dir(prefix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{stamp:x}-{sequence:x}",
+            std::process::id()
+        ));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("could not create {}: {error}", path.display()),
+        }
+    }
+}
+
 // Integration tests must never read the developer's real user-wide settings.
 pub fn hermetic_user_settings() -> PathBuf {
     std::env::temp_dir().join(format!(

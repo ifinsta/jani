@@ -45,10 +45,10 @@ extractor, including explicit provider email verification. It does not parse SIW
 cookies or perform a second session lookup. Jani retains its current authorization
 checks, workspace keys, and fail-closed approver rules.
 
-**Paired dependency:** this change requires the SIWI verified-email API introduced
-in [ifinsta/siwi PR #10](https://github.com/ifinsta/siwi/pull/10). For paired
-validation, check out that candidate in the sibling `siwi/` directory before
-building the gateway. Merge the SIWI dependency first.
+**Paired dependency:** use a sibling `siwi/` checkout containing the verified-email
+API merged in [ifinsta/siwi PR #10](https://github.com/ifinsta/siwi/pull/10)
+(commit `b5863f9e1f1b24aa0e2dd80ce84c0b133a1dfdc4` or later). Full paired
+cloud runtime validation remains outstanding.
 
 SIWI already provides OIDC discovery, step-up authentication and the
 `SensitiveSiwiUser` management-principal bridge. That bridge does not grant
@@ -142,7 +142,26 @@ treat the container as one layer, and prefer a dedicated VM or node for it.
 | `JANI_CLOUD_DISK_CHECK_SECONDS` | `10` | How often disk use is checked. |
 | `JANI_CLOUD_APPROVERS` / `JANI_CLOUD_APPROVERS_FILE` | none | Who may approve other people's held actions: `sub:<ifinsta subject>` or `email:<verified address>`, comma or newline separated. The file is re-read when it changes. |
 | `JANI_CLOUD_MAX_ACTIVE` | `8` | Concurrent workspaces. Beyond it, people get a clear 503. |
+| `JANI_CLOUD_MAX_WAITING` | `0` | Maximum distinct people on the in-memory FIFO admission queue. Zero disables queueing. |
 | `JANI_CLOUD_IDLE_SECONDS` | `1800` | Stop a workspace after this long without a request. |
+
+### Workspace admission queue (optional)
+
+Set `JANI_CLOUD_MAX_WAITING` to a positive number to enable a bounded, per-gateway
+FIFO waiting list. A signed-in person whose workspace cannot start receives
+HTTP 503 with `Retry-After: 5`, their own queue position, and a retry link on the
+workspace page (JSON `workspace_queued` for API clients). Repeated requests by
+the same person retain their position. Entries expire after 120 seconds without
+a retry; stopping or signing out through the gateway removes the entry.
+Existing running workspaces are unaffected. A full waiting list returns the
+existing `workspace_unavailable` response.
+
+A queue entry does not start a workspace automatically or save a request body.
+A fresh authenticated request from the head of the queue must arrive after a
+slot opens; clients must not blindly replay state-changing requests. The queue
+is lost on restart, does not cross gateways and does not provide organisation
+fairness, fleet scheduling, or a guaranteed wait time. Enable only after running
+the cloud unit and end-to-end tests in the intended environment.
 
 The gateway **refuses to start** with no isolation configured, or with a
 required layer missing.
@@ -176,13 +195,13 @@ Jani's approvals need a *different* person to decide. In the cloud that person i
 - **The flow.** The person's assistant asks to do something the settings file says needs approval (for example `Write(./src/**)`). It is held, and their workspace says it is waiting for an approver. An approver opens **Approvals** (a link appears in their header when something is waiting), sees who asked, the action, the place and the risk, and decides with two clicks. The requester then attaches the decision with one button, and the action runs once.
 - **Separation of duties is Jani's own.** The decision is made by Jani's approval store, which enforces the role, expiry and the rule that a requester can never approve their own action. An approver who is also the requester is refused with the store's own message.
 - **The write is made as the requester's Unix user**, by a helper process, so the gateway never writes into a user-controlled directory with its own privileges. The file stays theirs.
-- **Every decision is journaled** by the gateway in `data/audit` as a hash-chained record (who, which approval, which digest, approve or reject). `jani audit verify --state-dir data/audit` checks it.
+- **Decision audit:** the gateway attempts to record each decision in `data/audit` as a hash-chained record. The approval mutation and audit write are not atomic; audit failure requires reconciliation. `jani audit verify --state-dir data/audit` checks the recorded chain, not missing events.
 
 **What this does not protect against.**
 
 - **Approvers see what is being done and where, not the content.** Jani records a digest of the payload, not the payload.
 - **The approval store is a file in the person's own directory.** A person who can run arbitrary commands as their own Unix user can edit it, so approvals are a control on the *assistant and the UI session*, not on a person with a shell. Keep `--allow-exec` off, or accept that.
-- A degraded identity session (provider outage grace window) is still accepted for approving; there is no step-up requirement yet.
+- Approval decisions and emergency stop require SIWI same-origin POST, `X-Siwi: 1`, a non-degraded session and ACR2 step-up within 300 seconds. After step-up the approver must explicitly confirm again; no automatic retry. The deployment approver list still provides the separate local role check.
 - The approver list is not tied to accounts roles; if accounts gains them, map them here.
 
 ## Tests
@@ -230,3 +249,141 @@ Not verified:
 - A live model provider (tests use a scripted one), load, or abuse resistance.
 - Back-channel logout end to end (siwi's own suite covers it).
 - Windows and macOS, and the production accounts deployment.
+
+
+## Security remediation preview (2026-11-30)
+
+The legacy token-based intake path is retired. `/cloud/intake` is disabled
+by default (503). An operator may explicitly enable the **receipt-only**
+local inbox with `JANI_CLOUD_INBOX_ENABLED=1` after reviewing and testing
+the candidate. This requires separate per-workspace Unix UIDs and a
+gateway-owned, private receipt database outside worker mounts. The old
+`JANI_CLOUD_INTAKE_TOKEN` is ignored.
+
+- A fresh SIWI browser session may submit only to its own exact subject,
+  with a same-origin POST and `X-Siwi: 1`. Tenant and RP principal are
+  resolved server-side. Service-token intake is not supported.
+- A successful POST returns a durable SQLite receipt, not a queued
+  executable task. Retries with the same source/delivery and exact body
+  return the existing receipt; changed bodies conflict. A storage failure
+  cannot produce a success acknowledgement. GET returns only the signed-in
+  principal's most recent 50 receipts, with no execution grant.
+- The inbox is bounded (1,000 receipts per principal, 10,000 total), has
+  no automatic retention cleanup and is not an external webhook verifier
+  or production processing pipeline. User-supplied provenance is untrusted;
+  redaction is best-effort, not a guarantee. Do not use with real sensitive
+  records until independent privacy review.
+- Approval listings are restricted to the configured deployment tenant and
+  no longer expose the original unredacted resource field. The deployment
+  approver list remains flat; native department-level RBAC is not yet wired.
+- Emergency stop closes workspace admission in memory and persists a
+  gateway stop marker. Tracked child termination is checked and incomplete
+  stopping is reported. Restart reads the marker and refuses admission
+  when it is active or unreadable. A persistence failure keeps the current
+  process halted; do not restart until a trusted operator has reconciled
+  and persisted containment.
+- Emergency stop does not write task state in worker-owned directories
+  with gateway privileges. Task reconciliation, descendants outside
+  containment, already-issued external effects, approval races and
+  distributed worker acknowledgement remain separate release gates.
+
+These changes require native and hosted regression tests, genuine Accounts
+passkey journeys, sandbox fault injection, and independent review before
+any production claim. No production deployment is approved.
+
+
+## Phase 6: filesystem containment candidate
+
+Set `JANI_CLOUD_PROFILE=production` to reject shared networking, missing
+bubblewrap, shared Unix UIDs, optional cgroup enforcement, missing resource
+ceilings, insecure SIWI cookies and direct command consent. Explicit CPU limits
+are required; disk accounting remains a soft quota. The default development
+profile is not production authorization. Shell execution remains refused by
+the production profile. This startup check is not an independent attestation.
+
+The Linux gateway now reads approval snapshots using pinned file descriptors
+and bounded regular-file reads (no symlinks, hardlinks, special files or wrong
+owners). It does not open worker-owned task databases or verification receipts
+for the approval console. Task context and verification fields are temporarily
+null; reintroduce them through an isolated, independently verified reader.
+
+Existing UID-isolated workspaces are never recursively chowned or re-seeded by
+the gateway. Workspace reset returns 503 in UID-isolated mode pending a
+maintenance helper that runs with the workspace's own identity. The UID
+registry reserves the high-water mark before publishing a new mapping and
+refuses duplicate or inconsistent allocations. Operators must reserve the UID
+range exclusively for Jani at the OS level.
+
+Before upgrading, stop the gateway and workers, take an offline backup, and
+verify gateway ownership and permissions for its data root and control
+directories. The `uids`, `profiles`, `over-quota` and `audit` directories must
+be gateway-owned and mode 0700; `users` and `run` must not be writable by
+workspaces. An existing insecure directory or incomplete UID reservation
+blocks startup/allocation rather than being silently repaired. Do not
+recursively chown worker data to repair it.
+
+Disk accounting uses descriptor-relative inode traversal, limits traversal
+to 100,000 entries and 128 levels, and treats unexpected failures as
+over-quota. Worker stderr is drained without forwarding it to the privileged
+gateway log. The reported workspace socket must match the expected fixed
+runtime path.
+
+Remaining gates: privileged helper authority against a hostile local user,
+atomic approval/audit persistence, verified process-tree/cgroup teardown,
+egress policy enforcement, OS UID reservation, adversarial mount and race
+tests, full runtime and independent evidence. No production release is
+approved by this change.
+
+
+## Phase 7: fixed organisation management scope (preview)
+
+Production now requires an explicit `JANI_CLOUD_TENANT` and
+`JANI_CLOUD_DEPARTMENT`. In development, setting the department also selects
+the managed preview. Use a fresh, private gateway data root per deployment;
+it is permanently bound to the exact tenant, department, SIWI issuer and
+client ID. Existing legacy workspaces are not migrated into it. Do not run
+older binaries against the new membership database.
+
+Managed mode is intentionally **read-only over HTTP** except for SIWI's
+authentication protocol. No workspace proxy, legacy approval, intake,
+reset or emergency-stop HTTP route is exposed. Signed assignment/dispatch
+admission is not yet wired to this router; the execution flag is always false.
+One deployment serves one department, not a dynamically selected tenant.
+
+Routes:
+
+- GET /cloud/identity: the authenticated caller's own RP tuple for offline
+  onboarding; no role or permission granted.
+- GET /cloud/organisation: exact live membership in the configured scope.
+- GET /cloud/organisation/tasks: bounded redacted native dispatch summaries
+  with membership rechecked inside the read transaction; operators see
+  only their own assignments. Optional `after` and `limit` (1–100).
+- The SIWI login/logout routes, health and sign-in assets remain available.
+
+An unenrolled, disabled, foreign-tenant or foreign-department principal has
+no management access; the gateway does not infer membership from an email,
+domain, browser-supplied scope or IdP role. Degraded sessions cannot read
+management data. Unknown legacy paths are denied.
+
+Offline administration: stop the gateway and use the same trusted deployment
+environment as root. Provide a previously independently verified pairwise RP
+subject through stdin. The command takes the instance lock before any
+configuration or mutation. Examples (synthetic subjects only):
+
+```sh
+printf '%s' '{"subject":"fixture-subject","role":"operator"}' | jani-cloud org-admin enroll
+printf '%s' '{"subject":"fixture-subject"}' | jani-cloud org-admin disable
+printf '%s' '{"subject":"fixture-subject"}' | jani-cloud org-admin offboard
+```
+
+Roles are manager, supervisor, operator, reviewer and auditor.
+The SQLite dispatch store is the only membership authority. Offboarding
+atomically disables the tenant's memberships, revokes affected unclaimed
+session intents and writes a durable tombstone preventing silent reenrollment.
+It does not cancel already claimed intents or running work, terminate Accounts
+sessions, or automatically synchronize multiple deployment databases.
+This preview intentionally has no worker admission. Federation, SCIM,
+live revocation delivery, organization-wide coordination across instances,
+mission policies, budgets and signed dispatch integration are future gates.
+Do not claim production readiness without Rust, browser, independent
+containment and review evidence.

@@ -18,10 +18,13 @@ use crate::egress::{self, Allow, Rule};
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -64,6 +67,7 @@ pub struct Settings {
     /// A Jani settings file for every workspace (permission rules, model profiles).
     pub settings_file: Option<PathBuf>,
     pub max_active: usize,
+    pub max_waiting: usize,
     pub idle_ttl: Duration,
     pub sandbox: Sandbox,
     pub uid_base: Option<u32>,
@@ -79,6 +83,7 @@ pub struct Settings {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub sandbox: Sandbox,
+    pub bwrap_path: Option<PathBuf>,
     pub isolated_net: bool,
     pub egress: Arc<Allow>,
     pub cgroups: Option<Cgroups>,
@@ -88,6 +93,7 @@ pub struct Plan {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Capacity,
+    Queued { position: usize },
     OverQuota { used_mb: u64, limit_mb: u64 },
     Start(String),
 }
@@ -96,6 +102,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Capacity => f.write_str("all workspaces are busy; try again shortly"),
+            Failure::Queued { position } => write!(f, "workspace queued at position {position}"),
             Failure::OverQuota { used_mb, limit_mb } => write!(
                 f,
                 "workspace storage {used_mb} MB is over its {limit_mb} MB limit"
@@ -110,6 +117,7 @@ impl std::fmt::Display for Failure {
 pub struct Endpoint {
     pub socket: PathBuf,
     pub token: String,
+    pub expected_uid: Option<u32>,
 }
 
 struct Running {
@@ -133,11 +141,55 @@ impl Running {
     }
 }
 
+// Admission is in-memory, bounded and demand-driven. A waiting entry holds no
+// request body, execution authority or process; only its pseudonymous key.
+const QUEUE_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+struct AdmissionQueue {
+    waiting: VecDeque<(String, Instant)>,
+}
+
+impl AdmissionQueue {
+    fn remove(&mut self, key: &str) {
+        self.waiting.retain(|(waiting, _)| waiting != key);
+    }
+
+    fn admit(
+        &mut self,
+        key: &str,
+        available: bool,
+        max_waiting: usize,
+        now: Instant,
+    ) -> Result<(), Failure> {
+        self.waiting
+            .retain(|(_, seen)| now.saturating_duration_since(*seen) < QUEUE_TTL);
+        if available && self.waiting.front().is_none_or(|(first, _)| first == key) {
+            self.remove(key);
+            return Ok(());
+        }
+        if let Some(index) = self.waiting.iter().position(|(waiting, _)| waiting == key) {
+            self.waiting[index].1 = now;
+            return Err(Failure::Queued { position: index + 1 });
+        }
+        if self.waiting.len() >= max_waiting {
+            return Err(Failure::Capacity);
+        }
+        self.waiting.push_back((key.to_owned(), now));
+        Err(Failure::Queued {
+            position: self.waiting.len(),
+        })
+    }
+}
+
 pub struct Manager {
     settings: Settings,
     plan: Plan,
     running: Mutex<HashMap<String, Running>>,
+    // Lock order when both are needed: running, then admission.
+    admission: Mutex<AdmissionQueue>,
     over_quota: Mutex<HashSet<String>>,
+    halted: AtomicBool,
 }
 
 /// Stable, non-reversible directory name for an ifinsta subject. `sub` is
@@ -251,6 +303,64 @@ fn which(program: &str) -> Option<PathBuf> {
     })
 }
 
+fn trusted_bwrap() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // The privileged gateway never trusts ambient PATH or a workspace binary.
+    ["/usr/bin/bwrap", "/bin/bwrap"]
+        .iter()
+        .filter_map(|path| Path::new(path).canonicalize().ok())
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+                && path.ancestors().all(|parent| {
+                    parent
+                        .metadata()
+                        .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0)
+                })
+        })
+}
+
+fn probe_bwrap(path: &Path, uid: u32) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new(path)
+        .env_clear()
+        .uid(uid)
+        .gid(uid)
+        .args([
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-net",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/bin/true",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("cannot launch production workspace isolation probe")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => bail!("production workspace namespace probe failed"),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("production workspace namespace probe timed out or could not be observed");
+            }
+        }
+    }
+}
+
 fn insecure_allowed() -> bool {
     std::env::var("JANI_CLOUD_ALLOW_UNISOLATED").as_deref() == Ok("1")
 }
@@ -262,13 +372,45 @@ fn api_base_rule(jani_args: &[String]) -> Option<Rule> {
 }
 
 impl Settings {
+    pub fn require_production(&self, plan: &Plan) -> Result<()> {
+        if plan.sandbox != Sandbox::Bwrap || !plan.isolated_net || self.uid_base.is_none() {
+            bail!("production requires bubblewrap, isolated networking and dedicated Unix UIDs");
+        }
+        if self.quotas != cgroup::Mode::Require
+            || plan.cgroups.is_none()
+            || self.limits.memory_mb.is_none()
+            || self.limits.pids.is_none()
+            || self.limits.cpus.is_none()
+            || self.limits.open_files.is_none()
+            || self.limits.disk_mb.is_none()
+        {
+            bail!("production requires enforced cgroups and nonzero CPU, memory, PID, file and disk ceilings");
+        }
+        if self.uid_base.is_some_and(|uid| uid < 10000) || self.max_active == 0 {
+            bail!("production requires a reserved UID range and a nonzero workspace limit");
+        }
+        if self
+            .jani_args
+            .iter()
+            .any(|arg| arg == "--allow-exec" || arg.starts_with("--allow-exec="))
+        {
+            bail!("production shell execution remains disabled pending independent containment verification");
+        }
+        let path = plan
+            .bwrap_path
+            .as_deref()
+            .context("trusted Bubblewrap missing")?;
+        probe_bwrap(path, self.uid_base.context("workspace UID base missing")?)?;
+        Ok(())
+    }
     /// Resolve and validate against this host. Refuses insecure combinations
     /// before any traffic is accepted.
     pub fn plan(&self, running_as_root: bool) -> Result<Plan> {
-        let bwrap = which("bwrap").is_some();
+        let bwrap_path = trusted_bwrap();
+        let bwrap = bwrap_path.is_some();
         let sandbox = match self.sandbox {
             Sandbox::Bwrap if !bwrap => bail!(
-                "JANI_CLOUD_SANDBOX=bwrap but `bwrap` is not on PATH. Install bubblewrap, or set JANI_CLOUD_SANDBOX=off for development."
+                "JANI_CLOUD_SANDBOX=bwrap but trusted system Bubblewrap is unavailable. Install bubblewrap in /usr/bin or /bin."
             ),
             Sandbox::Auto if bwrap => Sandbox::Bwrap,
             Sandbox::Auto => Sandbox::Off,
@@ -337,6 +479,7 @@ impl Settings {
         }
         Ok(Plan {
             sandbox,
+            bwrap_path,
             isolated_net,
             egress: Arc::new(Allow::new(rules)),
             cgroups,
@@ -345,34 +488,10 @@ impl Settings {
     }
 }
 
-/// Bytes on disk under a directory, without following symlinks.
+/// Bounded inode-pinned disk accounting. An unreadable tree is treated as
+/// over quota; missing not-yet-created workspaces use zero bytes.
 pub fn dir_usage(path: &Path) -> u64 {
-    use std::collections::HashSet;
-    use std::os::unix::fs::MetadataExt;
-    let mut total = 0u64;
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if !meta.is_dir() && !seen.insert((meta.dev(), meta.ino())) {
-                continue;
-            }
-            total += meta.blocks() * 512;
-            if meta.is_dir() {
-                stack.push(entry.path());
-            }
-        }
-    }
-    total
+    crate::secure_fs::disk_usage(path).unwrap_or(u64::MAX)
 }
 
 impl Manager {
@@ -381,7 +500,9 @@ impl Manager {
             settings,
             plan,
             running: Mutex::new(HashMap::new()),
+            admission: Mutex::new(AdmissionQueue::default()),
             over_quota: Mutex::new(HashSet::new()),
+            halted: AtomicBool::new(false),
         })
     }
 
@@ -432,6 +553,7 @@ impl Manager {
                     let _ = std::fs::remove_file(&marker);
                 } else {
                     over.insert(key.clone());
+                    self.admission.lock().await.remove(&key);
                     return Err(Failure::OverQuota {
                         used_mb: used / (1024 * 1024),
                         limit_mb: limit / (1024 * 1024),
@@ -440,10 +562,14 @@ impl Manager {
             }
         }
         let mut running = self.running.lock().await;
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(Failure::Start("workspace admission halted".into()));
+        }
         if let Some(entry) = running.get_mut(&key) {
             match entry.child.try_wait() {
                 Ok(None) => {
                     entry.last_used = Instant::now();
+                    self.admission.lock().await.remove(&key);
                     return Ok(entry.endpoint.clone());
                 }
                 _ => {
@@ -454,22 +580,32 @@ impl Manager {
                 }
             }
         }
-        if running.len() >= self.settings.max_active {
-            return Err(Failure::Capacity);
-        }
+        self.admission.lock().await.admit(
+            &key,
+            running.len() < self.settings.max_active,
+            self.settings.max_waiting,
+            Instant::now(),
+        )?;
         let started = self
             .spawn(&key)
             .await
             .map_err(|e| Failure::Start(format!("{e:#}")))?;
         let endpoint = started.endpoint.clone();
         running.insert(key, started);
+        // An emergency stop can latch while spawn is awaiting readiness.
+        // Keep the child tracked for the stopping owner, but never return its endpoint.
+        if self.is_halted() {
+            return Err(Failure::Start("workspace admission halted".into()));
+        }
         Ok(endpoint)
     }
 
     /// Stop a person's workspace now (sign-out). Their files and journal stay.
     pub async fn stop(&self, sub: &str) -> bool {
         let key = user_key(sub);
-        match self.running.lock().await.remove(&key) {
+        let mut running = self.running.lock().await;
+        self.admission.lock().await.remove(&key);
+        match running.remove(&key) {
             Some(mut entry) => {
                 entry.shutdown();
                 let _ = entry.child.wait().await;
@@ -480,9 +616,47 @@ impl Manager {
         }
     }
 
+    /// Latch admission closed before taking the running-workspace lock. The latch
+    /// cannot be cleared in process; restart and explicit operator recovery are required.
+    pub fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_halted(&self) -> bool {
+        self.halted.load(Ordering::SeqCst)
+    }
+
+    /// Stop tracked children, retaining entries whose termination was not confirmed.
+    /// This does not prove termination of descendants outside the sandbox.
+    pub async fn halt_and_stop(&self) -> (usize, usize) {
+        self.halt();
+        let mut running = self.running.lock().await;
+        self.admission.lock().await.waiting.clear();
+        let mut stopped = 0;
+        let mut failed = 0;
+        let keys: Vec<_> = running.keys().cloned().collect();
+        for key in keys {
+            if let Some(mut entry) = running.remove(&key) {
+                entry.shutdown();
+                match tokio::time::timeout(Duration::from_secs(5), entry.child.wait()).await {
+                    Ok(Ok(_)) => {
+                        Cgroups::remove(&entry.joined);
+                        stopped += 1;
+                    }
+                    _ => {
+                        failed += 1;
+                        running.insert(key, entry);
+                    }
+                }
+            }
+        }
+        (stopped, failed)
+    }
+
     /// Stop every workspace. Used on shutdown.
     pub async fn stop_all(&self) -> usize {
         let mut running = self.running.lock().await;
+        self.admission.lock().await.waiting.clear();
         let n = running.len();
         for (_, mut entry) in running.drain() {
             entry.shutdown();
@@ -523,7 +697,7 @@ impl Manager {
             let dir = self.user_dir(&key);
             let used = tokio::task::spawn_blocking(move || dir_usage(&dir))
                 .await
-                .unwrap_or(0);
+                .unwrap_or(u64::MAX);
             if used > limit {
                 if let Some(mut entry) = self.running.lock().await.remove(&key) {
                     entry.shutdown();
@@ -546,6 +720,9 @@ impl Manager {
     /// Delete the person's worktree and scratch home and re-seed a fresh one.
     /// State (journal, approvals, budget) is kept.
     pub async fn reset(&self, sub: &str) -> Result<()> {
+        if self.settings.uid_base.is_some() {
+            bail!("workspace reset requires an isolated maintenance helper; disabled in UID-isolated mode");
+        }
         self.stop(sub).await;
         let key = user_key(sub);
         let dir = self.user_dir(&key);
@@ -604,10 +781,11 @@ impl Manager {
                 sock,
                 self.plan.egress.clone(),
                 principal_for(key),
+                uid,
             )?),
             None => None,
         };
-        let (program, args) = self.command_line(&user_dir, key, egress_sock.as_deref());
+        let (program, args) = self.command_line(&user_dir, key, egress_sock.as_deref())?;
         let mut command = Command::new(&program);
         command
             .args(&args)
@@ -648,23 +826,11 @@ impl Manager {
             }
         };
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
-        // Keep what the child says on stderr so a failed start can be diagnosed
-        // in the operator's log. It is never sent to the browser.
-        let tail = Arc::new(std::sync::Mutex::new(String::new()));
-        if let Some(stderr) = child.stderr.take() {
-            let key = key.to_string();
-            let tail = tail.clone();
+        // Do not relay worker-controlled stderr into privileged gateway logs.
+        if let Some(mut stderr) = child.stderr.take() {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::warn!(workspace = %key, "{line}");
-                    if let Ok(mut t) = tail.lock() {
-                        t.push_str(&line);
-                        t.push('\n');
-                        let excess = t.len().saturating_sub(400);
-                        t.drain(..excess);
-                    }
-                }
+                // Worker output is untrusted and may contain credentials. Drain without logging.
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
             });
         }
         let mut lines = BufReader::new(stdout).lines();
@@ -674,16 +840,11 @@ impl Manager {
             Ok(Ok(Some(line))) => Ok(line),
             Ok(Ok(None)) => {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                let why = tail
-                    .lock()
-                    .map(|t| t.trim().to_string())
-                    .unwrap_or_default();
-                Err(anyhow!("workspace exited before it was ready: {why}"))
+                Err(anyhow!("workspace exited before it was ready"))
             }
         };
         let ready = first.and_then(|line| {
-            parse_ready_line(&line)
-                .ok_or_else(|| anyhow!("unexpected first line from workspace: {line:.80}"))
+            parse_ready_line(&line).ok_or_else(|| anyhow!("invalid workspace readiness message"))
         });
         let (inner_socket, token) = match ready {
             Ok(v) => v,
@@ -699,16 +860,28 @@ impl Manager {
         // Keep the pipes drained so a chatty child can never block on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         // Socket lives in dedicated runtime directory outside `/work`.
-        let socket = match inner_socket.strip_prefix("/run/jani/") {
-            Some(rel) if sandboxed => self.ui_run_dir(key).join(rel),
-            _ => match inner_socket.strip_prefix("/work/") {
-                Some(rel) if sandboxed => user_dir.join(rel),
-                _ => PathBuf::from(inner_socket),
-            },
+        let socket = self.ui_run_dir(key).join("ui.sock");
+        let expected = if sandboxed {
+            PathBuf::from("/run/jani/ui.sock")
+        } else {
+            socket.clone()
         };
+        if Path::new(&inner_socket) != expected {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            if let Some(t) = egress_task {
+                t.abort();
+            }
+            Cgroups::remove(&joined);
+            bail!("workspace reported an unexpected runtime socket");
+        }
         Ok(Running {
             child,
-            endpoint: Endpoint { socket, token },
+            endpoint: Endpoint {
+                socket,
+                token,
+                expected_uid: uid,
+            },
             last_used: Instant::now(),
             joined,
             egress: egress_task,
@@ -721,7 +894,7 @@ impl Manager {
         user_dir: &Path,
         key: &str,
         egress_sock: Option<&Path>,
-    ) -> (PathBuf, Vec<String>) {
+    ) -> Result<(PathBuf, Vec<String>)> {
         let in_sandbox = self.plan.sandbox == Sandbox::Bwrap;
         let ui_run_dir = self.ui_run_dir(key);
         let (repo, state, socket) = if in_sandbox {
@@ -760,7 +933,7 @@ impl Manager {
         }
         jani.extend(self.settings.jani_args.iter().cloned());
         if !in_sandbox {
-            return (self.settings.jani_bin.clone(), jani);
+            return Ok((self.settings.jani_bin.clone(), jani));
         }
         // Binaries are bound read-only at fixed paths, wherever they live on the host.
         let host_bin = which(&self.settings.jani_bin.display().to_string())
@@ -807,7 +980,13 @@ impl Manager {
         }
         args.push(SANDBOX_JANI.to_string());
         args.extend(jani);
-        (PathBuf::from("bwrap"), args)
+        Ok((
+            self.plan
+                .bwrap_path
+                .clone()
+                .context("trusted Bubblewrap missing")?,
+            args,
+        ))
     }
 
     /// Create the person's directories, seed the worktree, and return the Unix
@@ -817,6 +996,36 @@ impl Manager {
             Some(base) => Some(self.uid_for(base, key).await?),
             None => None,
         };
+        if let Some(uid) = uid {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::symlink_metadata(user_dir) {
+                Ok(meta) => {
+                    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+                        bail!("existing workspace has unexpected ownership or permissions");
+                    }
+                    for sub in ["repo", "state", "home"] {
+                        let meta = std::fs::symlink_metadata(user_dir.join(sub))?;
+                        if !meta.is_dir() || meta.uid() != uid {
+                            bail!("existing workspace directory has unexpected ownership or type");
+                        }
+                    }
+                    let runtime = std::fs::symlink_metadata(self.ui_run_dir(key))?;
+                    if !runtime.is_dir() || runtime.uid() != uid || runtime.mode() & 0o077 != 0 {
+                        bail!("existing workspace runtime directory has unexpected ownership or permissions");
+                    }
+                    // Never recursively change ownership or seed an existing worker-owned tree.
+                    return Ok(Some(uid));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            // Both parents are gateway-owned; initialize fresh directories before handing them off.
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(user_dir)?;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(self.ui_run_dir(key))?;
+        }
         let repo = user_dir.join("repo");
         let fresh = !repo.exists();
         for sub in ["repo", "state", "home"] {
@@ -866,6 +1075,7 @@ impl Manager {
                     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o711))?;
                 }
                 std::fs::set_permissions(&ui_run, std::fs::Permissions::from_mode(0o700))?;
+                // Transfer descendants first, then the root: worker cannot enter a half-initialized tree.
                 chown_tree(user_dir, uid)?;
                 chown_tree(&ui_run, uid)?;
             } else {
@@ -878,25 +1088,82 @@ impl Manager {
     /// One Unix user per person, allocated once and remembered on disk so the
     /// same person always gets the same user (and therefore their own files).
     async fn uid_for(&self, base: u32, key: &str) -> Result<u32> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        if base < 10000 || key.is_empty() || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("invalid workspace UID namespace");
+        }
         let dir = self.settings.data_dir.join("uids");
-        std::fs::create_dir_all(&dir)?;
-        let mine = dir.join(key);
-        if let Ok(text) = std::fs::read_to_string(&mine) {
-            if let Ok(uid) = text.trim().parse() {
-                return Ok(uid);
+        crate::secure_fs::control_dir(&dir, true)?;
+        let root = crate::secure_fs::open_dir(&dir)?;
+        let owner = unsafe { libc::geteuid() };
+        let read = |name: &str| -> Result<Option<u32>> {
+            match crate::secure_fs::read_owned(&root, Path::new(name), owner, 32) {
+                Ok(bytes) => Ok(Some(std::str::from_utf8(&bytes)?.trim().parse()?)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        let mut allocated = HashSet::new();
+        let mut existing = None;
+        for entry in std::fs::read_dir(&dir)? {
+            let name = entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow!("invalid UID registry name"))?;
+            if name == "next" {
+                continue;
+            }
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("unexpected UID registry entry; operator reconciliation required");
+            }
+            let uid = read(&name)?.context("missing UID mapping")?;
+            if uid < base || uid == u32::MAX || !allocated.insert(uid) {
+                bail!("invalid or duplicate workspace UID mapping");
+            }
+            if name == key {
+                existing = Some(uid);
             }
         }
-        // The manager lock is held by the caller, so this counter has no race.
-        let counter = dir.join("next");
-        let next: u32 = std::fs::read_to_string(&counter)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0);
+        let next = match read("next")? {
+            Some(n) => n,
+            None if allocated.is_empty() => 0,
+            None => bail!("missing UID high-water mark; operator reconciliation required"),
+        };
         let uid = base
             .checked_add(next)
-            .ok_or_else(|| anyhow!("uid range exhausted"))?;
-        std::fs::write(&mine, uid.to_string())?;
-        std::fs::write(&counter, (next + 1).to_string())?;
+            .filter(|v| *v < u32::MAX)
+            .context("UID range exhausted")?;
+        if allocated.iter().any(|v| *v >= uid) {
+            bail!("UID high-water mark is inconsistent");
+        }
+        if let Some(uid) = existing {
+            return Ok(uid);
+        }
+        // Persist the high-water mark before publishing the mapping. A crash may
+        // leave a gap, but cannot make a previously reserved UID reusable.
+        let tmp = dir.join(".next-pending");
+        let mut counter = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        write!(
+            counter,
+            "{}",
+            next.checked_add(1).context("UID range exhausted")?
+        )?;
+        counter.sync_all()?;
+        drop(counter);
+        std::fs::rename(&tmp, dir.join("next"))?;
+        root.sync_all()?;
+        let mut mapping = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join(key))?;
+        write!(mapping, "{uid}")?;
+        mapping.sync_all()?;
+        root.sync_all()?;
         Ok(uid)
     }
 }
@@ -904,6 +1171,11 @@ impl Manager {
 fn git(dir: &Path, args: &[&str]) {
     let _ = std::process::Command::new("git")
         .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TEMPLATE_DIR", "/nonexistent")
         .current_dir(dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -917,10 +1189,11 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let kind = entry.file_type()?;
         let target = to.join(entry.file_name());
         // Symlinks are skipped: a template must not be able to point out of the workspace.
+        if entry.file_name() == ".git" {
+            continue;
+        }
         if kind.is_dir() {
-            if entry.file_name() != ".git" {
-                copy_tree(&entry.path(), &target)?;
-            }
+            copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), target)?;
         }
@@ -935,12 +1208,12 @@ fn chown_tree(path: &Path, uid: u32) -> Result<()> {
     if meta.file_type().is_symlink() {
         anyhow::bail!("refusing to chown symlink {}", path.display());
     }
-    lchown(path, Some(uid), Some(uid))?;
     if meta.is_dir() {
         for entry in std::fs::read_dir(path)? {
             chown_tree(&entry?.path(), uid)?;
         }
     }
+    lchown(path, Some(uid), Some(uid))?;
     Ok(())
 }
 
@@ -958,6 +1231,7 @@ mod tests {
             template: None,
             settings_file: None,
             max_active: 2,
+            max_waiting: 0,
             idle_ttl: Duration::from_secs(60),
             sandbox: Sandbox::Off,
             uid_base: None,
@@ -967,6 +1241,50 @@ mod tests {
             quotas: cgroup::Mode::Auto,
             disk_check: Duration::from_secs(10),
         }
+    }
+
+    #[test]
+    fn admission_is_fifo_bounded_and_deduplicated() {
+        let mut q = AdmissionQueue::default();
+        let now = Instant::now();
+        assert_eq!(q.admit("a", false, 0, now), Err(Failure::Capacity));
+        assert_eq!(
+            q.admit("a", false, 2, now),
+            Err(Failure::Queued { position: 1 })
+        );
+        assert_eq!(
+            q.admit("b", false, 2, now),
+            Err(Failure::Queued { position: 2 })
+        );
+        assert_eq!(
+            q.admit("a", false, 2, now),
+            Err(Failure::Queued { position: 1 })
+        );
+        assert_eq!(q.admit("c", true, 2, now), Err(Failure::Capacity));
+        assert_eq!(
+            q.admit("b", true, 2, now),
+            Err(Failure::Queued { position: 2 })
+        );
+        assert_eq!(q.admit("a", true, 2, now), Ok(()));
+        assert_eq!(q.admit("b", true, 2, now), Ok(()));
+        assert!(q.waiting.is_empty());
+    }
+
+    #[test]
+    fn admission_expires_inactive_entries_and_cancels_on_stop() {
+        let mut q = AdmissionQueue::default();
+        let now = Instant::now();
+        assert!(q.admit("a", false, 2, now).is_err());
+        assert!(q.admit("b", false, 2, now).is_err());
+        let later = now + Duration::from_secs(60);
+        assert_eq!(
+            q.admit("b", false, 2, later),
+            Err(Failure::Queued { position: 2 })
+        );
+        assert_eq!(q.admit("b", true, 2, now + QUEUE_TTL), Ok(()));
+        assert!(q.admit("c", false, 2, later + QUEUE_TTL).is_err());
+        q.remove("c");
+        assert_eq!(q.admit("d", true, 2, later + QUEUE_TTL), Ok(()));
     }
 
     #[test]
@@ -1028,6 +1346,20 @@ mod tests {
     }
 
     #[test]
+    fn production_refuses_development_isolation_plan() {
+        let s = settings(&std::env::temp_dir());
+        let plan = Plan {
+            sandbox: Sandbox::Off,
+            bwrap_path: None,
+            isolated_net: false,
+            egress: Arc::new(Allow::default()),
+            cgroups: None,
+            notes: vec![],
+        };
+        assert!(s.require_production(&plan).is_err());
+    }
+
+    #[test]
     fn no_isolation_is_refused_unless_explicitly_allowed() {
         let dir = std::env::temp_dir();
         let s = settings(&dir);
@@ -1047,12 +1379,12 @@ mod tests {
         assert!(with_uid.plan(true).is_ok());
         let mut bw = settings(&dir);
         bw.sandbox = Sandbox::Bwrap;
-        if which("bwrap").is_none() {
+        if trusted_bwrap().is_none() {
             assert!(bw
                 .plan(true)
                 .unwrap_err()
                 .to_string()
-                .contains("not on PATH"));
+                .contains("trusted system Bubblewrap"));
         }
     }
 
@@ -1067,7 +1399,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("needs bubblewrap"));
-        if which("bwrap").is_some() {
+        if trusted_bwrap().is_some() {
             let mut b = settings(&dir);
             b.sandbox = Sandbox::Bwrap;
             b.net = NetMode::Isolated;
@@ -1093,6 +1425,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn halted_manager_refuses_workspace_admission() {
+        let dir = std::env::temp_dir();
+        let mut s = settings(&dir);
+        s.limits.disk_mb = None;
+        let manager = Manager::new(
+            s,
+            Plan {
+                sandbox: Sandbox::Off,
+                bwrap_path: None,
+                isolated_net: false,
+                egress: Arc::new(Allow::default()),
+                cgroups: None,
+                notes: vec![],
+            },
+        );
+        assert!(!manager.is_halted());
+        assert_eq!(manager.halt_and_stop().await, (0, 0));
+        assert!(manager.is_halted());
+        assert!(matches!(
+            manager.endpoint("synthetic-user").await,
+            Err(Failure::Start(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn uid_allocation_is_stable_per_person() {
         let dir = std::env::temp_dir().join(format!("jani-cloud-t-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1103,6 +1460,7 @@ mod tests {
             s,
             Plan {
                 sandbox: Sandbox::Off,
+                bwrap_path: None,
                 isolated_net: false,
                 egress: Arc::new(Allow::default()),
                 cgroups: None,
@@ -1117,6 +1475,14 @@ mod tests {
             50000,
             "stable per person"
         );
+        std::fs::write(dir.join("uids/ccc"), a.to_string()).unwrap();
+        assert!(
+            m.uid_for(50000, "ddd").await.is_err(),
+            "duplicate mapping refused"
+        );
+        std::fs::remove_file(dir.join("uids/ccc")).unwrap();
+        std::fs::write(dir.join("uids/next"), "0").unwrap();
+        assert!(m.uid_for(50000, "ddd").await.is_err(), "rollback refused");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
