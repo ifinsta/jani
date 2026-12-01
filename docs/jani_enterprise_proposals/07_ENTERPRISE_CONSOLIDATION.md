@@ -45,3 +45,7 @@ Accounts/SIWI owns identity federation and directory lifecycle; Authority owns e
 Source implementation: live signed-in dashboard backed by existing organisation and assignment endpoints; manager-only active membership listing and auditor-only dispatch-event metadata with bounded keyset pagination. Store queries recheck exact scope and role in the same transaction. The management profile continues to refuse every legacy execution and mutation route. The browser uses same-origin reads, verifies response scope, renders text without HTML interpolation, and clears displayed data if an API read fails.
 
 This is not an IdP/SCIM integration, group administration, global audit search, legal hold, export or production certification. The other delivery gates remain open. New scoped store and real cloud browser regression tests are included but must be executed before certification.
+
+## Increment E3 — local mission reference registry
+
+A scoped immutable revision registry now stores exact contract digests, requires a current manager owner and an independent current reviewer, retires the previous revision transactionally, and excludes publications with revoked owners/reviewers. The cloud profile can list published references with exact membership checks. There is no execution path from the registry. The Rust methods are not yet wired to an authorised mission administration workflow, nor is contract signature verification or per-group invocation entitlement established by publication. Source-only; regression execution remains pending.

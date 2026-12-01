@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 mod session_intent;
+mod missions;
+pub use missions::{MissionDraft, MissionRevision};
 pub use session_intent::{IssueSession, SessionIntent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +170,7 @@ impl DispatchStore {
         )
         .map_err(sql)?;
         session_intent::setup(&db)?;
+        missions::setup(&db)?;
         Ok(Self { db })
     }
     // Administrative bootstrap only; intentionally not an agent-facing operation.

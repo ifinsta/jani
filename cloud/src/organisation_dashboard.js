@@ -6,7 +6,7 @@
   const clear = () => {
     get("scope").hidden = true;
     get("identity").textContent = "";
-    for (const name of ["tasks", "members", "events"]) {
+    for (const name of ["tasks", "members", "events", "missions"]) {
       get(name).replaceChildren();
       get(name + "-next").hidden = true;
     }
@@ -55,6 +55,8 @@
       get("scope").hidden = false;
       get("status").textContent = "Live authorised data; no execution privileges.";
       await page("tasks", ["task", "state", "agent", "epoch", "expires"], "task");
+      if (get("scope").hidden) return;
+      await page("missions", ["mission", "revision", "contractDigest", "state"], "mission");
       if (get("scope").hidden) return;
       if (scope.role === "manager") {
         get("directory").hidden = false;
