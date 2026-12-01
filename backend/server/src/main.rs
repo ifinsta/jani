@@ -17,6 +17,7 @@ mod http;
 mod lab;
 mod mcp;
 mod mcp_supervisor;
+mod mcp_work;
 mod memory;
 mod mirror;
 mod model;
@@ -75,7 +76,12 @@ fn run() -> JResult<()> {
         return print_json(&lab::command(&cfg)?);
     }
     if cfg.command == "mcp" {
-        return print_json(&mcp::command(&cfg)?);
+        let result = mcp::command(&cfg)?;
+        print_json(&result)?;
+        if cfg.sub.as_deref() == Some("work-verify") && result["passed"] != true {
+            return Err("MCP_WORK_ACCEPTANCE_INCOMPLETE".into());
+        }
+        return Ok(());
     }
     if cfg.command == "native" {
         return print_json(&native::command(&cfg)?);
