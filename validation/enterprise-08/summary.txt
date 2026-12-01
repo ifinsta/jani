@@ -1,0 +1,6 @@
+fmt rc=0 secs=1
+check rc=0 secs=0
+doccheck rc=0 secs=0
+claims rc=1 secs=3
+clippy rc=0 secs=16
+test rc=0 secs=182

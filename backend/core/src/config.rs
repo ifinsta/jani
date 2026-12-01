@@ -68,7 +68,7 @@ pub struct ModelChoice {
     pub protocol: ModelProtocol,
     pub max_output_tokens: usize,
     pub profile: Option<String>,
-    pub api_key_source: String,
+    pub credential_origin: String,
     key: Option<String>,
 }
 
@@ -81,7 +81,7 @@ impl fmt::Debug for ModelChoice {
             .field("protocol", &self.protocol)
             .field("max_output_tokens", &self.max_output_tokens)
             .field("profile", &self.profile)
-            .field("api_key_source", &self.api_key_source)
+            .field("credential_origin", &self.credential_origin)
             .field("key", &self.key.as_ref().map(|_| "<redacted>"))
             .finish()
     }
@@ -99,7 +99,7 @@ impl ModelChoice {
             protocol: cfg.protocol,
             max_output_tokens: cfg.max_output_tokens,
             profile: cfg.settings_profile.clone(),
-            api_key_source: cfg.api_key_source.clone(),
+            credential_origin: cfg.credential_origin.clone(),
             key: cfg.api_key.clone(),
         }
     }
@@ -160,7 +160,7 @@ pub struct Config {
     pub model: String,
     pub api_base: String,
     pub api_key: Option<String>,
-    pub api_key_source: String,
+    pub credential_origin: String,
     pub protocol: ModelProtocol,
     pub protocol_explicit: bool,
     pub max_output_tokens: usize,
@@ -614,7 +614,7 @@ impl Config {
             model: defaults::MODEL.into(),
             api_base: defaults::API_BASE.into(),
             api_key: None,
-            api_key_source: "no credential configured".into(),
+            credential_origin: "no credential configured".into(),
             protocol: ModelProtocol::OpenAi,
             protocol_explicit: false,
             max_output_tokens: defaults::MAX_OUTPUT_TOKENS,
@@ -861,7 +861,7 @@ impl Config {
                     .max_output_tokens
                     .or(settings.max_output_tokens)
                     .unwrap_or(cfg.max_output_tokens);
-                let (key, api_key_source) = resolve_credential(
+                let (key, credential_origin) = resolve_credential(
                     true,
                     profile
                         .api_key_env
@@ -880,7 +880,7 @@ impl Config {
                     protocol,
                     max_output_tokens,
                     profile: Some(name.clone()),
-                    api_key_source,
+                    credential_origin,
                     key,
                 }
             })
@@ -1000,7 +1000,7 @@ impl Config {
             credential.inline_key.as_deref(),
         );
         cfg.api_key = key;
-        cfg.api_key_source = source;
+        cfg.credential_origin = source;
 
         cfg.mode = match env_nonempty(crate::env::MODE) {
             Some(value) => RuntimeMode::parse(&value)

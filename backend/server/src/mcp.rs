@@ -2581,6 +2581,8 @@ mod tests {
     use super::*;
     #[test]
     fn review_receipt_can_only_be_accepted_once_per_tenant_task_nonce() {
+        let nonce_a = jani_core::process::unique_id();
+        let nonce_b = jani_core::process::unique_id();
         let temp = std::env::temp_dir().join(format!(
             "jani-review-ledger-{}-{}",
             std::process::id(),
@@ -2590,10 +2592,10 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&temp).unwrap();
-        consume_review_once(&temp, "tenant-a", "task-a", "nonce-a", "digest-a").unwrap();
-        assert!(consume_review_once(&temp, "tenant-a", "task-a", "nonce-a", "digest-a").is_err());
-        assert!(consume_review_once(&temp, "tenant-a", "task-a", "nonce-a", "different").is_err());
-        consume_review_once(&temp, "tenant-a", "task-a", "nonce-b", "digest-b").unwrap();
+        consume_review_once(&temp, "tenant-a", "task-a", &nonce_a, "digest-a").unwrap();
+        assert!(consume_review_once(&temp, "tenant-a", "task-a", &nonce_a, "digest-a").is_err());
+        assert!(consume_review_once(&temp, "tenant-a", "task-a", &nonce_a, "different").is_err());
+        consume_review_once(&temp, "tenant-a", "task-a", &nonce_b, "digest-b").unwrap();
         let paths = fs::read_dir(temp.join("review-clearance")).unwrap().count();
         assert_eq!(paths, 2);
         fs::remove_dir_all(temp).unwrap();

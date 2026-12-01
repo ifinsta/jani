@@ -1833,7 +1833,7 @@ impl<'a> Agent<'a> {
         if choice.api_key().is_none() {
             return Err(format!(
                 "model '{}' has no credential ({}); configure it and restart",
-                choice.model, choice.api_key_source
+                choice.model, choice.credential_origin
             ));
         }
         if choice.model == self.session.model.model
@@ -1841,7 +1841,7 @@ impl<'a> Agent<'a> {
             && choice.protocol == self.session.model.protocol
             && choice.max_output_tokens == self.session.model.max_output_tokens
             && choice.profile == self.session.model.profile
-            && choice.api_key_source == self.session.model.api_key_source
+            && choice.credential_origin == self.session.model.credential_origin
         {
             return Ok(format!("Model is already {}.", choice.model));
         }
@@ -1859,7 +1859,7 @@ impl<'a> Agent<'a> {
             choice.protocol.as_str(),
             choice.api_base,
             choice.max_output_tokens,
-            choice.api_key_source
+            choice.credential_origin
         ))
     }
 

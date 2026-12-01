@@ -57,50 +57,12 @@ impl Scope {
             .max_tool_calls
             .is_some_and(|n| (1..=128).contains(&n))
             || spec.budget.deadline_seconds.is_none_or(|n| n == 0)
-            || spec.capabilities.is_empty()
-            || spec.capabilities.len() > 128
             || !spec.acceptance.is_empty()
-            || spec.acceptance_checks.is_empty()
-            || spec.acceptance_checks.len() > 32
         {
             return Err("MCP_WORK_BOUNDS_REQUIRED".into());
         }
-        let mut capabilities = std::collections::BTreeSet::new();
-        for cap in &spec.capabilities {
-            if cap.len() > 512
-                || !cap.starts_with("mcp.")
-                || !cap.contains(":mcp:")
-                || cap.contains(['*', '?', '[', ']'])
-                || cap.chars().any(char::is_control)
-                || !capabilities.insert(cap.as_str())
-            {
-                return Err("MCP_WORK_EXACT_CAPABILITY_REQUIRED".into());
-            }
-        }
-        let mut ids = std::collections::BTreeSet::new();
-        for check in &spec.acceptance_checks {
-            let action = check
-                .pattern
-                .as_deref()
-                .ok_or("MCP_WORK_ACCEPTANCE_ACTION_REQUIRED")?;
-            let resource = check
-                .path
-                .as_deref()
-                .ok_or("MCP_WORK_ACCEPTANCE_RESOURCE_REQUIRED")?;
-            if check.kind != "mcp_verified_read"
-                || !jani_core::types::valid_id(&check.id, 64)
-                || !ids.insert(&check.id)
-                || !check.argv.is_empty()
-                || check.limit.is_some()
-                || check.timeout_secs.is_some()
-                || !action.starts_with("mcp.")
-                || action == "mcp.tools.list"
-                || !resource.starts_with("mcp:")
-                || !capabilities.contains(format!("{action}:{resource}").as_str())
-            {
-                return Err("MCP_WORK_ACCEPTANCE_UNSUPPORTED".into());
-            }
-        }
+        // Exact capabilities and acceptance: the same profile a mission template is validated against.
+        jani_core::mcp_profile::validate_scope(&spec.capabilities, &spec.acceptance_checks)?;
         // Acceptance scopes may enter model context; reject detected sensitive
         // metadata rather than redacting it into a different authorization.
         let scanner = crate::data::Governance::new(
@@ -1428,5 +1390,388 @@ mod tests {
         drop(ledger);
         drop(tasks);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// End to end for a mission template: reviewed bytes in the store -> two materialized runs ->
+    /// the existing restricted-MCP loader -> a signed binding attached to the assignment grant.
+    #[test]
+    fn mission_template_runs_load_through_the_existing_restricted_profile_and_bind_to_the_grant() {
+        use jani_core::mcp_assignment::{Context as GrantContext, Grant, SignedGrant};
+        use jani_core::mission_run::{
+            grant_context_digest, MissionRunBinding, MissionRunContext, SignedMissionRunBinding,
+        };
+        use jani_core::mission_template::{MissionTemplate, RunRequest};
+        use jani_store::dispatch::{DispatchStore, MissionDraft, Role};
+        use std::collections::BTreeMap;
+
+        let root = std::env::temp_dir().join(crate::types::new_id("jani-mission-e2e"));
+        fs::create_dir_all(&root).unwrap();
+        let workspace = root.display().to_string();
+        let now = now_unix();
+
+        // 1. A manager registers the template; an independent reviewer publishes the exact digest.
+        let mut db = DispatchStore::open(std::path::Path::new(":memory:")).unwrap();
+        let mut enroll = |subject, role| {
+            db.enroll_identity(
+                "org",
+                "research",
+                ("https://issuer.test", "jani", subject),
+                role,
+            )
+            .unwrap()
+        };
+        let manager = enroll("owner", Role::Manager);
+        let reviewer = enroll("reviewer", Role::Reviewer);
+        let operator = enroll("operator", Role::Operator);
+        let approver = enroll("approver", Role::Manager);
+        let raw = json!({
+            "apiVersion":"jani.dev/mission-template/v1","kind":"MissionTemplate",
+            "metadata":{"tenant":"org","department":"research","mission":"news-brief","owner":manager,"revision":1},
+            "spec":{
+                "purpose":"news-brief",
+                "parameters":[
+                    {"name":"sources","kind":{"type":"select","options":["one","both"]}},
+                    {"name":"calls","kind":{"type":"limit","target":"max_tool_calls","min":1,"max":8}}],
+                "capabilities":[
+                    {"capability":"mcp.news.read:mcp:source:news"},
+                    {"capability":"mcp.wire.read:mcp:source:wire","when":{"parameter":"sources","equals":"both"}}],
+                "acceptanceChecks":[
+                    {"check":{"id":"news","kind":"mcp_verified_read","pattern":"mcp.news.read","path":"mcp:source:news"}},
+                    {"check":{"id":"wire","kind":"mcp_verified_read","pattern":"mcp.wire.read","path":"mcp:source:wire"},
+                     "when":{"parameter":"sources","equals":"both"}}],
+                "classifications":["PUBLIC"],
+                "budget":{"maxToolCalls":8,"deadlineSeconds":600},
+                "dependencies":{"policyDigest":"1".repeat(64),"mcpContractDigest":"2".repeat(64),"delegationDigest":"3".repeat(64)}
+            }
+        });
+        let template =
+            MissionTemplate::from_authoring_json(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        let canonical = template.canonical_bytes().unwrap();
+        MissionTemplate::parse_canonical(&canonical).unwrap();
+        let pinned = template.digest().unwrap();
+        let draft = MissionDraft {
+            tenant: "org",
+            department: "research",
+            mission: "news-brief",
+            revision: 1,
+            contract_digest: &pinned,
+        };
+        assert!(db
+            .published_template("org", "research", "news-brief", 1)
+            .unwrap()
+            .is_none());
+        db.draft_mission_template(&manager, &draft, &canonical)
+            .unwrap();
+        db.publish_mission(&reviewer, &draft).unwrap();
+        let stored = db
+            .published_template("org", "research", "news-brief", 1)
+            .unwrap()
+            .unwrap();
+        let loaded = MissionTemplate::parse_canonical(&stored).unwrap();
+        // The store and core compute the same domain-separated digest.
+        assert_eq!(loaded.digest().unwrap(), pinned);
+
+        // 2. Two invocations of one published template give distinct, task-bound contracts.
+        let params = BTreeMap::from([
+            ("sources".to_string(), json!("both")),
+            ("calls".to_string(), json!(5)),
+        ]);
+        let run = |task: &str| {
+            loaded
+                .materialize(&RunRequest {
+                    tenant: "org",
+                    principal: "human",
+                    task_id: task,
+                    workspace: &workspace,
+                    parameters: &params,
+                })
+                .unwrap()
+        };
+        let first = run("task");
+        let second = run("task-2");
+        assert_ne!(first.contract_digest, second.contract_digest);
+
+        // 3. The existing loader accepts the materialized contract only for its own task and pin.
+        let mut cfg = Config::baseline();
+        cfg.mode = RuntimeMode::Enterprise;
+        cfg.tenant = "org".into();
+        cfg.principal = "human".into();
+        cfg.task_id = Some("task".into());
+        cfg.purpose = "news-brief".into();
+        cfg.root = root.clone();
+        cfg.state_dir = root.join("state");
+        let who = VerifiedIdentity {
+            tenant: "org".into(),
+            principal: "human".into(),
+            subject_type: "human".into(),
+            issuer: "issuer".into(),
+            roles: vec![],
+            groups: vec![],
+            approval_scopes: vec![],
+            verified: true,
+            expires_at: Some(now + 240),
+        };
+        let write = |name: &str, m: &jani_core::mission_template::Materialized| {
+            let path = root.join(name);
+            fs::write(&path, serde_json::to_vec(&m.contract).unwrap()).unwrap();
+            path
+        };
+        cfg.contract_path = Some(write("first.json", &first));
+        cfg.mcp_work_contract_digest = Some(first.contract_digest.clone());
+        let scope = Scope::load(&cfg, &who).unwrap().unwrap();
+        assert_eq!(scope.digest, first.contract_digest);
+        assert!(scope.permits("mcp.wire.read", "mcp:source:wire"));
+        assert!(!scope.permits("mcp.other.read", "mcp:source:news"));
+        // Another run's contract, even with its own correct pin, is the wrong task.
+        cfg.contract_path = Some(write("second.json", &second));
+        cfg.mcp_work_contract_digest = Some(second.contract_digest.clone());
+        assert_eq!(
+            Scope::load(&cfg, &who).err().unwrap(),
+            "MCP_WORK_SCOPE_MISMATCH_OR_UNSUPPORTED"
+        );
+        // A contract with an extra capability does not match the reviewed pin.
+        let mut widened = first.contract.clone();
+        widened
+            .spec
+            .capabilities
+            .push("mcp.extra.read:mcp:source:extra".into());
+        let widened_path = root.join("widened.json");
+        fs::write(&widened_path, serde_json::to_vec(&widened).unwrap()).unwrap();
+        cfg.contract_path = Some(widened_path);
+        cfg.mcp_work_contract_digest = Some(first.contract_digest.clone());
+        assert_eq!(
+            Scope::load(&cfg, &who).err().unwrap(),
+            "MCP_WORK_CONTRACT_DIGEST_MISMATCH"
+        );
+
+        // 4. A detached manager binding ties the run to the exact assignment grant.
+        let grant_context = GrantContext {
+            tenant: "org".into(),
+            principal: "human".into(),
+            task_id: "task".into(),
+            workspace: workspace.clone(),
+            purpose: "news-brief".into(),
+            agent: "jani".into(),
+            work_contract_digest: first.contract_digest.clone(),
+            policy_digest: "1".repeat(64),
+            mcp_contract_digest: "2".repeat(64),
+            delegation_digest: "3".repeat(64),
+        };
+        let grant = Grant {
+            context: grant_context.clone(),
+            manager: "approver".into(),
+            nonce: "grant-1".into(),
+            prompt_digest: sha256_hex(b"brief"),
+            issued_at: now - 10,
+            expires_at: now + 600,
+        };
+        let seed = "44".repeat(32);
+        let signed_grant = SignedGrant {
+            signature: jani_core::crypto::sign_hex(&seed, &grant.signing_bytes().unwrap()).unwrap(),
+            key_id: "grant-key".into(),
+            grant,
+        };
+        let context = MissionRunContext {
+            tenant: "org".into(),
+            department: "research".into(),
+            mission: "news-brief".into(),
+            revision: 1,
+            template_digest: pinned.clone(),
+            task_id: "task".into(),
+            initiator: "human".into(),
+            input_digest: first.input_digest.clone(),
+            work_contract_digest: first.contract_digest.clone(),
+            policy_digest: "1".repeat(64),
+            mcp_contract_digest: "2".repeat(64),
+            delegation_digest: "3".repeat(64),
+            grant_context_digest: grant_context_digest(&grant_context).unwrap(),
+        };
+        let binding = MissionRunBinding {
+            context: context.clone(),
+            manager: "approver".into(),
+            nonce: "run-1".into(),
+            issued_at: now - 5,
+            expires_at: now + 300,
+        };
+        let binding_seed = "55".repeat(32);
+        let signed = SignedMissionRunBinding {
+            signature: jani_core::crypto::sign_hex(
+                &binding_seed,
+                &binding.signing_bytes().unwrap(),
+            )
+            .unwrap(),
+            key_id: "binding-key".into(),
+            binding,
+        };
+        let keys = vec![format!(
+            "binding-key:{}",
+            jani_core::crypto::public_key_hex(&binding_seed).unwrap()
+        )];
+        signed
+            .verify(&context, &signed_grant, &keys, &[], now)
+            .unwrap();
+        // The other run's contract, a stale revision, or a different input cannot reuse this binding.
+        for (field, value) in [
+            ("workContractDigest", second.contract_digest.clone()),
+            ("inputDigest", second.input_digest.clone()),
+            ("taskId", "task-2".into()),
+        ] {
+            let mut v = serde_json::to_value(&context).unwrap();
+            v[field] = json!(value);
+            let other: MissionRunContext = serde_json::from_value(v).unwrap();
+            assert!(
+                signed
+                    .verify(&other, &signed_grant, &keys, &[], now)
+                    .is_err(),
+                "{field}"
+            );
+        }
+        let mut stale = context.clone();
+        stale.revision = 2;
+        assert!(signed
+            .verify(&stale, &signed_grant, &keys, &[], now)
+            .is_err());
+
+        // 4b. Independent completion: the verifier's certificate binds the run binding, the exact
+        // acceptance checks of the materialized contract, one evidence digest per check, and the v1
+        // completion. An agent that claims success without evidence for every check gets nothing.
+        {
+            use jani_core::mcp_assignment::{
+                CompletionCertificate, CompletionContext, SignedCompletion,
+            };
+            use jani_core::mission_completion::{
+                evidence_digest, EvidenceItem, Keys, MissionCompletion, SignedMissionCompletion,
+                Subject,
+            };
+            let checks = &first.contract.spec.acceptance_checks;
+            assert_eq!(checks.len(), 2);
+            let evidence: Vec<EvidenceItem> = checks
+                .iter()
+                .enumerate()
+                .map(|(i, c)| EvidenceItem {
+                    check_id: c.id.clone(),
+                    receipt_digest: sha256_hex(format!("receipt-{i}").as_bytes()),
+                })
+                .collect();
+            assert!(evidence_digest(checks, &evidence[..1]).is_err());
+            let v1_context = CompletionContext {
+                tenant: "org".into(),
+                task_id: "task".into(),
+                assignment_digest: signed_grant.digest().unwrap(),
+                binding_digest: signed.digest().unwrap(),
+                epoch: 1,
+                checkpoint_digest: sha256_hex(b"checkpoint"),
+                evidence_digest: evidence_digest(checks, &evidence).unwrap(),
+            };
+            let v1_cert = CompletionCertificate {
+                context: v1_context.clone(),
+                verifier: "independent-verifier".into(),
+                issued_at: now - 3,
+                expires_at: now + 200,
+            };
+            let v1_seed = "66".repeat(32);
+            let v1 = SignedCompletion {
+                signature: jani_core::crypto::sign_hex(&v1_seed, &v1_cert.signing_bytes().unwrap())
+                    .unwrap(),
+                key_id: "v1-key".into(),
+                certificate: v1_cert,
+            };
+            let subject = Subject {
+                run: &context,
+                binding: &signed,
+                grant: &signed_grant,
+                v1_context: &v1_context,
+                v1_completion: &v1,
+                checks,
+                evidence: &evidence,
+            };
+            let certificate = MissionCompletion {
+                context: subject.expected().unwrap(),
+                verifier: "independent-verifier".into(),
+                nonce: "completion-1".into(),
+                issued_at: now - 2,
+                expires_at: now + 100,
+            };
+            let mission_seed = "77".repeat(32);
+            let completion = SignedMissionCompletion {
+                signature: jani_core::crypto::sign_hex(
+                    &mission_seed,
+                    &certificate.signing_bytes().unwrap(),
+                )
+                .unwrap(),
+                key_id: "mission-completion-key".into(),
+                completion: certificate,
+            };
+            let grant_keys = vec![format!(
+                "grant-key:{}",
+                jani_core::crypto::public_key_hex(&seed).unwrap()
+            )];
+            let v1_keys = vec![format!(
+                "v1-key:{}",
+                jani_core::crypto::public_key_hex(&v1_seed).unwrap()
+            )];
+            let mission_keys = vec![format!(
+                "mission-completion-key:{}",
+                jani_core::crypto::public_key_hex(&mission_seed).unwrap()
+            )];
+            let trust = Keys {
+                grant: &grant_keys,
+                binding: &keys,
+                v1_completion: &v1_keys,
+                mission_completion: &mission_keys,
+                revoked: &[],
+            };
+            completion.verify(&subject, &trust, now).unwrap();
+            // The second run's context cannot reuse it.
+            let mut other_run = context.clone();
+            other_run.task_id = "task-2".into();
+            let other = Subject {
+                run: &other_run,
+                ..subject
+            };
+            assert!(completion.verify(&other, &trust, now).is_err());
+        }
+
+        // 5. Admission binds the request to that exact per-run contract digest. Approval is by an
+        // independent manager, the change and its outbox event commit together, and the consumer must
+        // pass the readiness recheck before it would enqueue anything.
+        use jani_store::dispatch::AdmissionRequest;
+        let request = AdmissionRequest {
+            tenant: "org",
+            department: "research",
+            mission: "news-brief",
+            revision: 1,
+            idempotency_key: "request-1",
+            request_digest: &first.contract_digest,
+            task_id: "task",
+        };
+        db.admit_mission_run(&operator, &request, 4).unwrap();
+        assert!(db.admission_ready("org", "request-1").is_err());
+        // The other run's digest cannot be approved under this request.
+        assert_eq!(
+            db.approve_admission(&approver, "org", "request-1", &second.contract_digest)
+                .unwrap_err(),
+            "ADMISSION_REQUEST_MISMATCH"
+        );
+        db.approve_admission(&approver, "org", "request-1", &first.contract_digest)
+            .unwrap();
+        let ready = db.admission_ready("org", "request-1").unwrap();
+        assert_eq!(ready.request_digest, first.contract_digest);
+        assert_eq!(ready.request_digest, scope.digest);
+        assert_eq!(
+            db.pending_outbox(10)
+                .unwrap()
+                .iter()
+                .map(|e| e.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["mission.requested", "mission.approved"]
+        );
+        // Retiring the revision stops the run before it is enqueued.
+        db.retire_mission(&manager, &draft).unwrap();
+        assert_eq!(
+            db.admission_ready("org", "request-1").unwrap_err(),
+            "ADMISSION_REVISION_NOT_CURRENT"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

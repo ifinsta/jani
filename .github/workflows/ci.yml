@@ -24,17 +24,17 @@ jobs:
       - name: Verify native dependency intelligence before unrelated service suites
         run: cargo test -p jani-native
       - name: Verify native dispatch and membership store
-        run: cargo test --locked -p jani-store dispatch::
+        run: "cargo test --locked -p jani-store dispatch::"
       - name: Verify MCP governance and signed review clearance
         run: cargo test --locked -p jani-mcp
       - name: Verify local queue crash and recovery fences
         run: cargo test --locked -p jani --test work
       - name: Verify MCP durable invocation ledger
-        run: cargo test --locked -p jani-store mcp_ledger::
+        run: "cargo test --locked -p jani-store mcp_ledger::"
       - name: Verify governed MCP CLI negative authorization cases
         run: cargo test --locked -p jani --test mcp_gateway
       - name: Verify exact-run attestation and legacy evidence refusal
-        run: cargo test --locked -p jani-core evidence::
+        run: "cargo test --locked -p jani-core evidence::"
       - name: Verify work-contract receipts independently of the server
         run: cargo test --locked -p jani-verifier
       - run: python -m unittest discover -s synthetic/tests -v

@@ -17,6 +17,18 @@ Jani workspace: http://127.0.0.1:41873/#token=…
 
 `--port N` selects a fixed port; the default is an ephemeral one.
 
+## Screens
+
+Pictures of the main screens are in the README's [See it](../README.md#see-it) section. They are made from the real `jani ui` against a throw-away repository and a scripted offline model, so they show seeded, fictional work. To regenerate them:
+
+```bash
+cargo build -p jani
+python -m pip install -r tools/requirements-browser.txt
+python tools/ui_screenshots.py            # writes docs/images/ui-*.png
+```
+
+`--jani PATH` selects another binary, `--browser PATH` uses an installed Chrome, Edge or Chromium instead of Playwright's, and `--out DIR` writes somewhere else. The script uses its own temporary state directory and a local model stub on a free port; it does not read your repositories, state or credentials and makes no network requests.
+
 ## Layout
 
 The workspace follows the layout of a code editor. A **title bar** has menus (View, Go, Help), a command box, and toggles for the sidebar, panel, inspector and focus mode. An **activity bar** of icons on the left opens each screen as a closable **editor tab** beside the always-present *Run graph* and *Terminal* tabs. The **sidebar** (runs, authority, model and identity, skills; collapsible sections) and the right-hand **inspector** are optional, as is the bottom **panel** (approvals, audit journal, budget). A **status bar** shows the worktree, mode, authority, journal chain state and budget. Panes can be dragged to resize, and the arrangement is remembered in the browser.
