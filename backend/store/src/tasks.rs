@@ -1486,6 +1486,27 @@ impl TaskStore {
         Ok(out)
     }
 
+    /// The first message a person sent in a task, as saved text (a JSON string when the
+    /// content was a list of parts). `None` when the task is unknown, has no person message
+    /// yet, or its saved transcript cannot be read. Read-only: used to name tasks for display.
+    pub fn first_user_text(&self, tenant: &str, task_id: &str) -> Result<Option<String>, String> {
+        let text: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN json_valid(messages_json) THEN
+                    (SELECT CAST(substr(json_extract(m.value,'$.content'),1,2000) AS TEXT)
+                       FROM json_each(task_sessions.messages_json) AS m
+                      WHERE json_extract(m.value,'$.role')='user' LIMIT 1)
+                 END
+                 FROM task_sessions WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(text.flatten())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn begin_effect(
         &mut self,
@@ -1671,6 +1692,60 @@ mod tests {
             ],
             updated_at: 0,
         }
+    }
+
+    fn put_session(store: &TaskStore, task: &str, messages_json: &str) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO task_sessions
+                 (tenant,task_id,epoch,status,principal,purpose,workspace,messages_json,updated_at)
+                 VALUES ('tenant',?1,1,'ready','human','SOFTWARE_DEV','.',?2,0)",
+                params![task, messages_json],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn first_user_text_skips_system_and_tolerates_bad_transcripts() {
+        let dir = crate::test_temp_dir("jani-first-user-text");
+        let store = TaskStore::open(&dir).unwrap();
+        put_session(
+            &store,
+            "plain",
+            &json!([
+                {"role":"system","content":"You are Jani."},
+                {"role":"user","content":"Map this project"},
+                {"role":"user","content":"second ask"}
+            ])
+            .to_string(),
+        );
+        put_session(
+            &store,
+            "parts",
+            &json!([{"role":"user","content":[{"type":"text","text":"Find the biggest risks"}]}])
+                .to_string(),
+        );
+        put_session(
+            &store,
+            "no-user",
+            &json!([{"role":"system","content":"x"}]).to_string(),
+        );
+        put_session(&store, "broken", "this is not json");
+
+        assert_eq!(
+            store.first_user_text("tenant", "plain").unwrap().as_deref(),
+            Some("Map this project")
+        );
+        let parts = store.first_user_text("tenant", "parts").unwrap().unwrap();
+        assert!(parts.contains("Find the biggest risks"), "{parts}");
+        assert_eq!(store.first_user_text("tenant", "no-user").unwrap(), None);
+        assert_eq!(store.first_user_text("tenant", "broken").unwrap(), None);
+        assert_eq!(store.first_user_text("tenant", "missing").unwrap(), None);
+        assert_eq!(
+            store.first_user_text("other-tenant", "plain").unwrap(),
+            None
+        );
     }
 
     fn start_recovery(store: &mut TaskStore, cp: &TaskCheckpoint) {

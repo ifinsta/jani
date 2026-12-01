@@ -148,7 +148,7 @@ impl<'a> Store<'a> {
         Ok(slots.map(|slot| {
             let manifest = slot?;
             let artifact = manifest
-                .trusted_artifact(self.cfg, &manifest.tag, "local update proof")
+                .verified_artifact(self.cfg, &manifest.tag, "local update proof")
                 .ok()?;
             Some(Proof {
                 known: KnownRelease::new(&manifest.version, &artifact),

@@ -389,6 +389,7 @@ mod tests {
 
     #[test]
     fn identity_keys_are_isolated_from_policy_keys_and_nonces_block_replay() {
+        let nonce_1 = crate::process::unique_id();
         let dir =
             std::env::temp_dir().join(format!("jani-id-nonce-{}", crate::process::unique_id()));
         fs::create_dir_all(&dir).unwrap();
@@ -412,8 +413,8 @@ mod tests {
         let loaded = load(&cfg).unwrap();
         assert_eq!(loaded.roles, vec!["reviewer".to_string()]);
 
-        assert!(claim_unique_nonce(&dir, "test", "nonce-1", now_unix() + 60).is_ok());
-        assert!(claim_unique_nonce(&dir, "test", "nonce-1", now_unix() + 60).is_err());
+        assert!(claim_unique_nonce(&dir, "test", &nonce_1, now_unix() + 60).is_ok());
+        assert!(claim_unique_nonce(&dir, "test", &nonce_1, now_unix() + 60).is_err());
         assert!(consume_assertion_nonce(&dir, &a, Some("task-1"), false).is_ok());
         assert!(consume_assertion_nonce(&dir, &a, Some("task-1"), false).is_ok());
         assert!(consume_assertion_nonce(&dir, &a, Some("task-2"), false).is_err());

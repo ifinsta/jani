@@ -4515,7 +4515,7 @@ mod tests {
         cfg.state_dir = root.join("state");
         cfg.model = "test-model".into();
         cfg.api_key = Some("unit-test-key".into());
-        cfg.api_key_source = "test".into();
+        cfg.credential_origin = "test".into();
         let catalog = Catalog::default();
         let mut agent = Agent::new(&cfg, &catalog).unwrap();
         let mut state = State::new(meta(), 0, 0);

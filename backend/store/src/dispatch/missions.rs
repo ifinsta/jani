@@ -30,6 +30,17 @@ pub(super) fn setup(db: &Connection) -> Result<()> {
           reviewer TEXT, state TEXT NOT NULL CHECK(state IN ('draft','published','retired')),
           PRIMARY KEY(tenant,department,mission,revision));
          CREATE INDEX IF NOT EXISTS mission_scope ON mission_revision(tenant,department,state,mission,revision);
+         CREATE TABLE IF NOT EXISTS mission_template(
+           tenant TEXT NOT NULL, department TEXT NOT NULL, mission TEXT NOT NULL, revision INTEGER NOT NULL,
+           template_digest TEXT NOT NULL CHECK(length(template_digest)=64),
+           template_bytes BLOB NOT NULL CHECK(length(template_bytes) BETWEEN 1 AND 65536),
+           PRIMARY KEY(tenant,department,mission,revision),
+           FOREIGN KEY(tenant,department,mission,revision)
+             REFERENCES mission_revision(tenant,department,mission,revision));
+         CREATE TRIGGER IF NOT EXISTS mission_template_no_update BEFORE UPDATE ON mission_template
+           BEGIN SELECT RAISE(ABORT,'mission templates are immutable'); END;
+         CREATE TRIGGER IF NOT EXISTS mission_template_no_delete BEFORE DELETE ON mission_template
+           BEGIN SELECT RAISE(ABORT,'mission templates are immutable'); END;
          CREATE TABLE IF NOT EXISTS mission_history(
            sequence INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, department TEXT NOT NULL,
            mission TEXT NOT NULL, revision INTEGER NOT NULL, contract_digest TEXT NOT NULL,
@@ -37,7 +48,7 @@ pub(super) fn setup(db: &Connection) -> Result<()> {
     ).map_err(sql)
 }
 
-fn role(
+pub(super) fn role(
     db: &Connection,
     tenant: &str,
     department: &str,
@@ -184,38 +195,50 @@ impl DispatchStore {
             return Err("invalid mission revision".into());
         }
         let tx = self.tx()?;
-        if role(&tx, draft.tenant, draft.department, actor)?.as_deref()
-            != Some(Role::Manager.name())
-        {
-            return Err("mission owner role denied".into());
-        }
-        let max: u32 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(revision),0) FROM mission_revision
-             WHERE tenant=?1 AND department=?2 AND mission=?3",
-                params![draft.tenant, draft.department, draft.mission],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        if max > 0 {
-            let owner: String = tx.query_row(
-                "SELECT owner FROM mission_revision WHERE tenant=?1 AND department=?2 AND mission=?3 AND revision=?4",
-                params![draft.tenant,draft.department,draft.mission,max], |r| r.get(0),
-            ).map_err(sql)?;
-            if owner != actor {
-                return Err("mission ownership transfer requires a separate workflow".into());
-            }
-        }
-        if max.checked_add(1) != Some(draft.revision) {
-            return Err("mission revisions must be consecutive and immutable".into());
-        }
-        tx.execute(
-            "INSERT INTO mission_revision(tenant,department,mission,revision,contract_digest,owner,state)
-             VALUES(?1,?2,?3,?4,?5,?6,'draft')",
-            params![draft.tenant, draft.department, draft.mission, draft.revision, draft.contract_digest, actor],
-        ).map_err(sql)?;
-        record(&tx, actor, draft, "draft")?;
+        draft_in(&tx, actor, draft)?;
         tx.commit().map_err(sql)
+    }
+
+    /// Registers a revision *together with* its canonical template bytes, in one transaction. The
+    /// revision's pinned digest is the template digest, so the independent reviewer publishes exactly
+    /// these bytes. Digest-only revisions made by [`Self::draft_mission`] stay non-executable.
+    /// The caller validates the template's meaning (`jani-core`); the store re-checks everything it can
+    /// without that crate: digest of the bytes, and that the bytes name this exact scope, revision and
+    /// owner.
+    pub fn draft_mission_template(
+        &mut self,
+        actor: &str,
+        draft: &MissionDraft<'_>,
+        template_bytes: &[u8],
+    ) -> Result<()> {
+        if !digest(actor) || !valid(draft) {
+            return Err("invalid mission revision".into());
+        }
+        check_template_bytes(actor, draft, template_bytes)?;
+        let tx = self.tx()?;
+        draft_in(&tx, actor, draft)?;
+        tx.execute(
+            "INSERT INTO mission_template(tenant,department,mission,revision,template_digest,template_bytes)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![draft.tenant, draft.department, draft.mission, draft.revision, draft.contract_digest, template_bytes],
+        ).map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// The canonical bytes of an *executable* revision: published, backed by a stored template, and
+    /// still matching its pinned digest. A draft, a retired revision, a digest-only revision or any
+    /// mismatch yields `None`, never a fallback. Execution authority is a separate, per-run decision.
+    pub fn published_template(
+        &mut self,
+        tenant: &str,
+        department: &str,
+        mission: &str,
+        revision: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        if !id(tenant) || !id(department) || !id(mission) || revision == 0 {
+            return Err("invalid mission template query".into());
+        }
+        published_in(&self.db, tenant, department, mission, revision)
     }
 
     /// Independent, enabled reviewer publishes only the exact pinned digest.
@@ -389,6 +412,110 @@ impl DispatchStore {
     }
 }
 
+const TEMPLATE_DOMAIN: &[u8] = b"jani.mission-template/v1\0";
+pub(super) const TEMPLATE_API_VERSION: &str = "jani.dev/mission-template/v1";
+
+/// Transaction-usable form of [`DispatchStore::published_template`]. Callers that make a decision from
+/// the publication must call it inside the same transaction as the decision.
+pub(super) fn published_in(
+    db: &Connection,
+    tenant: &str,
+    department: &str,
+    mission: &str,
+    revision: u32,
+) -> Result<Option<Vec<u8>>> {
+    let row: Option<(String, String, Vec<u8>)> = db
+        .query_row(
+            "SELECT m.state,m.contract_digest,t.template_bytes FROM mission_revision m
+             JOIN mission_template t USING(tenant,department,mission,revision)
+             WHERE m.tenant=?1 AND m.department=?2 AND m.mission=?3 AND m.revision=?4",
+            params![tenant, department, mission, revision],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    Ok(row.and_then(|(state, pinned, bytes)| {
+        (state == "published" && template_digest(&bytes) == pinned).then_some(bytes)
+    }))
+}
+
+/// Same domain-separated digest as `jani_core::mission_template`; a cross-crate test keeps them equal.
+pub(super) fn template_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(TEMPLATE_DOMAIN);
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn check_template_bytes(actor: &str, draft: &MissionDraft<'_>, bytes: &[u8]) -> Result<()> {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return Err("mission template size is out of range".into());
+    }
+    if template_digest(bytes) != draft.contract_digest {
+        return Err("mission template digest does not match its bytes".into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| "mission template is not valid JSON")?;
+    let text = |path: &[&str]| {
+        path.iter()
+            .try_fold(&value, |v, k| v.get(k))
+            .and_then(|v| v.as_str())
+    };
+    let revision = value
+        .pointer("/metadata/revision")
+        .and_then(serde_json::Value::as_u64);
+    if text(&["apiVersion"]) != Some(TEMPLATE_API_VERSION)
+        || text(&["kind"]) != Some("MissionTemplate")
+        || text(&["metadata", "tenant"]) != Some(draft.tenant)
+        || text(&["metadata", "department"]) != Some(draft.department)
+        || text(&["metadata", "mission"]) != Some(draft.mission)
+        || text(&["metadata", "owner"]) != Some(actor)
+        || revision != Some(u64::from(draft.revision))
+    {
+        return Err("mission template does not match the revision it is registered under".into());
+    }
+    Ok(())
+}
+
+/// Shared by digest-only and template-backed drafting so the ownership and consecutive-revision
+/// rules are identical.
+fn draft_in(tx: &Connection, actor: &str, draft: &MissionDraft<'_>) -> Result<()> {
+    {
+        if role(tx, draft.tenant, draft.department, actor)?.as_deref() != Some(Role::Manager.name())
+        {
+            return Err("mission owner role denied".into());
+        }
+        let max: u32 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(revision),0) FROM mission_revision
+             WHERE tenant=?1 AND department=?2 AND mission=?3",
+                params![draft.tenant, draft.department, draft.mission],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if max > 0 {
+            let owner: String = tx.query_row(
+                "SELECT owner FROM mission_revision WHERE tenant=?1 AND department=?2 AND mission=?3 AND revision=?4",
+                params![draft.tenant,draft.department,draft.mission,max], |r| r.get(0),
+            ).map_err(sql)?;
+            if owner != actor {
+                return Err("mission ownership transfer requires a separate workflow".into());
+            }
+        }
+        if max.checked_add(1) != Some(draft.revision) {
+            return Err("mission revisions must be consecutive and immutable".into());
+        }
+        tx.execute(
+            "INSERT INTO mission_revision(tenant,department,mission,revision,contract_digest,owner,state)
+             VALUES(?1,?2,?3,?4,?5,?6,'draft')",
+            params![draft.tenant, draft.department, draft.mission, draft.revision, draft.contract_digest, actor],
+        ).map_err(sql)?;
+        record(tx, actor, draft, "draft")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +642,224 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(db.publish_mission(&reviewer, &second).is_err());
+    }
+
+    fn template_json(actor: &str, revision: u32) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": TEMPLATE_API_VERSION, "kind": "MissionTemplate",
+            "metadata": {"tenant":"a","department":"risk","mission":"brief","owner":actor,"revision":revision},
+            "spec": {"purpose":"brief"}
+        })
+    }
+
+    #[test]
+    fn template_backed_revisions_are_immutable_and_executable_only_when_published() {
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let mut enroll = |department, subject, role| {
+            db.enroll_identity(
+                "a",
+                department,
+                ("https://issuer.test", "jani", subject),
+                role,
+            )
+            .unwrap()
+        };
+        let manager = enroll("risk", "owner", Role::Manager);
+        let reviewer = enroll("risk", "reviewer", Role::Reviewer);
+        let operator = enroll("risk", "operator", Role::Operator);
+        let other_manager = enroll("risk", "other", Role::Manager);
+        let bytes = serde_json::to_vec(&template_json(&manager, 1)).unwrap();
+        let pinned = template_digest(&bytes);
+        let draft = MissionDraft {
+            tenant: "a",
+            department: "risk",
+            mission: "brief",
+            revision: 1,
+            contract_digest: &pinned,
+        };
+        // Refused: not a manager, wrong digest, wrong scope, wrong owner, wrong revision, oversize.
+        assert!(db
+            .draft_mission_template(&operator, &draft, &bytes)
+            .is_err());
+        let wrong_digest = MissionDraft {
+            contract_digest: &"0".repeat(64),
+            ..draft.clone()
+        };
+        assert!(db
+            .draft_mission_template(&manager, &wrong_digest, &bytes)
+            .is_err());
+        let mutate = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v = template_json(&manager, 1);
+            f(&mut v);
+            let b = serde_json::to_vec(&v).unwrap();
+            let d = template_digest(&b);
+            (b, d)
+        };
+        type Mutation<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
+        let cases: Vec<(&str, Mutation<'_>)> = vec![
+            ("tenant", Box::new(|v| v["metadata"]["tenant"] = "b".into())),
+            (
+                "department",
+                Box::new(|v| v["metadata"]["department"] = "sales".into()),
+            ),
+            (
+                "mission",
+                Box::new(|v| v["metadata"]["mission"] = "other".into()),
+            ),
+            (
+                "owner",
+                Box::new(|v| v["metadata"]["owner"] = other_manager.clone().into()),
+            ),
+            (
+                "revision",
+                Box::new(|v| v["metadata"]["revision"] = 2.into()),
+            ),
+            (
+                "version",
+                Box::new(|v| v["apiVersion"] = "jani.dev/v1alpha1".into()),
+            ),
+            ("kind", Box::new(|v| v["kind"] = "WorkContract".into())),
+        ];
+        for (name, f) in cases {
+            let (b, d) = mutate(&*f);
+            let draft = MissionDraft {
+                contract_digest: &d,
+                ..draft.clone()
+            };
+            assert!(
+                db.draft_mission_template(&manager, &draft, &b).is_err(),
+                "{name}"
+            );
+        }
+        assert!(db
+            .draft_mission_template(&manager, &draft, &vec![b' '; 65537])
+            .is_err());
+        assert!(db.draft_mission_template(&manager, &draft, b"").is_err());
+        assert!(db
+            .published_template("a", "risk", "brief", 1)
+            .unwrap()
+            .is_none());
+
+        db.draft_mission_template(&manager, &draft, &bytes).unwrap();
+        // A draft is not executable, and the revision cannot be drafted twice.
+        assert!(db
+            .published_template("a", "risk", "brief", 1)
+            .unwrap()
+            .is_none());
+        assert!(db.draft_mission_template(&manager, &draft, &bytes).is_err());
+        // Only the independent reviewer, publishing the exact pinned digest, makes it executable.
+        assert!(db.publish_mission(&manager, &draft).is_err());
+        let wrong = MissionDraft {
+            contract_digest: &"1".repeat(64),
+            ..draft.clone()
+        };
+        assert!(db.publish_mission(&reviewer, &wrong).is_err());
+        db.publish_mission(&reviewer, &draft).unwrap();
+        assert_eq!(
+            db.published_template("a", "risk", "brief", 1).unwrap(),
+            Some(bytes.clone())
+        );
+        // Scope is exact: another tenant, department, mission or revision sees nothing.
+        for (t, d, m, r) in [
+            ("b", "risk", "brief", 1),
+            ("a", "sales", "brief", 1),
+            ("a", "risk", "other", 1),
+            ("a", "risk", "brief", 2),
+        ] {
+            assert!(
+                db.published_template(t, d, m, r).unwrap().is_none(),
+                "{t}/{d}/{m}/{r}"
+            );
+        }
+        assert!(db.published_template("a", "risk", "brief", 0).is_err());
+        assert!(db.published_template("a b", "risk", "brief", 1).is_err());
+
+        // Stored bytes can never be edited or removed, even by direct SQL.
+        assert!(db
+            .db
+            .execute("UPDATE mission_template SET template_bytes=x'00'", [])
+            .is_err());
+        assert!(db
+            .db
+            .execute(
+                "UPDATE mission_template SET template_digest=?1",
+                [&"2".repeat(64)]
+            )
+            .is_err());
+        assert!(db.db.execute("DELETE FROM mission_template", []).is_err());
+        assert_eq!(
+            db.published_template("a", "risk", "brief", 1).unwrap(),
+            Some(bytes)
+        );
+
+        // Retirement stops new executions of that revision.
+        db.retire_mission(&manager, &draft).unwrap();
+        assert!(db
+            .published_template("a", "risk", "brief", 1)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn digest_only_revisions_stay_non_executable_even_when_published() {
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let mut enroll = |subject, role| {
+            db.enroll_identity("a", "risk", ("https://issuer.test", "jani", subject), role)
+                .unwrap()
+        };
+        let manager = enroll("owner", Role::Manager);
+        let reviewer = enroll("reviewer", Role::Reviewer);
+        let pinned = "a".repeat(64);
+        let draft = MissionDraft {
+            tenant: "a",
+            department: "risk",
+            mission: "brief",
+            revision: 1,
+            contract_digest: &pinned,
+        };
+        db.draft_mission(&manager, &draft).unwrap();
+        db.publish_mission(&reviewer, &draft).unwrap();
+        // Existing registry behaviour is unchanged, and it has no template, so it cannot run.
+        assert!(db
+            .published_template("a", "risk", "brief", 1)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn a_swapped_template_row_is_not_returned() {
+        // Defence in depth: if bytes ever disagreed with the pinned digest, nothing is executable.
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let mut enroll = |subject, role| {
+            db.enroll_identity("a", "risk", ("https://issuer.test", "jani", subject), role)
+                .unwrap()
+        };
+        let manager = enroll("owner", Role::Manager);
+        let reviewer = enroll("reviewer", Role::Reviewer);
+        let bytes = serde_json::to_vec(&template_json(&manager, 1)).unwrap();
+        let pinned = template_digest(&bytes);
+        let draft = MissionDraft {
+            tenant: "a",
+            department: "risk",
+            mission: "brief",
+            revision: 1,
+            contract_digest: &pinned,
+        };
+        db.draft_mission_template(&manager, &draft, &bytes).unwrap();
+        db.publish_mission(&reviewer, &draft).unwrap();
+        // Simulate corruption by dropping the trigger the way only a database owner could.
+        db.db
+            .execute_batch("DROP TRIGGER mission_template_no_update")
+            .unwrap();
+        db.db
+            .execute(
+                "UPDATE mission_template SET template_bytes=?1",
+                [b"{}".to_vec()],
+            )
+            .unwrap();
+        assert!(db
+            .published_template("a", "risk", "brief", 1)
+            .unwrap()
+            .is_none());
     }
 }

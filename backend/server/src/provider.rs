@@ -4,13 +4,17 @@ use crate::config::{JResult, ModelChoice};
 use jani_core::authority::AuthorityWindow;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_PROVIDERS: usize = 256;
+/// Providers keyed by (endpoint authority, keyed credential fingerprint).
+type ProviderRegistry = HashMap<(String, u64), Arc<Provider>>;
 const MAX_FALLBACKS: usize = 8;
 const COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -66,7 +70,13 @@ impl Provider {
     }
 
     pub fn for_choice(choice: &ModelChoice) -> JResult<Arc<Self>> {
-        static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Provider>>>> = OnceLock::new();
+        // Providers are shared per (endpoint, credential). The credential is never
+        // stored or hashed with a fixed algorithm: it is folded into a fingerprint
+        // keyed by a per-process random seed, so the registry key cannot be
+        // recomputed or compared outside this process. A collision would only
+        // make two credentials on the same endpoint share one concurrency limit.
+        static REGISTRY: OnceLock<Mutex<ProviderRegistry>> = OnceLock::new();
+        static SEED: OnceLock<RandomState> = OnceLock::new();
         static LIMIT: OnceLock<JResult<usize>> = OnceLock::new();
         let limit = LIMIT
             .get_or_init(|| match std::env::var("JANI_PROVIDER_CONCURRENCY") {
@@ -79,13 +89,10 @@ impl Provider {
                 Err(error) => Err(error.to_string()),
             })
             .clone()?;
-        let key = jani_core::types::sha256_hex(
-            format!(
-                "{}\0{}",
-                crate::net::url_authority(&choice.api_base),
-                choice.api_key().unwrap_or("")
-            )
-            .as_bytes(),
+        let key = (
+            crate::net::url_authority(&choice.api_base).to_string(),
+            SEED.get_or_init(RandomState::new)
+                .hash_one(choice.api_key().unwrap_or("")),
         );
         let mut registry = REGISTRY
             .get_or_init(|| Mutex::new(HashMap::new()))

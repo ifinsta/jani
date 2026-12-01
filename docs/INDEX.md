@@ -29,6 +29,7 @@ The documents below define Jani's implemented boundaries and forward-looking con
 - [ASK — the agent asks instead of guessing: web card, terminal UI, line prompt, blocked tasks](ASK.md)
 - [RELEASE ACCEPTANCE](RELEASE_ACCEPTANCE.md)
 - [ENTERPRISE CONSOLIDATION — capability baseline and E1–E8 gates](jani_enterprise_proposals/07_ENTERPRISE_CONSOLIDATION.md)
+- [RELIABLE ENTERPRISE COMPLETION tracker — R0/R1a state and evidence](jani_enterprise_proposals/08_IMPLEMENTATION_TRACKER.md)
 
 ## Core, security and lifecycle
 

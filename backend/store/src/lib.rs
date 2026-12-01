@@ -303,6 +303,24 @@ pub(crate) fn test_temp_dir(prefix: &str) -> PathBuf {
     }
 }
 
+/// A nonce that is unique per call, for tests that need to prove one-time use
+/// without committing a fixed value.
+#[cfg(test)]
+pub(crate) fn fresh_nonce() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "{:x}{:x}{:x}",
+        std::process::id(),
+        nanos,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
