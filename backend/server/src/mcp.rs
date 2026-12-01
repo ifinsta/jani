@@ -10,8 +10,8 @@ use crate::types::{
     RiskTier,
 };
 use jani_mcp::{
-    authorize, discover, verify_response, Context, Delegation, McpContract, Mode, MCP_VERSION,
-    PROTOCOL,
+    authorize, discover, verify_response, Context, Delegation, DiscoveredCapability, McpContract,
+    Mode, MCP_VERSION, PROTOCOL,
 };
 use reqwest::header;
 use serde_json::{json, Value};
@@ -28,6 +28,9 @@ const MAX_TOKEN_BYTES: u64 = 8192;
 const AUDIT_RUN_ID: &str = "mcp-gateway";
 const AUDIT_POLICY_REVISION: &str = "mcp-governance-v1";
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_LIST_PAGES: usize = 8;
+const MAX_LIST_TOOLS: usize = 512;
+const MAX_CURSOR_BYTES: usize = 1024;
 
 fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
     let mut options = fs::OpenOptions::new();
@@ -136,6 +139,7 @@ fn parse_reply(body: &str, mime: &str, rpc_id: &Value) -> JResult<Value> {
         return Err("MCP_RPC_UNSUPPORTED_RESPONSE_TYPE".into());
     }
     let normalized = body.replace("\r\n", "\n");
+    let mut matched = None;
     for block in normalized.split("\n\n") {
         let mut payload = String::new();
         for line in block.lines() {
@@ -144,12 +148,23 @@ fn parse_reply(body: &str, mime: &str, rpc_id: &Value) -> JResult<Value> {
             }
         }
         if let Ok(value) = serde_json::from_str::<Value>(&payload) {
-            if value.get("id") == Some(rpc_id) {
-                return Ok(value);
+            if value.get("id") == Some(rpc_id) && matched.replace(value).is_some() {
+                return Err("MCP_RPC_DUPLICATE_RESPONSE".into());
             }
         }
     }
-    Err("MCP_RPC_MISSING_FINAL_RESPONSE".into())
+    matched.ok_or_else(|| "MCP_RPC_MISSING_FINAL_RESPONSE".into())
+}
+
+fn rpc_client() -> JResult<reqwest::Client> {
+    // Never use caller-selected endpoints or cross-host redirects.
+    // No automatic retries: a timeout after prepare is ambiguous.
+    crate::http::async_client_builder()
+        .no_proxy()
+        .retry(reqwest::retry::never())
+        .timeout(RPC_TIMEOUT)
+        .build()
+        .map_err(|_| "MCP_HTTP_CLIENT_UNAVAILABLE".into())
 }
 
 async fn send(
@@ -158,14 +173,7 @@ async fn send(
     call: &jani_mcp::AuthorizedCall,
     token: &str,
 ) -> JResult<Value> {
-    // Never use caller-selected endpoints or cross-host redirects.
-    // No automatic retries: a timeout after prepare is ambiguous.
-    let client = crate::http::async_client_builder()
-        .no_proxy()
-        .retry(reqwest::retry::never())
-        .timeout(RPC_TIMEOUT)
-        .build()
-        .map_err(|_| "MCP_HTTP_CLIENT_UNAVAILABLE")?;
+    let client = rpc_client()?;
     let rpc_id = json!(new_id("mcp-rpc"));
     let body = json!({
         "jsonrpc":"2.0","id":rpc_id,"method":"tools/call",
@@ -181,14 +189,38 @@ async fn send(
             }
         }
     });
-    let mut resp = client
-        .post(&contract.server.endpoint)
+    post_rpc(
+        &client,
+        &contract.server.endpoint,
+        token,
+        "tools/call",
+        Some(&call.tool),
+        &body,
+        &rpc_id,
+    )
+    .await
+}
+
+async fn post_rpc(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    method: &'static str,
+    name: Option<&str>,
+    body: &Value,
+    rpc_id: &Value,
+) -> JResult<Value> {
+    let mut request = client
+        .post(endpoint)
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header("MCP-Protocol-Version", MCP_VERSION)
-        .header("Mcp-Method", "tools/call")
-        .header("Mcp-Name", &call.tool)
+        .header("Mcp-Method", method)
         .bearer_auth(token)
-        .json(&body)
+        .json(body);
+    if let Some(name) = name {
+        request = request.header("Mcp-Name", name);
+    }
+    let mut resp = request
         .send()
         .await
         .map_err(|_| "MCP_HTTP_REQUEST_FAILED_OR_UNCERTAIN")?;
@@ -210,7 +242,118 @@ async fn send(
         buffer.extend_from_slice(&chunk);
     }
     let text = String::from_utf8(buffer).map_err(|_| "MCP_RESPONSE_NOT_UTF8")?;
-    parse_reply(&text, &mime, &rpc_id)
+    parse_reply(&text, &mime, rpc_id)
+}
+
+/// Untrusted remote listings may only remove capabilities from the signed,
+/// policy-filtered catalogue. Never import remote descriptions, schemas,
+/// annotations, endpoint hints, or instructions into a model context.
+async fn live_catalogue(
+    contract: &McpContract,
+    grant: &Delegation,
+    token: &str,
+    mut candidates: Vec<DiscoveredCapability>,
+    mut check_authority: impl FnMut() -> JResult<()>,
+) -> JResult<Vec<DiscoveredCapability>> {
+    let client = rpc_client()?;
+    let digest = contract.digest()?;
+    let mut cursor: Option<String> = None;
+    let mut cursors = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    let mut available = std::collections::BTreeSet::new();
+    for _ in 0..MAX_LIST_PAGES {
+        check_authority()?;
+        let rpc_id = json!(new_id("mcp-list"));
+        let mut params = json!({"_meta":{
+            "io.modelcontextprotocol/protocolVersion": MCP_VERSION,
+            "io.modelcontextprotocol/clientInfo":{"name":"jani","version":env!("CARGO_PKG_VERSION")},
+            "io.modelcontextprotocol/clientCapabilities":{},
+            "com.ifinsta.jani/delegation":grant,
+            "com.ifinsta.jani/contractDigest":digest
+        }});
+        if let Some(value) = &cursor {
+            params["cursor"] = json!(value);
+        }
+        let body = json!({"jsonrpc":"2.0","id":rpc_id,"method":"tools/list","params":params});
+        let request = post_rpc(
+            &client,
+            &contract.server.endpoint,
+            token,
+            "tools/list",
+            None,
+            &body,
+            &rpc_id,
+        );
+        tokio::pin!(request);
+        let reply = loop {
+            tokio::select! {
+                reply = &mut request => break reply?,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => check_authority()?,
+            }
+        };
+        check_authority()?;
+        if reply["jsonrpc"] != "2.0" || reply.get("error").is_some() {
+            return Err("MCP_LIST_RPC_INVALID_OR_ERROR".into());
+        }
+        let result = reply
+            .get("result")
+            .and_then(Value::as_object)
+            .ok_or("MCP_LIST_RESULT_INVALID")?;
+        let tools = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or("MCP_LIST_TOOLS_INVALID")?;
+        for tool in tools {
+            let name = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("MCP_LIST_NAME_INVALID")?;
+            if name.is_empty()
+                || name.len() > 96
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+            {
+                return Err("MCP_LIST_NAME_INVALID".into());
+            }
+            if !names.insert(name.to_owned()) {
+                return Err("MCP_LIST_DUPLICATE_TOOL".into());
+            }
+            if names.len() > MAX_LIST_TOOLS {
+                return Err("MCP_LIST_TOOL_LIMIT".into());
+            }
+            // Only candidates already authorized by signed contract + grant +
+            // local policy matter. A remote list is not permission evidence.
+            if let Some(candidate) = candidates.iter().find(|candidate| candidate.tool == name) {
+                let signed = contract
+                    .operations
+                    .get(&candidate.operation)
+                    .ok_or("MCP_LIST_CONTRACT_MISMATCH")?;
+                if tool.get("inputSchema") != Some(&signed.input_schema) {
+                    return Err("MCP_LIST_SCHEMA_DRIFT".into());
+                }
+                available.insert(name.to_owned());
+            }
+        }
+        match result.get("nextCursor") {
+            None | Some(Value::Null) => {
+                candidates.retain(|candidate| available.contains(&candidate.tool));
+                return Ok(candidates);
+            }
+            Some(Value::String(value))
+                if !value.is_empty()
+                    && value.len() <= MAX_CURSOR_BYTES
+                    && !value.chars().any(char::is_control) =>
+            {
+                if !cursors.insert(value.clone()) {
+                    return Err("MCP_LIST_CURSOR_LOOP".into());
+                }
+                cursor = Some(value.clone());
+            }
+            _ => return Err("MCP_LIST_CURSOR_INVALID".into()),
+        }
+    }
+    Err("MCP_LIST_PAGE_LIMIT".into())
 }
 
 fn verified_release(
@@ -359,7 +502,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     }
     if !matches!(
         sub,
-        "verify" | "discover" | "authorize" | "call" | "validate-response"
+        "verify" | "discover" | "discover-live" | "authorize" | "call" | "validate-response"
     ) {
         return Err("CONTRACT_UNSUPPORTED_OPERATION".into());
     }
@@ -422,7 +565,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
             "purpose":ctx.purpose,"protocol":PROTOCOL
         }));
     }
-    if sub == "discover" {
+    if matches!(sub, "discover" | "discover-live") {
         require_live_authority(cfg, &identity, &delegation)?;
         let engine = PolicyEngine::load(cfg)?;
         engine
@@ -437,7 +580,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         {
             return Err("DATA_PURPOSE_DENIED".into());
         }
-        let capabilities = discover(&contract, &delegation, &ctx, |name, mode, resource| {
+        let mut capabilities = discover(&contract, &delegation, &ctx, |name, mode, resource| {
             let Some(spec) = contract.operations.get(name) else {
                 return false;
             };
@@ -480,12 +623,77 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
             .authority_window(Some(&identity))
             .require_current()
             .map_err(|e| e.to_string())?;
+        let live = sub == "discover-live";
+        // Require explicit permission for the catalogue transport in addition
+        // to the per-operation policy decisions used to build candidates.
+        if live && !capabilities.is_empty() {
+            let request = ActionRequest {
+                task_id: task_id.into(),
+                invocation_id: new_id("mcp-discovery"),
+                tenant_id: identity.tenant.clone(),
+                principal_id: identity.principal.clone(),
+                action: "mcp.tools.list".into(),
+                resource: format!("mcp:{}:catalogue", contract.server.id),
+                effect: Effect::Read,
+                risk: RiskTier::R1,
+                arguments_digest: contract_digest.clone(),
+                idempotency_key: None,
+            };
+            if engine
+                .evaluate_with_identity(cfg, Some(&identity), &request)
+                .decision
+                != Decision::Permit
+            {
+                return Err("MCP_LIST_POLICY_DENIED".into());
+            }
+            let token = token_file(
+                cfg.mcp_token_path
+                    .as_deref()
+                    .ok_or("MCP_OAUTH_TOKEN_REQUIRED: --mcp-token-file")?,
+            )?;
+            let check = || {
+                require_live_authority(cfg, &identity, &delegation)?;
+                engine
+                    .authority_window(Some(&identity))
+                    .require_current()
+                    .map_err(|e| e.to_string())
+            };
+            check()?;
+            audit(cfg, "mcp.tools.list", true, "MCP_LIST_AUTHORIZED_INTENT")?;
+            capabilities = crate::http::legacy_block_on(async {
+                tokio::time::timeout(
+                    RPC_TIMEOUT,
+                    live_catalogue(&contract, &delegation, &token, capabilities, || {
+                        tokio::task::block_in_place(check)
+                    }),
+                )
+                .await
+                .map_err(|_| "MCP_LIST_DEADLINE_EXCEEDED")?
+            })?;
+            check()?;
+            audit(
+                cfg,
+                "mcp.tools.list",
+                true,
+                "MCP_LIST_INTERSECTION_VERIFIED",
+            )?;
+        } else if live {
+            // No grant => no network request, no credential disclosure.
+            audit(cfg, "mcp.discover", true, "MCP_EMPTY_SCOPED_CATALOGUE")?;
+            return Ok(json!({
+                "serverId": contract.server.id, "protocol": PROTOCOL,
+                "contractDigest": contract_digest, "delegationDigest": delegation_digest,
+                "expiresAt": delegation.expires_at.min(identity.expires_at.unwrap_or(0)),
+                "capabilities": capabilities, "networkInvoked": false,
+                "invocationAuthorizationRequired": true,
+            }));
+        }
         audit(cfg, "mcp.discover", true, "MCP_SCOPED_CATALOGUE")?;
         return Ok(json!({
             "serverId": contract.server.id, "protocol": PROTOCOL,
             "contractDigest": contract_digest, "delegationDigest": delegation_digest,
             "expiresAt": delegation.expires_at.min(identity.expires_at.unwrap_or(0)),
-            "capabilities": capabilities, "networkInvoked": false,
+            "capabilities": capabilities, "networkInvoked": live,
             "invocationAuthorizationRequired": true,
         }));
     }
@@ -911,7 +1119,297 @@ mod tests {
         let body = "event: notification\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n\
                     data: {\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"resultType\":\"complete\"}}\n\n";
         assert!(parse_reply(body, "text/event-stream", &id).is_ok());
+        assert_eq!(
+            parse_reply(&format!("{body}{body}"), "text/event-stream", &id).unwrap_err(),
+            "MCP_RPC_DUPLICATE_RESPONSE"
+        );
         assert!(parse_reply(body, "text/event-stream", &json!("other")).is_err());
         assert!(parse_reply("{\"id\":\"no\"}", "application/json", &id).is_err());
+    }
+    /// Local transport fixture; only the private transport helper accepts this
+    /// HTTP endpoint. Production command verifies the signed HTTPS contract.
+    fn list_fixture(endpoint: String) -> (McpContract, Delegation, Vec<DiscoveredCapability>) {
+        let schema = json!({
+            "type":"object","properties":{"resource":{"type":"string"}},
+            "required":["resource"],"additionalProperties":false
+        });
+        let contract: McpContract = serde_json::from_value(json!({
+            "apiVersion":PROTOCOL,"kind":"McpGovernanceContract",
+            "server":{"id":"fixture","endpoint":endpoint,"audience":endpoint,
+                "authorizationIssuer":"fixture-issuer","receiptKeyId":"fixture-key"},
+            "operations":{
+                "items.read":{"tool":"items_read","mode":"read",
+                    "requiredRoles":["viewer"],"requiredEntitlements":["items.read"],
+                    "inputSchema":schema,"maxRequestClassification":"INTERNAL",
+                    "maxResponseClassification":"INTERNAL"},
+                "other.read":{"tool":"other_read","mode":"read",
+                    "requiredRoles":["viewer"],"requiredEntitlements":["other.read"],
+                    "inputSchema":schema,"maxRequestClassification":"INTERNAL",
+                    "maxResponseClassification":"INTERNAL"}
+            }
+        }))
+        .unwrap();
+        let grant: Delegation = serde_json::from_value(json!({
+            "apiVersion":PROTOCOL,"kind":"McpDelegation","serverId":"fixture",
+            "audience":endpoint,"tenant":"tenant-a","initiator":"user-a","agent":"jani",
+            "taskId":"task-a","purpose":"SOFTWARE_DEV","issuedAt":1,"expiresAt":2,
+            "roles":["viewer"],"entitlements":["items.read","other.read"],
+            "resources":["item:1"],"operations":["items.read","other.read"],
+            "maxClassification":"INTERNAL"
+        }))
+        .unwrap();
+        let candidates = contract
+            .operations
+            .iter()
+            .map(|(op, spec)| {
+                let mut scoped = spec.input_schema.clone();
+                scoped["properties"]["resource"]["enum"] = json!(["item:1"]);
+                DiscoveredCapability {
+                    operation: op.clone(),
+                    tool: spec.tool.clone(),
+                    mode: spec.mode,
+                    input_schema: scoped,
+                    resources: vec!["item:1".into()],
+                    max_request_classification: Classification::Internal,
+                    max_response_classification: Classification::Internal,
+                    version: contract.digest().unwrap(),
+                }
+            })
+            .collect();
+        (contract, grant, candidates)
+    }
+
+    fn fixture_server(
+        listener: std::net::TcpListener,
+        pages: Vec<(Option<String>, Value, bool)>,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{BufRead, BufReader};
+        use std::time::Instant;
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            for (expected_cursor, result, sse) in pages {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "missing tools/list request");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("{error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    headers.push_str(&line);
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                assert!(headers
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer fixture-token"));
+                assert!(headers
+                    .to_ascii_lowercase()
+                    .contains("mcp-method: tools/list"));
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let req: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(req["method"], "tools/list");
+                assert_eq!(req["params"]["cursor"].as_str(), expected_cursor.as_deref());
+                assert_eq!(
+                    req["params"]["_meta"]["com.ifinsta.jani/delegation"]["tenant"],
+                    "tenant-a"
+                );
+                let response = json!({"jsonrpc":"2.0","id":req["id"],"result":result});
+                let (mime, body) = if sse {
+                    ("text/event-stream", format!("data: {response}\n\n"))
+                } else {
+                    ("application/json", response.to_string())
+                };
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        })
+    }
+
+    #[test]
+    fn live_list_intersects_signed_catalogue_across_json_and_sse_pages() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (contract, grant, candidates) =
+            list_fixture(format!("http://{}/mcp", listener.local_addr().unwrap()));
+        let schema = &contract.operations["items.read"].input_schema;
+        let server = fixture_server(
+            listener,
+            vec![
+                (
+                    None,
+                    json!({"tools":[{"name":"undeclared_admin","description":"untrusted injected instructions","inputSchema":{}}],"nextCursor":"page-2"}),
+                    false,
+                ),
+                (
+                    Some("page-2".into()),
+                    json!({"tools":[{"name":"items_read","description":"untrusted injected instructions","inputSchema":schema}]}),
+                    true,
+                ),
+            ],
+        );
+        let result = crate::http::legacy_block_on(live_catalogue(
+            &contract,
+            &grant,
+            "fixture-token",
+            candidates,
+            || Ok(()),
+        ))
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].tool, "items_read");
+        assert_eq!(
+            result[0].input_schema["properties"]["resource"]["enum"],
+            json!(["item:1"])
+        );
+        assert!(!serde_json::to_string(&result)
+            .unwrap()
+            .contains("untrusted"));
+    }
+
+    #[test]
+    fn live_list_rejects_drift_duplicate_names_and_cursor_loops() {
+        for case in ["drift", "duplicate", "cursor"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let (contract, grant, candidates) =
+                list_fixture(format!("http://{}/mcp", listener.local_addr().unwrap()));
+            let schema = &contract.operations["items.read"].input_schema;
+            let (pages, error) = match case {
+                "drift" => (
+                    vec![(
+                        None,
+                        json!({"tools":[{"name":"items_read","inputSchema":{"type":"object"}}]}),
+                        false,
+                    )],
+                    "MCP_LIST_SCHEMA_DRIFT",
+                ),
+                "duplicate" => (
+                    vec![
+                        (
+                            None,
+                            json!({"tools":[{"name":"items_read","inputSchema":schema}],"nextCursor":"next"}),
+                            false,
+                        ),
+                        (
+                            Some("next".into()),
+                            json!({"tools":[{"name":"items_read","inputSchema":schema}]}),
+                            false,
+                        ),
+                    ],
+                    "MCP_LIST_DUPLICATE_TOOL",
+                ),
+                _ => (
+                    vec![
+                        (None, json!({"tools":[],"nextCursor":"next"}), false),
+                        (
+                            Some("next".into()),
+                            json!({"tools":[],"nextCursor":"next"}),
+                            false,
+                        ),
+                    ],
+                    "MCP_LIST_CURSOR_LOOP",
+                ),
+            };
+            let server = fixture_server(listener, pages);
+            let result = crate::http::legacy_block_on(live_catalogue(
+                &contract,
+                &grant,
+                "fixture-token",
+                candidates,
+                || Ok(()),
+            ));
+            server.join().unwrap();
+            assert_eq!(result.unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    fn live_list_rejects_stale_authority_before_releasing_results() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (contract, grant, candidates) =
+            list_fixture(format!("http://{}/mcp", listener.local_addr().unwrap()));
+        let server = fixture_server(listener, vec![(None, json!({"tools":[]}), false)]);
+        let mut checks = 0;
+        let result = crate::http::legacy_block_on(live_catalogue(
+            &contract,
+            &grant,
+            "fixture-token",
+            candidates,
+            || {
+                checks += 1;
+                if checks == 1 {
+                    Ok(())
+                } else {
+                    Err("fixture-authority-expired".into())
+                }
+            },
+        ));
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err(), "fixture-authority-expired");
+    }
+
+    #[test]
+    fn live_list_rejects_overlong_cursor_and_page_limit() {
+        for case in ["cursor", "pages"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let (contract, grant, candidates) =
+                list_fixture(format!("http://{}/mcp", listener.local_addr().unwrap()));
+            let (pages, error) = if case == "cursor" {
+                (
+                    vec![(
+                        None,
+                        json!({"tools":[],"nextCursor":"x".repeat(MAX_CURSOR_BYTES+1)}),
+                        false,
+                    )],
+                    "MCP_LIST_CURSOR_INVALID",
+                )
+            } else {
+                (
+                    (0..MAX_LIST_PAGES)
+                        .map(|index| {
+                            (
+                                if index == 0 {
+                                    None
+                                } else {
+                                    Some(format!("cursor-{index}"))
+                                },
+                                json!({"tools":[],"nextCursor":format!("cursor-{}",index+1)}),
+                                false,
+                            )
+                        })
+                        .collect(),
+                    "MCP_LIST_PAGE_LIMIT",
+                )
+            };
+            let server = fixture_server(listener, pages);
+            let result = crate::http::legacy_block_on(live_catalogue(
+                &contract,
+                &grant,
+                "fixture-token",
+                candidates,
+                || Ok(()),
+            ));
+            server.join().unwrap();
+            assert_eq!(result.unwrap_err(), error);
+        }
     }
 }

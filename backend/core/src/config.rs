@@ -311,7 +311,7 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|discover [OPTIONS]
+  jani mcp verify|discover|discover-live [OPTIONS]
   jani mcp authorize|call|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
