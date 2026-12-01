@@ -479,6 +479,79 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     .unwrap();
     let restored = run("organization.news.read", "organization:news");
     assert!(restored.status.success());
+    // The public agent receives an empty catalogue when only nonpublic
+    // operations are signed. A hostile provider still returns a local write.
+    policy.spec.data.allowed_providers = vec!["*".into()];
+    policy.spec.data.allowed_regions = vec!["*".into()];
+    let signature = sign_bytes(&policy.signing_bytes().unwrap(), 0x55, "policy");
+    policy.signature = Some(jani_core::policy::PolicySignature {
+        key_id: signature.key_id,
+        value: signature.value,
+    });
+    fs::write(&policy_path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let provider = support::provider::start(vec![
+        support::provider::write(1, "must-not-exist.txt", "forged tool"),
+        support::provider::say("The local write was denied."),
+    ]);
+    let result = support::jani()
+        .args([
+            "run",
+            "Only read public data.",
+            "--mcp-agent-only",
+            "--repo",
+            root.to_str().unwrap(),
+            "--state-dir",
+            root.join(".jani").to_str().unwrap(),
+            "--tenant",
+            "org-1",
+            "--principal",
+            "user-7",
+            "--task",
+            "task-1",
+            "--purpose",
+            "SOFTWARE_DEV",
+            "--identity",
+            id_path.to_str().unwrap(),
+            "--identity-key",
+            &key(0x11, "identity"),
+            "--mcp-contract",
+            contract_path.to_str().unwrap(),
+            "--mcp-delegation",
+            grant_path.to_str().unwrap(),
+            "--mcp-contract-key",
+            &key(0x22, "contract"),
+            "--mcp-delegation-key",
+            &key(0x33, "authorization"),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--policy-key",
+            &policy_key,
+            "--protocol",
+            "openai",
+        ])
+        .env("JANI_API_BASE", &provider.base)
+        .env("JANI_API_KEY", "fixture-key")
+        .env("JANI_MODEL", "fixture")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("JANI_MODE")
+        .env_remove("JANI_POLICY")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!root.join("must-not-exist.txt").exists());
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| r
+        .get("tools")
+        .is_none_or(|t| t.as_array().is_some_and(|a| a.is_empty()))));
+    assert!(requests[1]["messages"]
+        .to_string()
+        .contains("MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"));
+    drop(requests);
 
     fs::remove_dir_all(root).unwrap();
 }
