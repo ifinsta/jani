@@ -5,6 +5,7 @@ JANI_UI_BIN selects the compiled binary; JANI_CHROMIUM selects system Chromium.
 Synthetic response bodies model untrusted tool/model content at the browser boundary;
 authentication and HTTP security checks use the real server, not a mock.
 """
+import time
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,18 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("JANI_UI_BIN", ROOT / "target/debug/jani"))
+
+
+
+def wait_for(page, expression, timeout=10.0):
+    """Poll from Python. Playwright's wait_for_function evaluates its string in the page, which the
+    UI's nonce CSP (no unsafe-eval) forbids whenever the condition is not already true."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if page.evaluate(expression):
+            return
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting for: " + expression)
 
 
 class BrowserSecurity(unittest.TestCase):
@@ -108,11 +121,12 @@ class BrowserSecurity(unittest.TestCase):
                         page.route("https://external.invalid/**", external_request)
                         page.route("**/api/session?*", session)
                         page.goto(url, wait_until="domcontentloaded")
-                        page.wait_for_function("!location.hash.includes('token=')")
+                        wait_for(page, "!location.hash.includes('token=')")
                         page.evaluate("location.hash = '#work'")
-                        page.wait_for_function(
+                        wait_for(
+                            page,
                             "document.querySelectorAll('#rs .md').length === " + str(len(entries)),
-                            timeout=15000,
+                            timeout=15.0,
                         )
                         self.assertEqual(page.locator("#rs .md").count(), len(entries))
                         self.assertEqual(page.locator("#rs script, #rs iframe, #rs object, "
