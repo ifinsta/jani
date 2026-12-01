@@ -203,6 +203,8 @@ pub struct Config {
     pub plugin_dir: Option<PathBuf>,
     pub plugin_keys: Vec<String>,
     pub mcp_contract_path: Option<PathBuf>,
+    pub mcp_contract_digest: Option<String>,
+    pub mcp_delegation_digest: Option<String>,
     pub mcp_delegation_path: Option<PathBuf>,
     pub mcp_input_path: Option<PathBuf>,
     pub mcp_response_path: Option<PathBuf>,
@@ -309,7 +311,8 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|authorize|call|validate-response OP RESOURCE [OPTIONS]
+  jani mcp verify|discover [OPTIONS]
+  jani mcp authorize|call|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
   jani update recover --to ORIGINAL          Restore the verified Windows self-update backup
@@ -342,6 +345,8 @@ OPTIONS:
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
   --mcp-contract FILE     Signed MCP governance contract
+  --mcp-contract-digest SHA256   Pin the discovered signed contract
+  --mcp-delegation-digest SHA256 Pin the discovered signed delegation
   --mcp-delegation FILE   Signed task-specific initiator grant
   --mcp-contract-key KEY  Trusted contract signer's Ed25519 public key
   --mcp-delegation-key K  Trusted authorization signer's public key
@@ -620,6 +625,8 @@ impl Config {
             plugin_dir: None,
             plugin_keys: Vec::new(),
             mcp_contract_path: None,
+            mcp_contract_digest: None,
+            mcp_delegation_digest: None,
             mcp_delegation_path: None,
             mcp_input_path: None,
             mcp_response_path: None,
@@ -1112,6 +1119,12 @@ impl Config {
                 "--plugin-key" => cfg.plugin_keys.push(take_value(args, &mut i, a)?),
                 "--mcp-contract" => {
                     cfg.mcp_contract_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-contract-digest" => {
+                    cfg.mcp_contract_digest = Some(take_value(args, &mut i, a)?)
+                }
+                "--mcp-delegation-digest" => {
+                    cfg.mcp_delegation_digest = Some(take_value(args, &mut i, a)?)
                 }
                 "--mcp-delegation" => {
                     cfg.mcp_delegation_path = Some(PathBuf::from(take_value(args, &mut i, a)?))

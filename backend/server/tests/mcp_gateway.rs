@@ -131,11 +131,11 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         serde_json::to_vec(&json!({"resource":"organization:news"})).unwrap(),
     )
     .unwrap();
-    let run_with = |op: &str, resource: &str, extra: &[&str]| {
+    let run_command = |sub: &str, op: &str, resource: &str, extra: &[&str]| {
         support::jani()
             .args([
                 "mcp",
-                "authorize",
+                sub,
                 op,
                 resource,
                 "--repo",
@@ -173,6 +173,37 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
             .output()
             .expect("execute governed MCP CLI")
     };
+    let run_with =
+        |op: &str, resource: &str, extra: &[&str]| run_command("authorize", op, resource, extra);
+    let discovery = run_command("discover", "unused", "unused", &[]);
+    assert!(
+        discovery.status.success(),
+        "{}",
+        String::from_utf8_lossy(&discovery.stderr)
+    );
+    let catalogue: Value = serde_json::from_slice(&discovery.stdout).unwrap();
+    assert_eq!(catalogue["networkInvoked"], false);
+    assert_eq!(catalogue["invocationAuthorizationRequired"], true);
+    assert_eq!(catalogue["capabilities"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        catalogue["capabilities"][0]["operation"],
+        "organization.news.read"
+    );
+    assert_eq!(
+        catalogue["capabilities"][0]["resources"],
+        json!(["organization:news"])
+    );
+    assert_eq!(
+        catalogue["capabilities"][0]["version"],
+        catalogue["contractDigest"]
+    );
+    let denied_discovery = run_command(
+        "discover",
+        "unused",
+        "unused",
+        &["--revoked-key", "contract"],
+    );
+    assert!(!denied_discovery.status.success());
     let run = |op: &str, resource: &str| run_with(op, resource, &[]);
     for revoked in ["contract", "authorization"] {
         let denied = run_with(
@@ -191,6 +222,33 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     );
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("MCP_TRUST_DOMAIN_KEY_REUSE"));
+    let pinned = run_with(
+        "organization.news.read",
+        "organization:news",
+        &[
+            "--mcp-contract-digest",
+            catalogue["contractDigest"].as_str().unwrap(),
+            "--mcp-delegation-digest",
+            catalogue["delegationDigest"].as_str().unwrap(),
+        ],
+    );
+    assert!(
+        pinned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    for (flag, code) in [
+        ("--mcp-contract-digest", "MCP_CONTRACT_VERSION_MISMATCH"),
+        ("--mcp-delegation-digest", "MCP_DELEGATION_VERSION_MISMATCH"),
+    ] {
+        let denied = run_with(
+            "organization.news.read",
+            "organization:news",
+            &[flag, &"0".repeat(64)],
+        );
+        assert!(!denied.status.success());
+        assert!(String::from_utf8_lossy(&denied.stderr).contains(code));
+    }
     let permitted = run("organization.news.read", "organization:news");
     assert!(
         permitted.status.success(),
@@ -252,6 +310,17 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     narrow_grant.max_classification = Classification::Public;
     resign_delegation(&mut narrow_grant);
     write_grant(&narrow_grant);
+    let denied = run_with(
+        "organization.news.read",
+        "organization:news",
+        &[
+            "--mcp-delegation-digest",
+            catalogue["delegationDigest"].as_str().unwrap(),
+        ],
+    );
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("MCP_DELEGATION_VERSION_MISMATCH"));
+
     let denied = run("organization.news.read", "organization:news");
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("DATA_CLASSIFICATION_DENIED"));

@@ -391,6 +391,92 @@ fn identifier(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
 }
 
+/// A signed-contract-derived catalogue entry, not an invocation grant.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredCapability {
+    pub operation: String,
+    pub tool: String,
+    pub mode: Mode,
+    pub input_schema: Value,
+    pub resources: Vec<String>,
+    pub max_request_classification: Classification,
+    pub max_response_classification: Classification,
+    pub version: String,
+}
+
+/// Discover only delegated operations and exact resources. The caller must
+/// supply its current policy filter; authorization of actual arguments and
+/// response receipts is still required at invocation. No network is involved.
+pub fn discover(
+    contract: &McpContract,
+    delegation: &Delegation,
+    context: &Context<'_>,
+    mut permits: impl FnMut(&str, Mode, &str) -> bool,
+) -> Result<Vec<DiscoveredCapability>, String> {
+    contract.verify(context.contract_keys)?;
+    delegation.verify(context, &contract.server)?;
+    let version = contract.digest()?;
+    let mut entries = Vec::new();
+    for (name, spec) in &contract.operations {
+        if spec.mode == Mode::UserCommit
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+            || !delegation.operations.contains(name)
+            || !spec
+                .required_roles
+                .iter()
+                .any(|role| delegation.roles.contains(role))
+            || !spec
+                .required_entitlements
+                .iter()
+                .all(|ent| delegation.entitlements.contains(ent))
+        {
+            continue;
+        }
+        let resource_schema = &spec.input_schema["properties"]["resource"];
+        let mut resources: Vec<String> = delegation
+            .resources
+            .iter()
+            .filter(|resource| {
+                jani_core::schema::validate(&json!(resource), resource_schema).is_ok()
+            })
+            .filter(|resource| permits(name, spec.mode, resource))
+            .cloned()
+            .collect();
+        resources.sort();
+        resources.dedup();
+        if resources.is_empty() {
+            continue;
+        }
+        // Do not disclose schema enum values for resources outside this grant.
+        // Resource enumeration is narrowed without altering other signed fields.
+        // Object-level enum constraints may themselves contain resources; such
+        // schemas are supported for invocation but not exposed by discovery.
+        if spec.input_schema.get("enum").is_some() {
+            continue;
+        }
+        let mut schema = spec.input_schema.clone();
+        schema["properties"]["resource"]["enum"] = json!(resources);
+        entries.push(DiscoveredCapability {
+            operation: name.clone(),
+            tool: spec.tool.clone(),
+            mode: spec.mode,
+            input_schema: schema,
+            resources,
+            max_request_classification: spec
+                .max_request_classification
+                .min(delegation.max_classification),
+            max_response_classification: spec
+                .max_response_classification
+                .min(delegation.max_classification),
+            version: version.clone(),
+        });
+    }
+    Ok(entries)
+}
+
 /// Only exact resources are supported in v1; wildcard authorization belongs to
 /// a future, independently evaluated resource authorization service.
 pub fn authorize(
@@ -1088,5 +1174,65 @@ mod tests {
         assert!(
             verify_response(&c, &d, &call, &response, &trust(0x44, "mcp-server"), 200).is_err()
         );
+    }
+    #[test]
+    fn discovery_filters_grants_policy_resources_and_commit_operations() {
+        let (mut contract, mut grant) = sample();
+        grant.operations.push("records.update".into());
+        grant.roles.push("admin".into());
+        grant.entitlements.push("records.update".into());
+        grant.resources.push("organization:news".into());
+        contract
+            .operations
+            .get_mut("organization.news.read")
+            .unwrap()
+            .input_schema["properties"]["resource"]["enum"] =
+            json!(["organization:news", "not-delegated"]);
+        resign_contract(&mut contract);
+        resign_delegation(&mut grant);
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let context = ctx(&c, &d);
+        let entries = discover(&contract, &grant, &context, |name, _, resource| {
+            name == "organization.news.read" && resource == "organization:news"
+        })
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].resources, ["organization:news"]);
+        assert_eq!(
+            entries[0].input_schema["properties"]["resource"]["enum"],
+            json!(["organization:news"])
+        );
+        assert_eq!(entries[0].version, contract.digest().unwrap());
+        assert!(!serde_json::to_string(&entries)
+            .unwrap()
+            .contains("not-delegated"));
+        let all = discover(&contract, &grant, &context, |_, _, _| true).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|entry| entry.mode != Mode::UserCommit));
+        grant.entitlements.retain(|ent| ent != "news.read");
+        resign_delegation(&mut grant);
+        assert_eq!(
+            discover(&contract, &grant, &context, |_, _, _| true)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn discovery_refuses_expired_foreign_and_tampered_signed_inputs() {
+        let (contract, mut grant) = sample();
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let mut context = ctx(&c, &d);
+        context.now = grant.expires_at;
+        assert!(discover(&contract, &grant, &context, |_, _, _| true).is_err());
+        context = ctx(&c, &d);
+        context.tenant = "other";
+        assert!(discover(&contract, &grant, &context, |_, _, _| true).is_err());
+        context = ctx(&c, &d);
+        grant.resources.push("tampered".into());
+        assert!(discover(&contract, &grant, &context, |_, _, _| true).is_err());
     }
 }
