@@ -16,6 +16,7 @@ mod gateway;
 mod http;
 mod lab;
 mod mcp;
+mod mcp_manager;
 mod mcp_supervisor;
 mod mcp_work;
 mod memory;

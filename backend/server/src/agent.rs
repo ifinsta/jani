@@ -47,6 +47,7 @@ struct Session {
     budget: BudgetLedger,
     task_epoch: u64,
     mcp_binding: Option<String>,
+    manager_expiry: Option<u64>,
     messages: Vec<Value>,
     task_id: String,
     model: ModelChoice,
@@ -83,7 +84,18 @@ async fn mcp_task_guard(
     check()?;
     let state_dir = cfg.state_dir.clone();
     let tenant = meta.identity.tenant.clone();
+    let manager = cfg
+        .mcp_assignment_path
+        .as_ref()
+        .map(|_| (cfg.clone(), meta.identity.clone()));
     crate::async_store::run_blocking(move || {
+        if let Some((cfg, identity)) = manager {
+            let engine = PolicyEngine::load(&cfg)?;
+            let binding = crate::mcp::recovery_binding(&cfg, &identity, &engine)?;
+            if cfg.mcp_session_binding.as_deref() != Some(binding.as_str()) {
+                return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+            }
+        }
         if jani_core::kill::is_killed(&state_dir, &tenant)?.is_some() {
             return Err("MCP_AGENT_HALTED".into());
         }
@@ -380,6 +392,11 @@ impl Session {
         } else {
             None
         };
+        let admission = if let Some(binding) = mcp_binding.as_deref() {
+            crate::mcp_manager::admission(cfg, &identity, &policy, binding)?
+        } else {
+            None
+        };
         let loaded_checkpoint = if restricted {
             if !matches!(start, SessionStart::Resume(_)) || mcp_binding.is_none() {
                 return Err("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION".into());
@@ -553,19 +570,24 @@ Discovered skill names: {skills}{memory}"#,
                 let msgs = vec![system];
                 let checkpoint = crate::data::redact_checkpoint_messages(&msgs);
                 if cfg.mcp_agent_only {
-                    tasks.start_restricted_mcp(&TaskCheckpoint {
-                        tenant: identity.tenant.clone(),
-                        task_id: task_id.clone(),
-                        epoch: 1,
-                        status: "ready".into(),
-                        run_id: None,
-                        approval_id: None,
-                        principal: identity.principal.clone(),
-                        purpose: cfg.purpose.clone(),
-                        workspace: cfg.root.display().to_string(),
-                        messages: checkpoint,
-                        updated_at: 0,
-                    })?;
+                    tasks.start_restricted_mcp_assigned(
+                        &TaskCheckpoint {
+                            tenant: identity.tenant.clone(),
+                            task_id: task_id.clone(),
+                            epoch: 1,
+                            status: "ready".into(),
+                            run_id: None,
+                            approval_id: None,
+                            principal: identity.principal.clone(),
+                            purpose: cfg.purpose.clone(),
+                            workspace: cfg.root.display().to_string(),
+                            messages: checkpoint,
+                            updated_at: 0,
+                        },
+                        admission
+                            .as_ref()
+                            .map(|(digest, nonce, _)| (digest.as_str(), nonce.as_str())),
+                    )?;
                 } else if let SessionStart::Dispatch(delivery_key) = start {
                     tasks.start_dispatch_session(
                         &identity.tenant,
@@ -602,6 +624,7 @@ Discovered skill names: {skills}{memory}"#,
             budget,
             task_epoch,
             mcp_binding,
+            manager_expiry: admission.as_ref().map(|(_, _, expiry)| *expiry),
             messages,
             task_id,
             model: ModelChoice::from_config(cfg),
@@ -742,7 +765,18 @@ Discovered skill names: {skills}{memory}"#,
         let task_id = self.task_id.clone();
         let run_meta = RunMeta {
             identity: &self.identity,
-            authority: self.policy.authority_window(Some(&self.identity)),
+            authority: if let Some(expiry) = self.manager_expiry {
+                jani_core::authority::AuthorityWindow::new(
+                    Some(expiry.min(self.identity.expires_at.unwrap_or(0))),
+                    self.policy
+                        .effective
+                        .bundle
+                        .as_ref()
+                        .and_then(|b| b.metadata.expires_at),
+                )
+            } else {
+                self.policy.authority_window(Some(&self.identity))
+            },
             task_id: &task_id,
             run_id: &run_id,
             prompt,
@@ -797,7 +831,7 @@ Discovered skill names: {skills}{memory}"#,
             Some(
                 crate::mcp::AgentCatalogue::discover(&mcp_cfg, &self.governance, || async {
                     mcp_task_guard(
-                        cfg,
+                        &mcp_cfg,
                         &tasks,
                         &run_meta,
                         self.task_epoch,
@@ -830,7 +864,7 @@ Discovered skill names: {skills}{memory}"#,
                         run_meta.authority,
                         || async {
                             mcp_task_guard(
-                                cfg,
+                                &mcp_cfg,
                                 &tasks,
                                 &run_meta,
                                 self.task_epoch,
@@ -919,6 +953,17 @@ Discovered skill names: {skills}{memory}"#,
             if let Some(registry) = &catalogue {
                 registry.require_current()?;
             }
+            if cfg.mcp_assignment_path.is_some() {
+                mcp_task_guard(
+                    &mcp_cfg,
+                    &tasks,
+                    &run_meta,
+                    self.task_epoch,
+                    &self.budget,
+                    cancelled,
+                )
+                .await?;
+            }
             trim_messages(&mut self.messages, MAX_HISTORY_BYTES);
             if let Some(sink) = events.as_mut() {
                 sink(TurnEvent::Step {
@@ -960,6 +1005,17 @@ Discovered skill names: {skills}{memory}"#,
             if let Some(registry) = &catalogue {
                 registry.require_current()?;
             }
+            if cfg.mcp_assignment_path.is_some() {
+                mcp_task_guard(
+                    &mcp_cfg,
+                    &tasks,
+                    &run_meta,
+                    self.task_epoch,
+                    &self.budget,
+                    cancelled,
+                )
+                .await?;
+            }
             let assistant = match assistant {
                 Ok(message) => message,
                 Err(error) => {
@@ -995,7 +1051,7 @@ Discovered skill names: {skills}{memory}"#,
                 let work_acceptance = if cfg.mcp_work_contract_digest.is_some() {
                     let result = crate::mcp::verify_work_acceptance(&mcp_cfg).await?;
                     mcp_task_guard(
-                        cfg,
+                        &mcp_cfg,
                         &tasks,
                         &run_meta,
                         self.task_epoch,
@@ -1054,6 +1110,17 @@ Discovered skill names: {skills}{memory}"#,
                 tokio::task::block_in_place(|| {
                     ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                 })?;
+                if cfg.mcp_assignment_path.is_some() {
+                    mcp_task_guard(
+                        &mcp_cfg,
+                        &tasks,
+                        &run_meta,
+                        self.task_epoch,
+                        &self.budget,
+                        cancelled,
+                    )
+                    .await?;
+                }
                 return Ok(if let Some(result) = work_acceptance {
                     format!("{inspected}\n\nVerified MCP acceptance evidence: {result}")
                 } else {
@@ -1111,7 +1178,7 @@ Discovered skill names: {skills}{memory}"#,
                 }
                 let guard = || async {
                     mcp_task_guard(
-                        cfg,
+                        &mcp_cfg,
                         &tasks,
                         &run_meta,
                         self.task_epoch,
@@ -1429,6 +1496,17 @@ Discovered skill names: {skills}{memory}"#,
         tokio::task::block_in_place(|| {
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
+        if cfg.mcp_assignment_path.is_some() {
+            mcp_task_guard(
+                &mcp_cfg,
+                &tasks,
+                &run_meta,
+                self.task_epoch,
+                &self.budget,
+                cancelled,
+            )
+            .await?;
+        }
         let closing = gateway
             .complete_without_tools(&self.messages, &tool_defs, &mut self.budget, cancelled)
             .await;
@@ -1438,6 +1516,17 @@ Discovered skill names: {skills}{memory}"#,
         tokio::task::block_in_place(|| {
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
+        if cfg.mcp_assignment_path.is_some() {
+            mcp_task_guard(
+                &mcp_cfg,
+                &tasks,
+                &run_meta,
+                self.task_epoch,
+                &self.budget,
+                cancelled,
+            )
+            .await?;
+        }
         let body = match closing {
             Ok(message) => message
                 .get("content")

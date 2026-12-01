@@ -986,6 +986,286 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         .contains("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION"));
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
 
+    // Signed manager assignment is an additional admission ceiling, never
+    // a substitute for the signed delegation or approval-required policy.
+    use jani_core::mcp_assignment::{
+        Context as AssignmentContext, Grant as ManagerGrant, Revocation, SignedGrant,
+        SignedRevocation,
+    };
+    work.spec.budget.max_tool_calls = Some(8);
+    assert_eq!(pin(&work), digest);
+    let assignment_state = root.join("manager-assignment-state");
+    let assignment_path = root.join("assignment.json");
+    let revocation_path = root.join("revocation.json");
+    let assignment_key = key(0x66, "manager");
+    let grant_body = ManagerGrant {
+        context: AssignmentContext {
+            tenant: "org-1".into(),
+            principal: "user-7".into(),
+            task_id: "task-1".into(),
+            workspace: root.display().to_string(),
+            purpose: "SOFTWARE_DEV".into(),
+            agent: "jani".into(),
+            work_contract_digest: digest.clone(),
+            policy_digest: jani_core::types::sha256_hex(&policy.signing_bytes().unwrap()),
+            mcp_contract_digest: public_contract.digest().unwrap(),
+            delegation_digest: grant.digest().unwrap(),
+        },
+        manager: "manager-1".into(),
+        nonce: "manager-nonce-1".into(),
+        prompt_digest: jani_core::types::sha256_hex(b"Original recovery task: read public data."),
+        issued_at: now_unix() - 1,
+        expires_at: now + 120,
+    };
+    let signature = sign_bytes(&grant_body.signing_bytes().unwrap(), 0x66, "manager");
+    let signed = SignedGrant {
+        grant: grant_body,
+        key_id: signature.key_id,
+        signature: signature.value,
+    };
+    let write_assignment = |signed: &SignedGrant| {
+        fs::write(&assignment_path, serde_json::to_vec(signed).unwrap()).unwrap()
+    };
+    write_assignment(&signed);
+    let assigned = |sub: &str, base: &str| {
+        let mut cmd = scoped(sub, base, &digest);
+        cmd.args([
+            "--state-dir",
+            assignment_state.to_str().unwrap(),
+            "--mcp-assignment",
+            assignment_path.to_str().unwrap(),
+            "--mcp-assignment-key",
+            &assignment_key,
+        ]);
+        cmd
+    };
+    let provider = support::provider::start(vec![support::provider::say(
+        "All assignment work finished.",
+    )]);
+    let mut tampered = signed.clone();
+    tampered.grant.nonce = "other-nonce".into();
+    write_assignment(&tampered);
+    let rejected = assigned("run", &provider.base).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("MCP_ASSIGNMENT_SIGNATURE_DENIED"));
+    let mut wrong_prompt = signed.clone();
+    wrong_prompt.grant.prompt_digest = "a".repeat(64);
+    wrong_prompt.signature = sign_bytes(
+        &wrong_prompt.grant.signing_bytes().unwrap(),
+        0x66,
+        "manager",
+    )
+    .value;
+    write_assignment(&wrong_prompt);
+    let rejected = assigned("run", &provider.base).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("MCP_ASSIGNMENT_PROMPT_MISMATCH"));
+    write_assignment(&signed);
+    let rejected = assigned("run", &provider.base)
+        .args(["--revoked-key", "manager"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let rejected = assigned("run", &provider.base)
+        .args(["--mcp-assignment-key", &key(0x44, "receipt-alias")])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("MCP_ASSIGNMENT_KEY_REUSE"));
+    assert!(provider.requests.lock().unwrap().is_empty());
+    let result = assigned("run", &provider.base).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout)
+        .contains("Paused: enterprise MCP acceptance has not passed"));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    let omitted = scoped("resume", &provider.base, &digest)
+        .args(["--state-dir", assignment_state.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!omitted.status.success());
+    assert!(String::from_utf8_lossy(&omitted.stderr).contains("MCP_ASSIGNMENT_BINDING_MISMATCH"));
+    let modified = assigned("resume", &provider.base)
+        .arg("Change the assignment.")
+        .output()
+        .unwrap();
+    assert!(!modified.status.success());
+    assert!(
+        String::from_utf8_lossy(&modified.stderr).contains("MCP_ASSIGNMENT_RESUME_PROMPT_DENIED")
+    );
+    let result = assigned("verify", &provider.base).output().unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["passed"],
+        false
+    );
+    let rev = Revocation {
+        tenant: "org-1".into(),
+        task_id: "task-1".into(),
+        assignment_digest: signed.digest().unwrap(),
+        issued_at: now_unix(),
+    };
+    let sig = sign_bytes(&rev.signing_bytes().unwrap(), 0x66, "manager");
+    let mut signed_rev = SignedRevocation {
+        revocation: rev,
+        key_id: sig.key_id,
+        signature: sig.value,
+    };
+    let revoke = || {
+        support::jani()
+            .args([
+                "mcp",
+                "assignment-revoke",
+                "--repo",
+                root.to_str().unwrap(),
+                "--state-dir",
+                assignment_state.to_str().unwrap(),
+                "--tenant",
+                "org-1",
+                "--task",
+                "task-1",
+                "--mcp-assignment",
+                assignment_path.to_str().unwrap(),
+                "--mcp-assignment-key",
+                &assignment_key,
+                "--mcp-assignment-revocation",
+                revocation_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    signed_rev.revocation.task_id = "wrong-task".into();
+    fs::write(&revocation_path, serde_json::to_vec(&signed_rev).unwrap()).unwrap();
+    assert!(!revoke().status.success());
+    signed_rev.revocation.task_id = "task-1".into();
+    fs::write(&revocation_path, serde_json::to_vec(&signed_rev).unwrap()).unwrap();
+    let result = revoke();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["newlyRevoked"],
+        true
+    );
+    let result = revoke();
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["newlyRevoked"],
+        false
+    );
+    for sub in ["resume", "verify"] {
+        let result = assigned(sub, &provider.base).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("MCP_ASSIGNMENT_REVOKED"));
+    }
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    // An independent fixture state directory simulates revocation during
+    // inference rather than merely after a paused worker has exited.
+    let active_state = root.join("manager-active-state");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut child = assigned("run", &base)
+        .args(["--state-dir", active_state.to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                    let _ = child.kill();
+                    let output = child.wait_with_output().unwrap();
+                    panic!(
+                        "assigned worker did not enter inference: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let result = support::jani()
+        .args([
+            "mcp",
+            "assignment-revoke",
+            "--repo",
+            root.to_str().unwrap(),
+            "--state-dir",
+            active_state.to_str().unwrap(),
+            "--tenant",
+            "org-1",
+            "--task",
+            "task-1",
+            "--mcp-assignment",
+            assignment_path.to_str().unwrap(),
+            "--mcp-assignment-key",
+            &assignment_key,
+            "--mcp-assignment-revocation",
+            revocation_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    use std::io::{BufRead, BufReader, Read, Write};
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(socket.try_clone().unwrap());
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse::<usize>().unwrap();
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let text = support::provider::say("This revoked result must never be released.").to_string();
+    write!(socket,"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",text.len()).unwrap();
+    drop(socket);
+    drop(reader);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("revoked worker did not exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("MCP_ASSIGNMENT_REVOKED"));
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("This revoked result"));
+    let store = jani_store::tasks::TaskStore::open(&active_state).unwrap();
+    assert_ne!(
+        store.load("org-1", "task-1").unwrap().unwrap().status,
+        "completed"
+    );
+
     fs::remove_dir_all(root).unwrap();
 }
 
