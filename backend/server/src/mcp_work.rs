@@ -141,15 +141,27 @@ impl Scope {
         contract: &McpContract,
         grant: &Delegation,
     ) -> JResult<()> {
+        self.validate_member(contract, grant, false)
+    }
+
+    pub(crate) fn validate_member(
+        &self,
+        contract: &McpContract,
+        grant: &Delegation,
+        allow_other_sources: bool,
+    ) -> JResult<()> {
         let prefix = format!("mcp:{}:", contract.server.id);
         for cap in &self.contract.spec.capabilities {
             let (action, resource) = cap
                 .split_once(":mcp:")
                 .ok_or("MCP_WORK_EXACT_CAPABILITY_REQUIRED")?;
             let full = format!("mcp:{resource}");
-            let resource = full
-                .strip_prefix(&prefix)
-                .ok_or("MCP_WORK_SOURCE_MISMATCH")?;
+            let Some(resource) = full.strip_prefix(&prefix) else {
+                if allow_other_sources {
+                    continue;
+                }
+                return Err("MCP_WORK_SOURCE_MISMATCH".into());
+            };
             if action == "mcp.tools.list" && resource == "catalogue" {
                 continue;
             }
@@ -181,6 +193,19 @@ pub(crate) fn evaluate(
     grant: &Delegation,
     binding: &str,
 ) -> JResult<Value> {
+    evaluate_sources(cfg, scope, who, policy, &[(cfg, contract, grant)], binding)
+}
+
+/// All retained records are routed by the signed call's server ID; foreign
+/// records are errors, not ignored. Acceptance is evaluated once globally.
+pub(crate) fn evaluate_sources(
+    cfg: &Config,
+    scope: &Scope,
+    who: &VerifiedIdentity,
+    policy: &crate::policy::PolicyEngine,
+    sources: &[(&Config, &McpContract, &Delegation)],
+    binding: &str,
+) -> JResult<Value> {
     let task_id = cfg.task_id.as_deref().ok_or("MCP_WORK_TASK_REQUIRED")?;
     let status = jani_store::tasks::TaskStore::open(&cfg.state_dir)?
         .restricted_mcp_recovery_status(
@@ -209,6 +234,11 @@ pub(crate) fn evaluate(
     for record in records {
         let call: AuthorizedCall =
             serde_json::from_value(record.call).map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?;
+        let (cfg, contract, grant) = sources
+            .iter()
+            .copied()
+            .find(|(_, contract, _)| contract.server.id == call.server_id)
+            .ok_or("MCP_WORK_EVIDENCE_FOREIGN_SOURCE")?;
         let resource = format!("mcp:{}:{}", contract.server.id, call.resource);
         let action = format!("mcp.{}", call.operation);
         if call.request_classification != Classification::Public
@@ -609,7 +639,7 @@ mod tests {
             federation.mcp_federation_digest = Some(sha256_hex(&changed));
             assert!(crate::mcp::command(&federation)
                 .unwrap_err()
-                .contains("MCP_RECOVERY_BINDING_MISMATCH"));
+                .contains("MCP_FEDERATION_BINDING_MISMATCH"));
             private(&path, &raw);
             federation.mcp_federation_digest = Some(sha256_hex(&raw));
             let resumed = store
@@ -657,6 +687,312 @@ mod tests {
                 crate::mcp::reserve_test_read(&route, json!({"resource":"news"})).unwrap();
                 assert!(crate::mcp::reserve_test_read(&route, json!({"resource":"news"})).is_err());
             }
+            // Managed federation: one work contract, aggregate signed grant,
+            // distinct exact-read approvals, two receipts and one certificate.
+            use jani_core::mcp_assignment::{
+                ApprovalContext, CompletionCertificate, CompletionContext, Context, Grant,
+                ReadApproval, SignedCompletion, SignedGrant, SignedReadApproval,
+            };
+            federation.state_dir = root.join("federation-managed-state");
+            federation.mcp_session_binding = None;
+            federation.sub = Some("federation-verify".into());
+            let mut value = serde_json::to_value(&work).unwrap();
+            value["spec"]["capabilities"] = json!([
+                "mcp.news.read:mcp:alpha:news",
+                "mcp.news.read:mcp:beta:news"
+            ]);
+            value["spec"]["acceptanceChecks"] = json!([
+                {"id":"alpha-read","kind":"mcp_verified_read","pattern":"mcp.news.read","path":"mcp:alpha:news"},
+                {"id":"beta-read","kind":"mcp_verified_read","pattern":"mcp.news.read","path":"mcp:beta:news"}
+            ]);
+            let work: WorkContract = serde_json::from_value(value.clone()).unwrap();
+            let wp = root.join("federation-work.json");
+            private(&wp, &serde_json::to_vec(&work).unwrap());
+            federation.contract_path = Some(wp.clone());
+            federation.mcp_work_contract_digest = Some(sha256_hex(
+                &jani_core::crypto::canonical_serialize(&work).unwrap(),
+            ));
+            let mut invalid = value.clone();
+            invalid["spec"]["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("mcp.news.read:mcp:foreign:news"));
+            let foreign: WorkContract = serde_json::from_value(invalid).unwrap();
+            let mut bad = federation.clone();
+            bad.mcp_work_contract_digest = Some(sha256_hex(
+                &jani_core::crypto::canonical_serialize(&foreign).unwrap(),
+            ));
+            private(&wp, &serde_json::to_vec(&foreign).unwrap());
+            assert!(crate::mcp::command(&bad)
+                .unwrap_err()
+                .contains("MCP_FEDERATION_UNKNOWN_WORK_SOURCE"));
+            private(&wp, &serde_json::to_vec(&work).unwrap());
+            let mut approval_policy = serde_json::to_value(&allowed).unwrap();
+            for rule in approval_policy["spec"]["rules"].as_array_mut().unwrap() {
+                rule["approval"] = json!("manager");
+            }
+            let mut approval_policy: jani_core::policy::PolicyBundle =
+                serde_json::from_value(approval_policy).unwrap();
+            let sig = sign(5, "policy", &approval_policy.signing_bytes().unwrap());
+            approval_policy.signature = Some(jani_core::policy::PolicySignature {
+                key_id: sig.key_id,
+                value: sig.value,
+            });
+            private(
+                federation.policy_path.as_ref().unwrap(),
+                &serde_json::to_vec(&approval_policy).unwrap(),
+            );
+            let engine = crate::policy::PolicyEngine::load(&federation).unwrap();
+            let pins = crate::mcp::command(&federation).unwrap();
+            let assignment = Grant {
+                context: Context {
+                    tenant: "org".into(),
+                    principal: "human".into(),
+                    task_id: "task".into(),
+                    workspace: root.display().to_string(),
+                    purpose: federation.purpose.clone(),
+                    agent: federation.mcp_agent.clone(),
+                    work_contract_digest: federation.mcp_work_contract_digest.clone().unwrap(),
+                    policy_digest: sha256_hex(&approval_policy.signing_bytes().unwrap()),
+                    mcp_contract_digest: pins["contractSetDigest"].as_str().unwrap().into(),
+                    delegation_digest: pins["delegationSetDigest"].as_str().unwrap().into(),
+                },
+                manager: "manager".into(),
+                nonce: "federation-assignment".into(),
+                prompt_digest: sha256_hex(b"Read both sources."),
+                issued_at: now - 1,
+                expires_at: now + 180,
+            };
+            let sig = sign(6, "manager", &assignment.signing_bytes().unwrap());
+            let signed = SignedGrant {
+                grant: assignment,
+                key_id: sig.key_id,
+                signature: sig.value,
+            };
+            let ap = root.join("federation-assignment.json");
+            private(&ap, &serde_json::to_vec(&signed).unwrap());
+            federation.mcp_assignment_path = Some(ap.clone());
+            federation.mcp_assignment_keys = vec![key(6, "manager")];
+            federation.verifier_keys = vec![key(7, "verifier")];
+            let registry = crate::mcp_federation::load(&federation, &who, &engine).unwrap();
+            let binding = registry.binding.clone();
+            federation.mcp_session_binding = Some(binding.clone());
+            // A signed single-source pin cannot replace the aggregate pin.
+            let mut wrong = signed.clone();
+            wrong.grant.context.mcp_contract_digest =
+                registry.sources[0].contract.digest().unwrap();
+            wrong.signature = sign(6, "manager", &wrong.grant.signing_bytes().unwrap()).value;
+            private(&ap, &serde_json::to_vec(&wrong).unwrap());
+            assert!(crate::mcp::command(&federation).is_err());
+            private(&ap, &serde_json::to_vec(&signed).unwrap());
+            let mut store = jani_store::tasks::TaskStore::open(&federation.state_dir).unwrap();
+            let mut queued = jani_store::tasks::McpDispatchItem {
+                tenant: "org".into(),
+                task_id: "task".into(),
+                profile: "federated".into(),
+                profile_digest: "b".repeat(64),
+                binding: binding.clone(),
+                assignment_digest: signed.digest().unwrap(),
+                nonce: signed.grant.nonce.clone(),
+                status: "queued".into(),
+                attempt: 0,
+            };
+            assert!(store.enqueue_mcp_dispatch(&queued).unwrap());
+            assert_eq!(store.claim_mcp_dispatch(&queued).unwrap(), 1);
+            queued.status = "running".into();
+            queued.attempt = 1;
+            store
+                .start_restricted_mcp_dispatched(
+                    &checkpoint,
+                    Some((&queued.assignment_digest, &queued.nonce)),
+                    Some(1),
+                )
+                .unwrap();
+            store
+                .checkpoint(
+                    "org",
+                    "task",
+                    1,
+                    "running",
+                    Some("run"),
+                    None,
+                    "human",
+                    &federation.purpose,
+                    &root.display().to_string(),
+                    &checkpoint.messages,
+                )
+                .unwrap();
+            store.mcp_boundary(&checkpoint, &binding, true).unwrap();
+            let mut ledger = Ledger::open(&federation.state_dir).unwrap();
+            let args_path = root.join("federation-arguments.json");
+            private(
+                &args_path,
+                &serde_json::to_vec(&json!({"resource":"news"})).unwrap(),
+            );
+            federation.sub = Some("approval-context".into());
+            federation.mcp_input_path = Some(args_path);
+            let mut approvals = Vec::new();
+            for source in &registry.sources {
+                federation.positional = vec![source.id.clone(), "news.read".into(), "news".into()];
+                let context = crate::mcp::command(&federation).unwrap();
+                let context: ApprovalContext =
+                    serde_json::from_value(context["context"].clone()).unwrap();
+                assert_eq!(context.resource, format!("mcp:{}:news", source.id));
+                let approval = ReadApproval {
+                    context,
+                    nonce: format!("approval-{}", source.id),
+                    issued_at: now - 1,
+                    expires_at: now + 120,
+                };
+                let sig = sign(6, "manager", &approval.signing_bytes().unwrap());
+                approvals.push(SignedReadApproval {
+                    approval,
+                    key_id: sig.key_id,
+                    signature: sig.value,
+                });
+            }
+            let approvals_path = root.join("federation-approvals.json");
+            private(
+                &approvals_path,
+                &serde_json::to_vec(&approvals[..1]).unwrap(),
+            );
+            let mut beta = registry.sources[1].cfg.clone();
+            beta.sub = Some("call-agent".into());
+            beta.positional = vec!["news.read".into(), "news".into()];
+            beta.mcp_read_approvals_path = Some(approvals_path.clone());
+            assert!(crate::mcp::reserve_test_read(&beta, json!({"resource":"news"})).is_err());
+            private(&approvals_path, &serde_json::to_vec(&approvals).unwrap());
+            federation.sub = Some("work-verify".into());
+            federation.positional.clear();
+            assert_eq!(crate::mcp::command(&federation).unwrap()["passed"], false);
+            for (index, source) in registry.sources.iter().enumerate() {
+                let mut route = source.cfg.clone();
+                route.sub = Some("call-agent".into());
+                route.positional = vec!["news.read".into(), "news".into()];
+                route.mcp_read_approvals_path = Some(approvals_path.clone());
+                let ctx = jani_mcp::Context {
+                    tenant: "org",
+                    initiator: "human",
+                    agent: &route.mcp_agent,
+                    task_id: "task",
+                    purpose: &route.purpose,
+                    now: now_unix(),
+                    contract_keys: &route.mcp_contract_keys,
+                    delegation_keys: &route.mcp_delegation_keys,
+                };
+                let call = jani_mcp::authorize(
+                    &source.contract,
+                    &source.grant,
+                    &ctx,
+                    "news.read",
+                    "news",
+                    json!({"resource":"news"}),
+                    Classification::Public,
+                )
+                .unwrap();
+                crate::mcp::reserve_test_read(&route, call.arguments.clone()).unwrap();
+                let payload = json!({"resultType":"complete","content":[{"type":"text","text":"Public news"}]});
+                let mut receipt = jani_mcp::ResponseReceipt {
+                    request_digest: call.request_digest.clone(),
+                    result_digest: sha256_hex(
+                        &jani_core::crypto::canonical_json(&payload).unwrap(),
+                    ),
+                    tenant: call.tenant.clone(),
+                    initiator: call.initiator.clone(),
+                    agent: call.agent.clone(),
+                    task_id: call.task_id.clone(),
+                    operation: call.operation.clone(),
+                    resource: call.resource.clone(),
+                    purpose: call.purpose.clone(),
+                    role: call.role.clone(),
+                    entitlements: call.entitlements.clone(),
+                    classification: Classification::Public,
+                    filtered: true,
+                    expires_at: now + 120,
+                    signature: None,
+                };
+                receipt.signature = Some(sign(
+                    if index == 0 { 22 } else { 32 },
+                    &source.contract.server.receipt_key_id,
+                    &receipt.signing_bytes().unwrap(),
+                ));
+                let mut response = json!({"jsonrpc":"2.0","result":payload});
+                response["result"]["_meta"] = json!({(jani_mcp::RECEIPT_META):receipt});
+                let effect=sha256_hex(&jani_core::crypto::canonical_json(&json!({"tenant":call.tenant,"task":call.task_id,"server":call.server_id,"audience":source.contract.server.audience,"operation":call.operation,"resource":call.resource,"arguments":call.arguments})).unwrap());
+                assert_eq!(
+                    route
+                        .mcp_federation_member
+                        .as_ref()
+                        .unwrap()
+                        .evidence_binding
+                        .as_deref(),
+                    Some(binding.as_str())
+                );
+                ledger
+                    .verified_work(
+                        &effect,
+                        &call.request_digest,
+                        &binding,
+                        &serde_json::to_value(&call).unwrap(),
+                        &response,
+                        now_unix(),
+                    )
+                    .unwrap();
+                let result = crate::mcp::command(&federation).unwrap();
+                assert_eq!(result["verifiedReads"], index + 1);
+                assert_eq!(result["passed"], index == 1);
+            }
+            fs::remove_file(approvals_path).unwrap();
+            federation.sub = Some("certification-context".into());
+            assert!(crate::mcp::command(&federation).is_err());
+            store
+                .checkpoint(
+                    "org",
+                    "task",
+                    1,
+                    "awaiting_certification",
+                    Some("run"),
+                    None,
+                    "human",
+                    &federation.purpose,
+                    &root.display().to_string(),
+                    &checkpoint.messages,
+                )
+                .unwrap();
+            store
+                .finish_mcp_dispatch(&queued, "awaiting_certification")
+                .unwrap();
+            queued.status = "awaiting_certification".into();
+            assert!(store.finish_mcp_dispatch(&queued, "completed").is_err());
+            let result = crate::mcp::command(&federation).unwrap();
+            let context: CompletionContext =
+                serde_json::from_value(result["context"].clone()).unwrap();
+            let cert = CompletionCertificate {
+                context,
+                verifier: "reviewer".into(),
+                issued_at: now_unix(),
+                expires_at: now + 120,
+            };
+            let sig = sign(7, "verifier", &cert.signing_bytes().unwrap());
+            let signed = SignedCompletion {
+                certificate: cert,
+                key_id: sig.key_id,
+                signature: sig.value,
+            };
+            let cp = root.join("federation-certificate.json");
+            private(&cp, &serde_json::to_vec(&signed).unwrap());
+            federation.mcp_completion_path = Some(cp);
+            federation.sub = Some("certify".into());
+            assert_eq!(crate::mcp::command(&federation).unwrap()["certified"], true);
+            store.finish_mcp_dispatch(&queued, "completed").unwrap();
+            assert_eq!(
+                store.list_mcp_dispatch("org", false).unwrap()[0].status,
+                "completed"
+            );
+            assert_eq!(
+                crate::mcp::command(&federation).unwrap()["newlyCertified"],
+                false
+            );
         }
         use jani_core::mcp_assignment::{
             CompletionCertificate, CompletionContext, Context, Grant, SignedCompletion, SignedGrant,

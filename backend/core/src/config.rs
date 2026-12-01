@@ -142,6 +142,14 @@ impl ExecMode {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct FederationMemberBinding {
+    pub contract_set_digest: String,
+    pub delegation_set_digest: String,
+    pub expires_at: u64,
+    pub evidence_binding: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub command: String,
@@ -205,6 +213,10 @@ pub struct Config {
     pub mcp_contract_path: Option<PathBuf>,
     pub mcp_federation_path: Option<PathBuf>,
     pub mcp_federation_digest: Option<String>,
+    /// Internal, never parsed from external arguments. Set only after
+    /// verifying the complete federation manifest and all its sources.
+    pub mcp_federation_member: Option<FederationMemberBinding>,
+
     pub mcp_contract_digest: Option<String>,
     pub mcp_work_contract_digest: Option<String>,
     pub mcp_assignment_path: Option<PathBuf>,
@@ -652,6 +664,7 @@ impl Config {
             mcp_contract_path: None,
             mcp_federation_path: None,
             mcp_federation_digest: None,
+            mcp_federation_member: None,
             mcp_contract_digest: None,
             mcp_work_contract_digest: None,
             mcp_assignment_path: None,
@@ -1439,7 +1452,8 @@ impl Config {
                             && matches!(
                                 cfg.sub.as_deref(),
                                 Some(
-                                    "discover-agent"
+                                    "federation-verify"
+                                        | "discover-agent"
                                         | "recovery-status"
                                         | "work-verify"
                                         | "approval-context"
@@ -1462,7 +1476,8 @@ impl Config {
                     && matches!(
                         cfg.sub.as_deref(),
                         Some(
-                            "discover-agent"
+                            "federation-verify"
+                                | "discover-agent"
                                 | "recovery-status"
                                 | "work-verify"
                                 | "approval-context"
@@ -1477,7 +1492,14 @@ impl Config {
         let federation_inspect = cfg.command == "mcp"
             && matches!(
                 cfg.sub.as_deref(),
-                Some("federation-verify" | "recovery-status")
+                Some(
+                    "federation-verify"
+                        | "recovery-status"
+                        | "work-verify"
+                        | "approval-context"
+                        | "certification-context"
+                        | "certify"
+                )
             );
         if federation != cfg.mcp_federation_digest.is_some()
             || (cfg.command == "mcp"
@@ -1488,8 +1510,7 @@ impl Config {
         }
         if federation
             && (!(cfg.mcp_agent_only || federation_inspect)
-                || cfg.contract_path.is_some()
-                || cfg.mcp_assignment_path.is_some()
+                || cfg.contract_path.is_some() != cfg.mcp_work_contract_digest.is_some()
                 || cfg.task_id.is_none()
                 || cfg.identity_path.is_none()
                 || cfg.policy_path.is_none()

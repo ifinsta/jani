@@ -73,6 +73,40 @@ pub(crate) fn verify(
     delegation: &Delegation,
     work_digest: Option<&str>,
 ) -> JResult<Option<SignedGrant>> {
+    let contract_digest = contract.digest()?;
+    let delegation_digest = delegation.digest()?;
+    let (contract_pin, delegation_pin, expiry) = match &cfg.mcp_federation_member {
+        Some(member) => (
+            member.contract_set_digest.as_str(),
+            member.delegation_set_digest.as_str(),
+            member.expires_at.min(delegation.expires_at),
+        ),
+        None => (
+            contract_digest.as_str(),
+            delegation_digest.as_str(),
+            delegation.expires_at,
+        ),
+    };
+    verify_context(
+        cfg,
+        who,
+        engine,
+        work_digest,
+        contract_pin,
+        delegation_pin,
+        expiry,
+    )
+}
+
+pub(crate) fn verify_context(
+    cfg: &Config,
+    who: &VerifiedIdentity,
+    engine: &PolicyEngine,
+    work_digest: Option<&str>,
+    contract_digest: &str,
+    delegation_digest: &str,
+    source_expiry: u64,
+) -> JResult<Option<SignedGrant>> {
     let task = cfg
         .task_id
         .as_deref()
@@ -96,8 +130,8 @@ pub(crate) fn verify(
             agent: cfg.mcp_agent.clone(),
             work_contract_digest: work_digest.ok_or("MCP_WORK_CONTRACT_REQUIRED")?.into(),
             policy_digest: sha256_hex(&bundle.signing_bytes()?),
-            mcp_contract_digest: contract.digest()?,
-            delegation_digest: delegation.digest()?,
+            mcp_contract_digest: contract_digest.into(),
+            delegation_digest: delegation_digest.into(),
         };
         let expiry = who
             .expires_at
@@ -108,7 +142,7 @@ pub(crate) fn verify(
                     .expires_at
                     .ok_or("MCP_ASSIGNMENT_POLICY_EXPIRY_REQUIRED")?,
             )
-            .min(delegation.expires_at);
+            .min(source_expiry);
         let prompt = if cfg.command == "run" {
             Some(
                 cfg.prompt

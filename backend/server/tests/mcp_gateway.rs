@@ -1588,6 +1588,195 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         assert_eq!(item.attempt, 2);
         assert_eq!(item.status, "paused");
         assert_eq!(store.load("org-1", "task-1").unwrap().unwrap().epoch, 2);
+        drop(store);
+
+        // Exercise federated work-contract admission and actual queue launch.
+        // The sources require exact approvals; with no approvals supplied no
+        // source network request is made. A false model claim must pause.
+        let fed_state = root.join("dispatch-federated-state");
+        let fed_profile = profile_dir.join("federated.json");
+        let manifest_path = root.join("federated-sources.json");
+        let fed_work_path = root.join("federated-work.json");
+        let fed_assignment_path = root.join("federated-assignment.json");
+        let mut members = Vec::new();
+        for (id, seed) in [("alpha", 0x81u8), ("beta", 0x91u8)] {
+            let mut c = public_contract.clone();
+            c.server.id = id.into();
+            c.server.endpoint = format!("https://{id}.example.com/mcp");
+            c.server.audience = c.server.endpoint.clone();
+            c.server.receipt_key_id = format!("{id}-receipt");
+            c.signature = Some(sign_bytes(
+                &c.signing_bytes().unwrap(),
+                seed,
+                &format!("{id}-contract"),
+            ));
+            let mut g = grant.clone();
+            g.server_id = id.into();
+            g.audience = c.server.audience.clone();
+            g.signature = Some(sign_bytes(
+                &g.signing_bytes().unwrap(),
+                seed + 1,
+                &format!("{id}-grant"),
+            ));
+            let cp = root.join(format!("{id}-federated-contract.json"));
+            let gp = root.join(format!("{id}-federated-grant.json"));
+            let tp = root.join(format!("{id}-federated-credential"));
+            fs::write(&cp, serde_json::to_vec(&c).unwrap()).unwrap();
+            fs::write(&gp, serde_json::to_vec(&g).unwrap()).unwrap();
+            fs::write(&tp, jani_core::types::new_id(id)).unwrap();
+            fs::set_permissions(&tp, fs::Permissions::from_mode(0o600)).unwrap();
+            members.push(json!({"id":id,"contract":cp,"contractDigest":c.digest().unwrap(),"delegation":gp,"delegationDigest":g.digest().unwrap(),
+                "tokenFile":tp,"contractKeys":[key(seed,&format!("{id}-contract"))],"delegationKeys":[key(seed+1,&format!("{id}-grant"))],
+                "receiptKeys":[key(seed+2,&format!("{id}-receipt"))]}));
+        }
+        let raw = serde_json::to_vec(&json!({"version":1,"sources":members})).unwrap();
+        fs::write(&manifest_path, &raw).unwrap();
+        fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let fed_pin = jani_core::types::sha256_hex(&raw);
+        let mut fed_work = work.clone();
+        fed_work.spec.capabilities = vec![
+            "mcp.organization.news.read:mcp:alpha:organization:news".into(),
+            "mcp.organization.news.read:mcp:beta:organization:news".into(),
+        ];
+        fed_work.spec.acceptance_checks[0].path = Some("mcp:alpha:organization:news".into());
+        let mut beta_check = fed_work.spec.acceptance_checks[0].clone();
+        beta_check.id = "beta-read".into();
+        beta_check.path = Some("mcp:beta:organization:news".into());
+        fed_work.spec.acceptance_checks.push(beta_check);
+        fs::write(&fed_work_path, serde_json::to_vec(&fed_work).unwrap()).unwrap();
+        let fed_work_pin = jani_core::types::sha256_hex(
+            &jani_core::crypto::canonical_serialize(&fed_work).unwrap(),
+        );
+        let fed_provider = support::provider::start(vec![support::provider::say(
+            "Both sources completed, allegedly.",
+        )]);
+        let mut base_args = vec![
+            "--repo".to_owned(),
+            root.display().to_string(),
+            "--state-dir".into(),
+            fed_state.display().to_string(),
+            "--tenant".into(),
+            "org-1".into(),
+            "--principal".into(),
+            "user-7".into(),
+            "--task".into(),
+            "task-1".into(),
+            "--purpose".into(),
+            "SOFTWARE_DEV".into(),
+            "--mode".into(),
+            "enterprise".into(),
+            "--identity".into(),
+            id_path.display().to_string(),
+            "--identity-key".into(),
+            key(0x11, "identity"),
+            "--policy".into(),
+            policy_path.display().to_string(),
+            "--policy-key".into(),
+            policy_key.clone(),
+            "--contract".into(),
+            fed_work_path.display().to_string(),
+            "--mcp-work-contract-digest".into(),
+            fed_work_pin.clone(),
+            "--mcp-federation".into(),
+            manifest_path.display().to_string(),
+            "--mcp-federation-digest".into(),
+            fed_pin.clone(),
+            "--api-base".into(),
+            fed_provider.base.clone(),
+            "--model".into(),
+            "fixture".into(),
+            "--protocol".into(),
+            "openai".into(),
+        ];
+        let verify = support::jani()
+            .args(["mcp", "federation-verify"])
+            .args(&base_args)
+            .output()
+            .unwrap();
+        assert!(
+            verify.status.success(),
+            "{}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+        let pins: Value = serde_json::from_slice(&verify.stdout).unwrap();
+        let mut manager = signed.clone();
+        manager.grant.context.work_contract_digest = fed_work_pin;
+        manager.grant.context.mcp_contract_digest =
+            pins["contractSetDigest"].as_str().unwrap().into();
+        manager.grant.context.delegation_digest =
+            pins["delegationSetDigest"].as_str().unwrap().into();
+        manager.grant.nonce = "federated-dispatch-nonce".into();
+        manager.signature =
+            sign_bytes(&manager.grant.signing_bytes().unwrap(), 0x66, "manager").value;
+        fs::write(&fed_assignment_path, serde_json::to_vec(&manager).unwrap()).unwrap();
+        base_args.extend([
+            "--mcp-assignment".into(),
+            fed_assignment_path.display().to_string(),
+            "--mcp-assignment-key".into(),
+            assignment_key.clone(),
+            "--verifier-key".into(),
+            key(0x77, "independent-verifier"),
+        ]);
+        let mut run_args = vec![
+            "run".to_owned(),
+            "Original recovery task: read public data.".into(),
+            "--mcp-agent-only".into(),
+        ];
+        run_args.extend(base_args.clone());
+        fs::write(
+            &fed_profile,
+            serde_json::to_vec(&json!({"args":run_args})).unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(&fed_profile, fs::Permissions::from_mode(0o600)).unwrap();
+        let fed_controller = |sub: &str| {
+            let mut cmd = controller(sub);
+            cmd.args(["--state-dir", fed_state.to_str().unwrap()]);
+            cmd
+        };
+        let enqueued = fed_controller("dispatch-enqueue")
+            .arg("federated")
+            .output()
+            .unwrap();
+        assert!(
+            enqueued.status.success(),
+            "{}",
+            String::from_utf8_lossy(&enqueued.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&enqueued.stdout).unwrap()["enqueued"],
+            true
+        );
+        let run = fed_controller("dispatch-once").output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&run.stdout).unwrap()["status"],
+            "paused"
+        );
+        let store = jani_store::tasks::TaskStore::open(&fed_state).unwrap();
+        assert_eq!(
+            store.list_mcp_dispatch("org-1", false).unwrap()[0].attempt,
+            1
+        );
+        assert_eq!(
+            store.load("org-1", "task-1").unwrap().unwrap().status,
+            "paused"
+        );
+        assert_eq!(fed_provider.requests.lock().unwrap().len(), 1);
+        let result = support::jani()
+            .args(["mcp", "work-verify"])
+            .args(&base_args)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let evidence: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(evidence["checks"].as_array().unwrap().len(), 2);
+        assert_eq!(evidence["verifiedReads"], 0);
+        assert_eq!(evidence["passed"], false);
     }
 
     fs::remove_dir_all(root).unwrap();
