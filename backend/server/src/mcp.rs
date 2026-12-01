@@ -10,7 +10,8 @@ use crate::types::{
     RiskTier,
 };
 use jani_mcp::{
-    authorize, verify_response, Context, Delegation, McpContract, Mode, MCP_VERSION, PROTOCOL,
+    authorize, discover, verify_response, Context, Delegation, McpContract, Mode, MCP_VERSION,
+    PROTOCOL,
 };
 use reqwest::header;
 use serde_json::{json, Value};
@@ -356,7 +357,10 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     if matches!(sub, "review-verify" | "review-accept") {
         return verify_review_clearance(cfg, sub == "review-accept");
     }
-    if !matches!(sub, "verify" | "authorize" | "call" | "validate-response") {
+    if !matches!(
+        sub,
+        "verify" | "discover" | "authorize" | "call" | "validate-response"
+    ) {
         return Err("CONTRACT_UNSUPPORTED_OPERATION".into());
     }
     let identity = identity::load(cfg)?;
@@ -392,11 +396,97 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     contract.verify(ctx.contract_keys)?;
     delegation.verify(&ctx, &contract.server)?;
     verify_signing_domains(cfg, &contract, &delegation)?;
+    // Pin only verified signed objects. A changed contract or delegation must
+    // be rediscovered by the caller rather than silently rebound.
+    let contract_digest = contract.digest()?;
+    let delegation_digest = delegation.digest()?;
+    if cfg
+        .mcp_contract_digest
+        .as_ref()
+        .is_some_and(|expected| expected != &contract_digest)
+    {
+        return Err("MCP_CONTRACT_VERSION_MISMATCH".into());
+    }
+    if cfg
+        .mcp_delegation_digest
+        .as_ref()
+        .is_some_and(|expected| expected != &delegation_digest)
+    {
+        return Err("MCP_DELEGATION_VERSION_MISMATCH".into());
+    }
+
     if sub == "verify" {
         return Ok(json!({
             "valid":true,"server":contract.server.id,"operations":contract.operations.keys().collect::<Vec<_>>(),
             "initiator":identity.principal,"agent":ctx.agent,"taskId":task_id,
             "purpose":ctx.purpose,"protocol":PROTOCOL
+        }));
+    }
+    if sub == "discover" {
+        require_live_authority(cfg, &identity, &delegation)?;
+        let engine = PolicyEngine::load(cfg)?;
+        engine
+            .authority_window(Some(&identity))
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        if !engine
+            .data_policy()
+            .allowed_purposes
+            .iter()
+            .any(|p| p == "*" || p == &cfg.purpose)
+        {
+            return Err("DATA_PURPOSE_DENIED".into());
+        }
+        let capabilities = discover(&contract, &delegation, &ctx, |name, mode, resource| {
+            let Some(spec) = contract.operations.get(name) else {
+                return false;
+            };
+            let floor = engine.data_policy().source_default;
+            if floor == Classification::Secret
+                || floor > spec.max_request_classification
+                || floor > delegation.max_classification
+            {
+                return false;
+            }
+
+            let request = ActionRequest {
+                task_id: task_id.into(),
+                invocation_id: new_id("mcp-discovery"),
+                tenant_id: identity.tenant.clone(),
+                principal_id: identity.principal.clone(),
+                action: format!("mcp.{name}"),
+                resource: format!("mcp:{}:{resource}", contract.server.id),
+                effect: if mode == Mode::Read {
+                    Effect::Read
+                } else {
+                    Effect::Control
+                },
+                risk: if mode == Mode::Read {
+                    RiskTier::R1
+                } else {
+                    RiskTier::R2
+                },
+                arguments_digest: String::new(),
+                idempotency_key: None,
+            };
+            // Keep identical policy semantics to the actual CLI call path.
+            engine
+                .evaluate_with_identity(cfg, Some(&identity), &request)
+                .decision
+                == Decision::Permit
+        })?;
+        require_live_authority(cfg, &identity, &delegation)?;
+        engine
+            .authority_window(Some(&identity))
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        audit(cfg, "mcp.discover", true, "MCP_SCOPED_CATALOGUE")?;
+        return Ok(json!({
+            "serverId": contract.server.id, "protocol": PROTOCOL,
+            "contractDigest": contract_digest, "delegationDigest": delegation_digest,
+            "expiresAt": delegation.expires_at.min(identity.expires_at.unwrap_or(0)),
+            "capabilities": capabilities, "networkInvoked": false,
+            "invocationAuthorizationRequired": true,
         }));
     }
     let op = cfg
@@ -424,6 +514,10 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         MAX_ARGS,
     )?;
     let engine = PolicyEngine::load(cfg)?;
+    let policy_authority = engine.authority_window(Some(&identity));
+    policy_authority
+        .require_current()
+        .map_err(|e| e.to_string())?;
     let effect = if spec.mode == Mode::Read {
         Effect::Read
     } else {
@@ -446,7 +540,11 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         arguments_digest: sha256_hex(&jani_core::crypto::canonical_json(&args)?),
         idempotency_key: None,
     };
-    if engine.evaluate(cfg, &request).decision != Decision::Permit {
+    if engine
+        .evaluate_with_identity(cfg, Some(&identity), &request)
+        .decision
+        != Decision::Permit
+    {
         return Err(
             "PERMISSION_DENIED: organization policy did not authorize MCP operation".into(),
         );
@@ -530,7 +628,13 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     let mut ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
     ledger.reserve(&effect_key, &call.request_digest)?;
     require_live_authority(cfg, &identity, &delegation)?;
+    policy_authority
+        .require_current()
+        .map_err(|e| e.to_string())?;
     let response = crate::http::legacy_block_on(send(&contract, &delegation, &call, &token))?;
+    policy_authority
+        .require_current()
+        .map_err(|e| e.to_string())?;
     require_live_authority(cfg, &identity, &delegation)?;
     verify_receipt_not_revoked(cfg, &response)?;
     let result = verified_release(
@@ -656,7 +760,11 @@ fn verify_review_clearance(cfg: &Config, accept: bool) -> JResult<Value> {
         arguments_digest: digest,
         idempotency_key: None,
     };
-    if engine.evaluate(cfg, &request).decision != Decision::Permit {
+    if engine
+        .evaluate_with_identity(cfg, Some(&identity), &request)
+        .decision
+        != Decision::Permit
+    {
         return Err("REVIEW_POLICY_DENIED".into());
     }
     // A separate authenticated human accepts clearance, never the author.

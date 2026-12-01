@@ -13,7 +13,13 @@ tests: []
 # MCP source-server integration
 
 ## Interoperability profile
-- Jani currently supports a constrained HTTPS MCP tools/call exchange using signed governance contracts, delegations and receipts. It is not a full MCP discovery or credential-management client.
+- Jani currently supports a constrained HTTPS MCP tools/call exchange using signed governance contracts, delegations and receipts. The offline signed-contract catalogue is supported; it is not a full remote MCP discovery or credential-management client.
+## Discover and pin capabilities
+
+Use `jani mcp discover` with the same trusted identity, task, purpose, signed contract, delegation and trust-root options used by `jani mcp authorize`. The catalogue does not require a bearer token or an argument file and performs no network calls. It excludes user-only commit operations and filters candidate resources through the delegation and organizational policy. The returned input schema restricts the resource to the discovered exact scope. It does not authorize future requests.
+
+For subsequent authorize, call or validate-response commands, pass the returned contractDigest and delegationDigest as `--mcp-contract-digest` and `--mcp-delegation-digest` respectively to reject a changed signed contract or grant. On a mismatch, rediscover and re-evaluate the intended operation rather than automatically rebinding. Full argument validation, source-side access checks, response attestation and human-only commit restrictions remain mandatory.
+
 ## Server implementer checklist
 1. Expose a fixed tools/call operation approved in the signed governance contract, with closed input schema and explicit read or prepare mode.
 2. Independently verify bearer token issuer/audience/scopes, current source principal rights, field/row filters and exact resource binding.
