@@ -16,6 +16,8 @@ requirement-by-requirement status, evidence and remaining gaps.
 4. [04 — Plugin Architecture](04_PLUGIN_ARCHITECTURE_PROPOSAL.md) — versioned capability registry, WASM/sidecar/MCP, provider adapters, manifest, signing, tool broker, SDK, supply-chain security.
 5. [05 — Integrated End-to-End Implementation](05_INTEGRATED_IMPLEMENTATION_PLAN.md) — dependency architecture, Rust package layout, stable schemas, 28 PR work packages, gates G0–G5, acceptance demos.
 
+6. [06 — Asynchronous, domain-independent intelligence runtime](06_ASYNC_DOMAIN_INDEPENDENT_INTELLIGENCE_RUNTIME.md) — [implementation tracker](06_IMPLEMENTATION_TRACKER.md), current migration and release gates.
+
 ## Architectural decisions
 
 - **First-class trusted core:** Rust policy PEP, data governance/egress gates, sandbox manager, identity and verified capability grants, credential broker, task journal, audit/evidence.
@@ -24,7 +26,11 @@ requirement-by-requirement status, evidence and remaining gaps.
 - **Graceful adoption:** keep the existing `jani` CLI and local coding workflows where compatible; managed mode never runs high-risk work unconfined.
 - **Evidence-oriented delivery:** use repeatable CI, mock-provider integration, sandbox escape tests, crash recovery, data isolation and approval conformance before marking features production ready.
 
-## Current-state caveat
+## Current capability reconciliation
+
+See [07 — Enterprise consolidation](07_ENTERPRISE_CONSOLIDATION.md) for the later source baseline and multi-organisation release gates. The initial review below is historical, not the current capability inventory.
+
+## Historical baseline caveat
 
 At the time these proposals were written, Jani was a compact standalone Rust
 coding agent with basic permission checks, and its original sandbox proposal was

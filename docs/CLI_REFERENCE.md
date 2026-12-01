@@ -153,7 +153,7 @@ On Windows, `update recover --to ORIGINAL --state-dir STATE` uses the prepared r
 
 ## Reproducible run evidence
 
-`jani evidence RUN_ID [--verifier-key ID:HEX]` verifies the journal hash chain before returning `jani.run-evidence/v1` with task/run IDs, recorded model outcome, count of audited invocations and decisions, and the final run-event digest. When a `VerificationReceipt` exists at `<state-dir>/verifications/<task_id>.json` and `--verifier-key` verifies its signature with `passed: true` and zero out-of-scope files, `outcomeVerified` becomes `true`; without a matching verified receipt, `outcomeVerified` stays `false`, and `effectsReconciled`/`safeToAutoReplay` stay `false`. Corrupted journals are refused.
+`jani evidence RUN_ID [--verifier-key ID:HEX]` verifies the journal hash chain and reports the recorded model outcome, audited invocations and final run-event digest. Legacy task-scoped `VerificationReceipt` signatures are reported separately and never certify a specific run. The optional `jani.run-certification/v1` attestation binds the exact tenant, task, run and journal tail to an independent signer and asserted evidence digests. `independentAttestationVerified` means the signature and binding checks passed, not that the evidence artifacts were independently fetched or evaluated. `outcomeVerified`, `effectsReconciled` and `safeToAutoReplay` remain false. Corrupted journals are refused.
 
 ## Operational rules
 

@@ -36,7 +36,7 @@ jani work show ID | answer ID "TEXT" | cancel ID | retry ID
 ```
 
 - A task is a prompt plus acceptance commands, kept under `<state-dir>/work/tasks/`. **It carries no authority.** What a worker may do comes from the flags the *worker* was started with (`--allow-write`, `--write-path`, `--exec`, policy), never from the queue, so adding a task cannot widen anything.
-- Each task runs through the delivery loop ([DELIVERY.md](DELIVERY.md)): its own branch, host-run acceptance, repair rounds, report. `done` covers both `verified` and `unverified`; the task records which.
+- Each task runs through the delivery loop ([DELIVERY.md](DELIVERY.md)): its own branch, host-run acceptance, repair rounds, report. `done` covers both `verified` and `unverified`; the task records which. Both remain uncertified independently.
 - Workers are non-interactive: a command that needs the operator's consent is refused, not asked (unattended is the point).
 
 ### Task record errors
@@ -49,27 +49,27 @@ Place queue records and locks in ordinary local directories. The queue refuses r
 
 ### Leases, crashes and fencing
 
-A worker **claims** a task with a lease (`JANI_WORK_LEASE_SECS`, default 120) and renews it while it works. If the worker dies, nobody renews, the lease lapses, and the next worker to look puts the task back and takes it. Then:
+A worker **claims** a task with a lease (`JANI_WORK_LEASE_SECS`, default 120) and renews it while it works. If the worker dies and its local execution lock is released, the next scan quarantines an expired unsealed execution as `uncertain`. A checkpoint preserves history but is not authority to replay. The worker can recover only a previously sealed local finalization; its saved intent and current authority must still validate.
 
-- It returns to the **same worktree and branch**, and **resumes the checkpointed conversation**, with a note that the previous attempt was interrupted and a pointer to `git status` and `git diff`. A crash costs the current turn, not the task.
-- Three expired leases exhaust the interruption budget. Answering a question keeps that budget intact. `jani work retry` resets the budget and resumes an existing delivery.
+- Uncertain tasks remain inspectable and are not claimable, cancellable or retryable. Reconcile external effects independently before authorizing any new task. There is no automatic reconciliation or reset.
+- A persisted finalization-only marker prevents missing or deleted recovery evidence from falling back to a fresh agent turn.
 - The worker records the repository, scope, branch and starting commit before asking Git to create the checkout. On retry it checks the live Git registration and directory. A clean legacy checkout can be recovered without workspace metadata. A conflicting branch, missing ready checkout or ambiguous partial checkout requires operator review.
-- Renewing or finishing requires a current claim token and an unexpired lease. The conversation checkpoint is also fenced by epoch. A worker holds a local task lock while using its worktree and report. Other workers skip that task while the lock is held and can claim unrelated work. A replacement acquires the task lock before changing an expired claim or spending its interruption budget.
+- Renewing or finishing requires a current claim token and an unexpired lease. The conversation checkpoint is also fenced by epoch. A worker holds a local task lock while using its worktree and report. Other workers skip that task while the lock is held and can claim unrelated work. A replacement acquires the task lock before changing an expired claim.
 - `jani work cancel` revokes the running claim. The worker notices at its next heartbeat and checks for cancellation before starting another acceptance check or finalizing the delivery. Operations already in progress may continue to their next safe point.
 
-Several workers running the same queue protocol can share a local state directory. Stop workers before upgrading from a version that predates per-task execution locks. The lock has not been validated on network filesystems.
+Several workers running the same queue protocol can share a local state directory. Stop all old workers before upgrading: earlier versions may replay expired tasks. Review legacy queued retries and retained records before restart. Queue record writes now sync file contents before rename and the parent directory on Unix; reads and writes are bounded at 4 MiB. The lock has not been validated on network filesystems; use one trusted local state directory, not distributed storage.
 
 ### Finishing an interrupted delivery
 
 For a queued linked worktree, the worker prepares a local commit from the scoped paths in a separate Git index. It saves the exact commit and the acceptance results for the current delivery generation, then records their digest in the journal before updating the branch. The update requires the recorded parent. An interrupted worker can finish publishing the same commit, audit result, and reports from that evidence before completing the queue entry. Model requests and acceptance checks stay in the original run. The worker checks its claim, identity, policy, scope and kill switch during recovery. Unrelated staged entries remain in the real index.
 
-A lease interruption keeps the saved generation eligible for recovery, even if it exhausts the normal interruption budget. Retrying a cancellation or failure during local finalization also keeps that generation. Answering a question or retrying a recorded failed outcome starts a new generation. Missing or inconsistent evidence, a moved branch or changed worker authority requires reconciliation.
+A lease interruption keeps the saved generation eligible for finalization-only recovery. Retrying a cancellation or failure during local finalization also keeps that generation. Answering a question or retrying a recorded failed outcome starts a new generation. Missing or inconsistent evidence, a moved branch or changed worker authority requires reconciliation.
 
 This recovery covers local finalization after the journaled intent. A crash earlier in model or tool execution, remote side effects and an initial commit in an in-place Git checkout have separate recovery limits.
 
 ## Saved conversations
 
-Conversations are checkpointed in `<state-dir>/tasks/state.sqlite3` after each turn, while waiting for an approval or answer, and when a turn fails or is cancelled. `jani resume --task ID "prompt"` restores a conversation. The store reads the checkpoint and claims its new epoch in one transaction. An older worker cannot overwrite the newer checkpoint. Queue recovery starts a new conversation only when the checkpoint is absent. It reports corrupt and killed checkpoints as errors.
+Conversations are checkpointed in `<state-dir>/tasks/state.sqlite3` after each turn, while waiting for an approval or answer, and when a turn fails or is cancelled. `jani resume --task ID "prompt"` restores a conversation. The store reads the checkpoint and claims its new epoch in one transaction. An older worker cannot overwrite the newer checkpoint. Expired queue execution never automatically starts a new conversation. It reports corrupt and killed checkpoints as errors.
 
 Two properties added on top of the task store:
 

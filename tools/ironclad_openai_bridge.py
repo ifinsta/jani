@@ -9,7 +9,8 @@ Offline synthetic evaluation ONLY. Do not deploy as a banking/MCP gateway.
 """
 from __future__ import annotations
 import argparse
-import hashlib
+import hmac
+import os
 import json
 import threading
 import urllib.error
@@ -67,7 +68,15 @@ def normalize_completion(response: dict, request: dict) -> tuple[dict, str | Non
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return response, None
 
-def serve(port: int, backend: str) -> None:
+def authorized(header: str | None, token: str) -> bool:
+    return isinstance(header, str) and hmac.compare_digest(
+        header.encode("utf-8"), ("Bearer " + token).encode("utf-8")
+    )
+
+
+def serve(port: int, backend: str, token: str) -> None:
+    if len(token) < 32 or not token.isascii() or any(c.isspace() for c in token):
+        raise ValueError("synthetic bridge requires a strong bearer token (at least 32 non-whitespace ASCII characters)")
     u=urlparse(backend)
     if u.scheme != "http" or u.hostname!="127.0.0.1" or not u.port or u.username or u.password or u.path not in ("","/"):
         raise ValueError("backend must be exact localhost HTTP base")
@@ -75,7 +84,13 @@ def serve(port: int, backend: str) -> None:
     metrics={"tool_normalized":0,"model_requests":0}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
+        def authenticate(self):
+            if not authorized(self.headers.get("Authorization"), token):
+                self.send_error(401)
+                return False
+            return True
         def do_GET(self):
+            if not self.authenticate(): return
             if self.path not in ("/health","/props","/v1/models"):
                 self.send_error(404);return
             try:
@@ -86,6 +101,7 @@ def serve(port: int, backend: str) -> None:
             self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)))
             self.end_headers();self.wfile.write(body)
         def do_POST(self):
+            if not self.authenticate(): return
             if self.path!="/v1/chat/completions":
                 self.send_error(404);return
             try:
@@ -122,4 +138,6 @@ if __name__=="__main__":
     p.add_argument("--backend",default="http://127.0.0.1:16839")
     a=p.parse_args()
     if not 1<=a.port<=65535: p.error("port out of range")
-    serve(a.port,a.backend)
+    token = os.environ.get("JANI_IRONCLAD_BRIDGE_TOKEN", "")
+    if not token: p.error("set JANI_IRONCLAD_BRIDGE_TOKEN and configure the client bearer token")
+    serve(a.port,a.backend,token)

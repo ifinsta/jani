@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Sign and verify Jani release manifests with OpenSSL Ed25519 keys."""
+"""Sign and verify Jani release manifests with in-process Ed25519 verification."""
 import argparse
 import json
 import re
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 DOMAIN = b"jani-release-manifest/v2\0"
-SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 HEX_SIGNATURE = re.compile(r"^[0-9a-fA-F]{128}$")
 
@@ -36,49 +33,36 @@ def parse_trust_key(spec):
     return key_id, value.lower()
 
 
-def run_openssl(arguments, **kwargs):
-    result = subprocess.run(
-        ["openssl", *arguments],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-        **kwargs,
-    )
-    if result.returncode != 0:
-        message = result.stderr.decode("utf-8", "replace").strip()
-        raise ValueError(f"OpenSSL failed: {message or 'unknown error'}")
-    return result.stdout
+def crypto():
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey, Ed25519PublicKey,
+        )
+    except ImportError as error:
+        raise ValueError("release signing requires cryptography; install tools/requirements-release.txt") from error
+    return InvalidSignature, serialization, Ed25519PrivateKey, Ed25519PublicKey
+
+
+def load_private_key(private_key):
+    _, serialization, key_type, _ = crypto()
+    data = Path(private_key).read_bytes()
+    loader = serialization.load_pem_private_key if data.startswith(b"-----BEGIN ") else serialization.load_der_private_key
+    key = loader(data, password=None)
+    if not isinstance(key, key_type):
+        raise ValueError("private key is not an Ed25519 key")
+    return key
 
 
 def public_key_hex(private_key):
-    der = run_openssl(
-        ["pkey", "-in", str(private_key), "-pubout", "-outform", "DER"]
-    )
-    if len(der) != len(SPKI_PREFIX) + 32 or not der.startswith(SPKI_PREFIX):
-        raise ValueError("private key is not an Ed25519 key")
-    return der[len(SPKI_PREFIX):].hex()
+    return load_private_key(private_key).public_key().public_bytes_raw().hex()
 
 
 def sign_manifest(manifest, private_key, key_id):
     if not key_id or key_id.strip() != key_id:
         raise ValueError("release key id must be nonempty and have no surrounding whitespace")
-    message = signing_bytes(manifest)
-    with tempfile.TemporaryDirectory(prefix="jani-release-sign-") as directory:
-        path = Path(directory) / "message.bin"
-        path.write_bytes(message)
-        signature = run_openssl(
-            [
-                "pkeyutl",
-                "-sign",
-                "-inkey",
-                str(private_key),
-                "-rawin",
-                "-in",
-                str(path),
-            ]
-        )
-    if len(signature) != 64:
-        raise ValueError("OpenSSL returned an invalid Ed25519 signature")
+    signature = load_private_key(private_key).sign(signing_bytes(manifest))
     signed = dict(manifest)
     signed["signature"] = {"keyId": key_id, "value": signature.hex()}
     return signed
@@ -96,31 +80,13 @@ def verify_manifest(manifest, trusted_keys):
     if not matching:
         raise ValueError(f"no trusted release key with id '{key_id}'")
     message = signing_bytes(manifest)
-    with tempfile.TemporaryDirectory(prefix="jani-release-verify-") as directory:
-        root = Path(directory)
-        (root / "message.bin").write_bytes(message)
-        (root / "signature.bin").write_bytes(bytes.fromhex(value))
-        for index, hex_value in enumerate(matching):
-            public_key = root / f"public-{index}.der"
-            public_key.write_bytes(SPKI_PREFIX + bytes.fromhex(hex_value))
-            try:
-                run_openssl(
-                    [
-                        "pkeyutl",
-                        "-verify",
-                        "-pubin",
-                        "-inkey",
-                        str(public_key),
-                        "-rawin",
-                        "-in",
-                        str(root / "message.bin"),
-                        "-sigfile",
-                        str(root / "signature.bin"),
-                    ]
-                )
-                return key_id
-            except ValueError:
-                continue
+    invalid_signature, _, _, key_type = crypto()
+    for hex_value in matching:
+        try:
+            key_type.from_public_bytes(bytes.fromhex(hex_value)).verify(bytes.fromhex(value), message)
+            return key_id
+        except (invalid_signature, ValueError):
+            continue
     raise ValueError("release manifest signature verification failed")
 
 
