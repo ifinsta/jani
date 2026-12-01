@@ -260,13 +260,24 @@ pub(crate) fn evaluate(
             arguments_digest: sha256_hex(&jani_core::crypto::canonical_json(&call.arguments)?),
             idempotency_key: None,
         };
-        if policy
-            .evaluate_with_identity(cfg, Some(who), &request)
-            .decision
-            != crate::types::Decision::Permit
-        {
-            return Err("MCP_WORK_EVIDENCE_POLICY_DENIED".into());
-        }
+        let decision = policy.evaluate_with_identity(cfg, Some(who), &request);
+        let approval_digest = match decision.decision {
+            crate::types::Decision::Permit if record.approval.is_none() => None,
+            crate::types::Decision::RequireApproval => {
+                let expected = crate::mcp_read_approval::context(cfg, &request, &call, &decision)?;
+                let approval = record
+                    .approval
+                    .ok_or("MCP_WORK_EVIDENCE_APPROVAL_MISSING")?;
+                crate::mcp_read_approval::verify_historical(
+                    cfg,
+                    &expected,
+                    approval.clone(),
+                    record.verified_at,
+                )?;
+                Some(sha256_hex(&jani_core::crypto::canonical_json(&approval)?))
+            }
+            _ => return Err("MCP_WORK_EVIDENCE_POLICY_DENIED".into()),
+        };
         crate::mcp::verify_receipt_not_revoked(cfg, &record.response)?;
         let result = crate::mcp::verified_release_at(
             &governance,
@@ -280,7 +291,11 @@ pub(crate) fn evaluate(
         if result["classification"] != json!(Classification::Public) {
             return Err("MCP_WORK_EVIDENCE_NOT_PUBLIC".into());
         }
-        receipt_digests.push(sha256_hex(&jani_core::crypto::canonical_json(&json!({"requestDigest":record.request_digest,"verifiedAt":record.verified_at,"response":record.response}))?));
+        let mut evidence = json!({"requestDigest":record.request_digest,"verifiedAt":record.verified_at,"response":record.response});
+        if let Some(digest) = approval_digest {
+            evidence["approvalDigest"] = json!(digest);
+        }
+        receipt_digests.push(sha256_hex(&jani_core::crypto::canonical_json(&evidence)?));
         observed.push((action, resource, call.request_digest));
     }
     let after = jani_store::tasks::TaskStore::open(&cfg.state_dir)?
@@ -411,7 +426,7 @@ mod tests {
         cfg.mcp_delegation_path = Some(gp);
         let mut policy:jani_core::policy::PolicyBundle=serde_json::from_value(json!({
             "apiVersion":"jani.dev/v1alpha1","kind":"OrganizationPolicy","metadata":{"organization":"org","tenant":"org","issuer":"issuer","revision":"work-test","issuedAt":now-1,"expiresAt":now+240},
-            "spec":{"data":{"sourceDefault":"PUBLIC"},"rules":[{"action":"mcp.news.read","resource":"mcp:source:news","effect":"read"}]}
+            "spec":{"data":{"sourceDefault":"PUBLIC"},"rules":[{"action":"mcp.news.read","resource":"mcp:source:news","effect":"read","approval":"manager"}]}
         })).unwrap();
         let signature = sign(5, "policy", &policy.signing_bytes().unwrap());
         policy.signature = Some(jani_core::policy::PolicySignature {
@@ -541,8 +556,103 @@ mod tests {
         let mut response = json!({"jsonrpc":"2.0","result":payload});
         response["result"]["_meta"] = json!({(jani_mcp::RECEIPT_META):receipt});
         let mut ledger = Ledger::open(&cfg.state_dir).unwrap();
-        let effect = "a".repeat(64);
-        ledger.reserve(&effect, &call.request_digest).unwrap();
+        use jani_core::mcp_assignment::{ApprovalContext, ReadApproval, SignedReadApproval};
+        let args_path = root.join("arguments.json");
+        fs::write(&args_path, serde_json::to_vec(&call.arguments).unwrap()).unwrap();
+        let mut approval_cfg = cfg.clone();
+        approval_cfg.command = "mcp".into();
+        approval_cfg.sub = Some("approval-context".into());
+        approval_cfg.positional = vec!["news.read".into(), "news".into()];
+        approval_cfg.mcp_input_path = Some(args_path);
+        approval_cfg.mcp_contract_digest = Some(contract.digest().unwrap());
+        approval_cfg.mcp_delegation_digest = Some(grant.digest().unwrap());
+        let context = crate::mcp::command(&approval_cfg).unwrap();
+        let context: ApprovalContext = serde_json::from_value(context["context"].clone()).unwrap();
+        assert_eq!(context.request_digest, call.request_digest);
+        assert_eq!(context.approval_class, "manager");
+        let approval = ReadApproval {
+            context,
+            nonce: "approved-nonce".into(),
+            issued_at: now - 1,
+            expires_at: now + 120,
+        };
+        let sig = sign(6, "manager", &approval.signing_bytes().unwrap());
+        let approved = SignedReadApproval {
+            approval,
+            key_id: sig.key_id,
+            signature: sig.value,
+        };
+        let approval_path = root.join("approvals.json");
+        let write = |a: &SignedReadApproval| {
+            fs::write(&approval_path, serde_json::to_vec(&vec![a]).unwrap()).unwrap()
+        };
+        write(&approved);
+        let mut execute = approval_cfg.clone();
+        execute.command = "resume".into();
+        execute.sub = Some("call-agent".into());
+        execute.mcp_agent_only = true;
+        execute.mcp_session_binding = Some(binding.clone());
+        let token_path = root.join("token");
+        fs::write(&token_path, "synthetic-token").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        execute.mcp_token_path = Some(token_path);
+        assert!(
+            crate::mcp::reserve_test_read(&execute, call.arguments.clone())
+                .unwrap_err()
+                .contains("MCP_READ_APPROVAL_REQUIRED")
+        );
+        execute.mcp_read_approvals_path = Some(approval_path.clone());
+        let mut forged = approved.clone();
+        forged.signature = "00".repeat(64);
+        write(&forged);
+        assert!(
+            crate::mcp::reserve_test_read(&execute, call.arguments.clone())
+                .unwrap_err()
+                .contains("MCP_READ_APPROVAL_SIGNATURE_DENIED")
+        );
+        let mut expired = approved.clone();
+        expired.approval.expires_at = now;
+        expired.signature = sign(6, "manager", &expired.approval.signing_bytes().unwrap()).value;
+        write(&expired);
+        assert!(crate::mcp::reserve_test_read(&execute, call.arguments.clone()).is_err());
+        let mut changed = approved.clone();
+        changed.approval.context.arguments_digest = "b".repeat(64);
+        changed.signature = sign(6, "manager", &changed.approval.signing_bytes().unwrap()).value;
+        write(&changed);
+        assert!(crate::mcp::reserve_test_read(&execute, call.arguments.clone()).is_err());
+        write(&approved);
+        let mut discovery = approval_cfg.clone();
+        discovery.sub = Some("discover-agent".into());
+        discovery.positional.clear();
+        assert_eq!(
+            crate::mcp::command(&discovery).unwrap()["capabilities"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        discovery.mcp_read_approvals_path = Some(approval_path.clone());
+        assert_eq!(
+            crate::mcp::command(&discovery).unwrap()["capabilities"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let effect=sha256_hex(&jani_core::crypto::canonical_json(&json!({"tenant":call.tenant,"task":call.task_id,"server":call.server_id,"audience":contract.server.audience,"operation":call.operation,"resource":call.resource,"arguments":call.arguments})).unwrap());
+        assert!(ledger.status(&effect).unwrap().is_none());
+        crate::mcp::reserve_test_read(&execute, call.arguments.clone()).unwrap();
+        assert_eq!(
+            ledger.status(&effect).unwrap().as_deref(),
+            Some("uncertain")
+        );
+        assert!(crate::mcp::reserve_test_read(&execute, call.arguments.clone()).is_err());
+        // Historical acceptance needs the consumed approval, not a current file.
+        fs::remove_file(&approval_path).unwrap();
         assert_eq!(check(&cfg).unwrap()["passed"], false);
         ledger
             .verified_work(
@@ -721,11 +831,27 @@ mod tests {
         let mut revoked = cfg.clone();
         revoked.revoked_keys.push("receipt".into());
         assert!(check(&revoked).is_err());
-        // Deliberately insert a corrupt response via the lower-level store:
-        // acceptance must verify its signature and result digest anew.
+        // Deliberately insert unapproved corrupt evidence via the lower-level
+        // store: acceptance must reject it, not count a forged successful read.
         let effect = "b".repeat(64);
         ledger.reserve(&effect, &call.request_digest).unwrap();
         response["result"]["content"][0]["text"] = json!("Changed news");
+        let governance = crate::data::Governance::new(
+            engine.data_policy(),
+            who.tenant.clone(),
+            who.principal.clone(),
+            cfg.purpose.clone(),
+        );
+        assert!(crate::mcp::verified_release_at(
+            &governance,
+            &contract,
+            &grant,
+            &call,
+            &response,
+            &cfg.mcp_receipt_keys,
+            now_unix()
+        )
+        .is_err());
         ledger
             .verified_work(
                 &effect,
@@ -736,7 +862,9 @@ mod tests {
                 now_unix(),
             )
             .unwrap();
-        assert!(check(&cfg).is_err());
+        assert!(check(&cfg)
+            .unwrap_err()
+            .contains("MCP_WORK_EVIDENCE_APPROVAL_MISSING"));
         tasks
             .revoke_mcp_assignment("org", "task", &signed.digest().unwrap())
             .unwrap();

@@ -206,6 +206,7 @@ pub struct Config {
     pub mcp_contract_digest: Option<String>,
     pub mcp_work_contract_digest: Option<String>,
     pub mcp_assignment_path: Option<PathBuf>,
+    pub mcp_read_approvals_path: Option<PathBuf>,
     pub mcp_completion_path: Option<PathBuf>,
     pub mcp_assignment_expected_digest: Option<String>,
     pub mcp_assignment_keys: Vec<String>,
@@ -320,7 +321,7 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|certification-context|certify [OPTIONS]
+  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|approval-context|certification-context|certify [OPTIONS]
   jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
@@ -355,6 +356,7 @@ OPTIONS:
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
   --mcp-contract FILE     Signed MCP governance contract
   --mcp-completion-certificate FILE  Independent signed completion certificate
+  --mcp-read-approvals FILE    Bounded array of manager-signed read approvals
   --mcp-assignment FILE         Signed manager MCP assignment
   --mcp-assignment-key ID:HEX   Trusted manager assignment public key
   --mcp-assignment-revocation FILE  Signed revocation for mcp assignment-revoke
@@ -644,6 +646,7 @@ impl Config {
             mcp_contract_digest: None,
             mcp_work_contract_digest: None,
             mcp_assignment_path: None,
+            mcp_read_approvals_path: None,
             mcp_completion_path: None,
             mcp_assignment_expected_digest: None,
             mcp_assignment_keys: Vec::new(),
@@ -1148,6 +1151,9 @@ impl Config {
                 "--mcp-completion-certificate" => {
                     cfg.mcp_completion_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
+                "--mcp-read-approvals" => {
+                    cfg.mcp_read_approvals_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
                 "--mcp-assignment" => {
                     cfg.mcp_assignment_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
@@ -1372,6 +1378,17 @@ impl Config {
         {
             return Err("MCP_COMPLETION_PROFILE_INVALID".into());
         }
+        if cfg.mcp_read_approvals_path.is_some()
+            && (cfg.mcp_assignment_path.is_none() || revoke_assignment)
+        {
+            return Err("MCP_READ_APPROVAL_REQUIRES_ASSIGNMENT".into());
+        }
+        if cfg.command == "mcp"
+            && cfg.sub.as_deref() == Some("approval-context")
+            && cfg.mcp_assignment_path.is_none()
+        {
+            return Err("MCP_READ_APPROVAL_REQUIRES_ASSIGNMENT".into());
+        }
         let has_assignment_options = cfg.mcp_assignment_path.is_some()
             || !cfg.mcp_assignment_keys.is_empty()
             || cfg.mcp_assignment_revocation_path.is_some()
@@ -1389,6 +1406,7 @@ impl Config {
                                     "discover-agent"
                                         | "recovery-status"
                                         | "work-verify"
+                                        | "approval-context"
                                         | "certification-context"
                                         | "certify"
                                 )
@@ -1411,6 +1429,7 @@ impl Config {
                             "discover-agent"
                                 | "recovery-status"
                                 | "work-verify"
+                                | "approval-context"
                                 | "certification-context"
                                 | "certify"
                         )

@@ -259,6 +259,86 @@ impl SignedCompletion {
     }
 }
 
+/// Manager authorization for a single exact read request. It never overrides
+/// an explicit policy denial or the source's signed delegation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalContext {
+    pub assignment_digest: String,
+    pub tenant: String,
+    pub task_id: String,
+    pub action: String,
+    pub resource: String,
+    pub request_digest: String,
+    pub arguments_digest: String,
+    pub approval_class: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadApproval {
+    pub context: ApprovalContext,
+    pub nonce: String,
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignedReadApproval {
+    pub approval: ReadApproval,
+    pub key_id: String,
+    pub signature: String,
+}
+
+impl ReadApproval {
+    pub fn signing_bytes(&self) -> Result<Vec<u8>, String> {
+        bytes(b"jani.mcp-read-approval/v1\0", self)
+    }
+}
+
+impl SignedReadApproval {
+    pub fn verify(
+        &self,
+        expected: &ApprovalContext,
+        assignment: &SignedGrant,
+        keys: &[String],
+        revoked: &[String],
+        now: u64,
+    ) -> Result<(), String> {
+        assignment.verify_signature(keys, revoked)?;
+        let a = &self.approval;
+        if &a.context != expected
+            || expected.assignment_digest != assignment.digest()?
+            || expected.tenant != assignment.grant.context.tenant
+            || expected.task_id != assignment.grant.context.task_id
+            || !expected.action.starts_with("mcp.")
+            || !expected.resource.starts_with("mcp:")
+            || !digest(&expected.request_digest)
+            || !digest(&expected.arguments_digest)
+            || expected.approval_class.is_empty()
+            || expected.approval_class.len() > 128
+            || !valid_id(&a.nonce, 128)
+            || self.key_id != assignment.key_id
+            || a.issued_at < assignment.grant.issued_at
+            || a.issued_at > now
+            || a.expires_at <= now
+            || a.expires_at <= a.issued_at
+            || a.expires_at > assignment.grant.expires_at
+        {
+            return Err("MCP_READ_APPROVAL_CONTEXT_OR_LIFETIME_DENIED".into());
+        }
+        verify_signature_with_revoked(
+            keys,
+            revoked,
+            &self.key_id,
+            &a.signing_bytes()?,
+            &self.signature,
+        )
+        .map_err(|_| "MCP_READ_APPROVAL_SIGNATURE_DENIED".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +374,82 @@ mod tests {
         )];
         (signed, keys)
     }
+    #[test]
+    fn read_approval_binds_every_field_and_manager_lifetime() {
+        let (assignment, keys) = fixture();
+        let context = ApprovalContext {
+            assignment_digest: assignment.digest().unwrap(),
+            tenant: assignment.grant.context.tenant.clone(),
+            task_id: assignment.grant.context.task_id.clone(),
+            action: "mcp.news.read".into(),
+            resource: "mcp:source:news".into(),
+            request_digest: "a".repeat(64),
+            arguments_digest: "b".repeat(64),
+            approval_class: "manager".into(),
+        };
+        let approval = ReadApproval {
+            context: context.clone(),
+            nonce: "once".into(),
+            issued_at: 110,
+            expires_at: 180,
+        };
+        let seed = "11".repeat(32);
+        let signed = SignedReadApproval {
+            signature: crate::crypto::sign_hex(&seed, &approval.signing_bytes().unwrap()).unwrap(),
+            key_id: assignment.key_id.clone(),
+            approval,
+        };
+        assert!(signed
+            .verify(&context, &assignment, &keys, &[], 150)
+            .is_ok());
+        for field in [
+            "assignmentDigest",
+            "tenant",
+            "taskId",
+            "action",
+            "resource",
+            "requestDigest",
+            "argumentsDigest",
+            "approvalClass",
+        ] {
+            let mut value = serde_json::to_value(&context).unwrap();
+            value[field] = serde_json::json!("different");
+            let different: ApprovalContext = serde_json::from_value(value).unwrap();
+            assert!(
+                signed
+                    .verify(&different, &assignment, &keys, &[], 150)
+                    .is_err(),
+                "{field}"
+            );
+        }
+        for now in [109, 180, 201] {
+            assert!(signed
+                .verify(&context, &assignment, &keys, &[], now)
+                .is_err());
+        }
+        assert!(signed
+            .verify(
+                &context,
+                &assignment,
+                &keys,
+                std::slice::from_ref(&assignment.key_id),
+                150
+            )
+            .is_err());
+        let mut altered = signed.clone();
+        altered.approval.nonce = "altered".into();
+        assert!(altered
+            .verify(&context, &assignment, &keys, &[], 150)
+            .is_err());
+        let mut overlong = signed;
+        overlong.approval.expires_at = 201;
+        overlong.signature =
+            crate::crypto::sign_hex(&seed, &overlong.approval.signing_bytes().unwrap()).unwrap();
+        assert!(overlong
+            .verify(&context, &assignment, &keys, &[], 150)
+            .is_err());
+    }
+
     #[test]
     fn signed_context_lifetime_prompt_and_revocation_are_bound() {
         let (signed, keys) = fixture();
