@@ -10,6 +10,7 @@ pub struct WorkEvidence {
     pub verified_at: u64,
     pub call: serde_json::Value,
     pub response: serde_json::Value,
+    pub approval: Option<serde_json::Value>,
 }
 
 pub struct Ledger {
@@ -71,6 +72,11 @@ impl Ledger {
                 effect_key TEXT PRIMARY KEY REFERENCES invocation(effect_key),
                 binding TEXT NOT NULL, call_json TEXT NOT NULL, response_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS read_approval_consumption (
+                tenant TEXT NOT NULL, nonce TEXT NOT NULL, effect_key TEXT NOT NULL UNIQUE REFERENCES invocation(effect_key),
+                approval_json TEXT NOT NULL, consumed_at INTEGER NOT NULL,
+                PRIMARY KEY(tenant,nonce)
+            );
             CREATE INDEX IF NOT EXISTS work_evidence_binding ON work_evidence(binding);",
         )
         .map_err(|e| e.to_string())?;
@@ -80,6 +86,34 @@ impl Ledger {
     /// Atomically reserve the logical request before any transport activity.
     /// Retrying with a newly signed grant cannot remove the existing fence.
     pub fn reserve(&mut self, effect: &str, request: &str) -> Result<(), String> {
+        self.reserve_inner(effect, request, None)
+    }
+
+    /// A single SQLite transaction consumes the nonce and fences the remote
+    /// effect. Neither can be reused after a crash or a failed transport.
+    pub fn reserve_approved(
+        &mut self,
+        effect: &str,
+        request: &str,
+        tenant: &str,
+        nonce: &str,
+        approval: &serde_json::Value,
+        expires_at: u64,
+    ) -> Result<(), String> {
+        let encoded = serde_json::to_string(approval).map_err(|e| e.to_string())?;
+        if encoded.len() > 16 * 1024 || tenant.is_empty() || nonce.is_empty() || expires_at <= now()
+        {
+            return Err("MCP_READ_APPROVAL_EXPIRED_OR_INVALID".into());
+        }
+        self.reserve_inner(effect, request, Some((tenant, nonce, encoded, expires_at)))
+    }
+
+    fn reserve_inner(
+        &mut self,
+        effect: &str,
+        request: &str,
+        approval: Option<(&str, &str, String, u64)>,
+    ) -> Result<(), String> {
         if !digest(effect) || !digest(request) {
             return Err("MCP_LEDGER_DIGEST_INVALID".into());
         }
@@ -96,6 +130,13 @@ impl Ledger {
             .map_err(|e| e.to_string())?;
         if inserted != 1 {
             return Err("MCP_REPLAY_OR_RECONCILIATION_REQUIRED".into());
+        }
+        if let Some((tenant, nonce, encoded, expires)) = approval {
+            let timestamp = now();
+            if expires <= timestamp {
+                return Err("MCP_READ_APPROVAL_EXPIRED".into());
+            }
+            tx.execute("INSERT INTO read_approval_consumption(tenant,nonce,effect_key,approval_json,consumed_at) VALUES(?1,?2,?3,?4,?5)",params![tenant,nonce,effect,encoded,timestamp]).map_err(|_|"MCP_READ_APPROVAL_ALREADY_CONSUMED")?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -163,7 +204,7 @@ impl Ledger {
         if !digest(binding) {
             return Err("MCP_WORK_EVIDENCE_INVALID".into());
         }
-        let mut statement=self.db.prepare("SELECT i.request_digest,i.verified_at,w.call_json,w.response_json FROM work_evidence w JOIN invocation i ON i.effect_key=w.effect_key WHERE w.binding=?1 AND i.state='verified' ORDER BY i.effect_key LIMIT 129").map_err(|e|e.to_string())?;
+        let mut statement=self.db.prepare("SELECT i.request_digest,i.verified_at,w.call_json,w.response_json,a.approval_json FROM work_evidence w JOIN invocation i ON i.effect_key=w.effect_key LEFT JOIN read_approval_consumption a ON a.effect_key=i.effect_key WHERE w.binding=?1 AND i.state='verified' ORDER BY i.effect_key LIMIT 129").map_err(|e|e.to_string())?;
         let mut rows = statement.query([binding]).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
@@ -178,6 +219,17 @@ impl Ledger {
                 call: serde_json::from_str(&call).map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?,
                 response: serde_json::from_str(&response)
                     .map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?,
+                approval: row
+                    .get::<_, Option<String>>(4)
+                    .map_err(|e| e.to_string())?
+                    .map(|raw| {
+                        if raw.len() > 16 * 1024 {
+                            return Err("MCP_READ_APPROVAL_INVALID".to_owned());
+                        }
+                        serde_json::from_str(&raw)
+                            .map_err(|_| "MCP_READ_APPROVAL_INVALID".to_owned())
+                    })
+                    .transpose()?,
             });
         }
         Ok(out)
@@ -198,6 +250,70 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn approved_reservation_is_single_use_atomic_across_concurrent_writers() {
+        let dir = crate::test_temp_dir("jani-mcp-approval-race");
+        drop(Ledger::open(&dir).unwrap());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut threads = Vec::new();
+        for i in 0..8 {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                let opened = Ledger::open(&dir);
+                let effect = format!("{i:064x}");
+                barrier.wait();
+                let mut ledger = opened.unwrap();
+                (
+                    effect.clone(),
+                    ledger
+                        .reserve_approved(
+                            &effect,
+                            &"a".repeat(64),
+                            "tenant",
+                            "nonce",
+                            &serde_json::json!({"signed":"fixture"}),
+                            now() + 60,
+                        )
+                        .is_ok(),
+                )
+            }));
+        }
+        let results = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(results.iter().filter(|(_, ok)| *ok).count(), 1);
+        let mut ledger = Ledger::open(&dir).unwrap();
+        for (effect, ok) in results {
+            assert_eq!(ledger.status(&effect).unwrap().is_some(), ok);
+        }
+        assert!(ledger
+            .reserve_approved(
+                &"b".repeat(64),
+                &"a".repeat(64),
+                "tenant",
+                "nonce",
+                &serde_json::json!({}),
+                now() + 60
+            )
+            .is_err());
+        assert!(ledger.status(&"b".repeat(64)).unwrap().is_none());
+        assert!(ledger
+            .reserve_approved(
+                &"c".repeat(64),
+                &"a".repeat(64),
+                "tenant",
+                "expired",
+                &serde_json::json!({}),
+                now()
+            )
+            .is_err());
+        assert!(ledger.status(&"c".repeat(64)).unwrap().is_none());
+        drop(ledger);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn crash_fence_and_concurrent_reservation() {
         let dir = crate::test_temp_dir("jani-mcp-fence");

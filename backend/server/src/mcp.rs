@@ -624,10 +624,17 @@ struct LiveContext {
     contract: McpContract,
     delegation: Delegation,
     policy_authority: jani_core::authority::AuthorityWindow,
+    approval_expires_at: Option<u64>,
 }
 
 impl LiveContext {
     fn check(&self) -> JResult<()> {
+        if self
+            .approval_expires_at
+            .is_some_and(|expiry| expiry <= now_unix())
+        {
+            return Err("MCP_READ_APPROVAL_EXPIRED".into());
+        }
         require_live_authority(&self.cfg, &self.identity, &self.delegation)?;
         if self.cfg.mcp_work_contract_digest.is_some() {
             let scope = crate::mcp_work::Scope::load(&self.cfg, &self.identity)?
@@ -844,6 +851,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             | "validate-response"
             | "recovery-status"
             | "work-verify"
+            | "approval-context"
             | "certification-context"
             | "certify"
     ) {
@@ -902,7 +910,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     }
 
     let work = crate::mcp_work::Scope::load(cfg, &identity)?;
-    if cfg.mcp_assignment_path.is_some() {
+    let assignment = if cfg.mcp_assignment_path.is_some() {
         let engine = PolicyEngine::load(cfg)?;
         crate::mcp_manager::verify(
             cfg,
@@ -911,14 +919,15 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             &contract,
             &delegation,
             work.as_ref().map(|s| s.digest.as_str()),
-        )?;
+        )?
     } else {
         jani_store::tasks::TaskStore::open(&cfg.state_dir)?.check_mcp_assignment(
             &identity.tenant,
             task_id,
             None,
         )?;
-    }
+        None
+    };
     if let Some(scope) = work.as_ref() {
         scope.validate_source(&contract, &delegation)?;
         if !matches!(
@@ -928,6 +937,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
                 | "call-agent"
                 | "recovery-status"
                 | "work-verify"
+                | "approval-context"
                 | "certification-context"
                 | "certify"
         ) || (matches!(sub, "discover-agent-live" | "call-agent")
@@ -1080,10 +1090,10 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
                 return false;
             }
             // Keep identical policy semantics to the actual CLI call path.
-            engine
-                .evaluate_with_identity(cfg, Some(&identity), &request)
-                .decision
-                == Decision::Permit
+            let decision = engine.evaluate_with_identity(cfg, Some(&identity), &request);
+            decision.decision == Decision::Permit
+                || (spec.is_public_read()
+                    && crate::mcp_read_approval::available(cfg, &request, &decision))
         };
         let capabilities = if matches!(sub, "discover-agent" | "discover-agent-live") {
             discover_public_read_agent(&contract, &delegation, &ctx, permits)?
@@ -1132,6 +1142,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             let context = Arc::new(LiveContext {
                 cfg: cfg.clone(),
                 policy_authority: engine.authority_window(Some(&identity)),
+                approval_expires_at: None,
                 identity,
                 contract,
                 delegation,
@@ -1178,7 +1189,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         .operations
         .get(op)
         .ok_or("CONTRACT_UNSUPPORTED_OPERATION")?;
-    if sub == "call-agent" {
+    if matches!(sub, "call-agent" | "approval-context") {
         if !spec.is_public_read() {
             return Err("MCP_AGENT_PUBLIC_READ_REQUIRED".into());
         }
@@ -1242,11 +1253,13 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     {
         return Err("MCP_WORK_CAPABILITY_DENIED".into());
     }
-    if engine
-        .evaluate_with_identity(cfg, Some(&identity), &request)
-        .decision
-        != Decision::Permit
-    {
+    let decision = engine.evaluate_with_identity(cfg, Some(&identity), &request);
+    let requires_approval = decision.decision == Decision::RequireApproval
+        && cfg.mcp_assignment_path.is_some()
+        && spec.is_public_read()
+        && (sub == "approval-context"
+            || (sub == "call-agent" && cfg.mcp_agent_only && cfg.mcp_session_binding.is_some()));
+    if decision.decision != Decision::Permit && !requires_approval {
         return Err(
             "PERMISSION_DENIED: organization policy did not authorize MCP operation".into(),
         );
@@ -1276,7 +1289,8 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         },
         &raw,
     );
-    if sub == "call-agent" && class.effective != Classification::Public {
+    if matches!(sub, "call-agent" | "approval-context") && class.effective != Classification::Public
+    {
         return Err("MCP_AGENT_PUBLIC_ARGUMENTS_REQUIRED".into());
     }
     if class.secrets_found > 0 {
@@ -1291,6 +1305,27 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         args,
         class.effective,
     )?;
+    let approval = if requires_approval {
+        let assignment = assignment
+            .as_ref()
+            .ok_or("MCP_READ_APPROVAL_REQUIRES_ASSIGNMENT")?;
+        let expected =
+            crate::mcp_read_approval::context_for(assignment, &request, &call, &decision)?;
+        if sub == "approval-context" {
+            audit(cfg, &action, true, "MCP_READ_APPROVAL_CONTEXT")?;
+            return Ok(Prepared::Immediate(
+                json!({"context":expected,"networkInvoked":false}),
+            ));
+        }
+        Some(crate::mcp_read_approval::select(
+            cfg, &expected, assignment,
+        )?)
+    } else {
+        if sub == "approval-context" {
+            return Err("MCP_READ_APPROVAL_NOT_REQUIRED".into());
+        }
+        None
+    };
     if sub == "authorize" {
         audit(cfg, &action, true, "MCP_AUTHORIZED_NO_NETWORK")?;
         return Ok(Prepared::Immediate(json!({
@@ -1331,7 +1366,18 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     require_live_authority(cfg, &identity, &delegation)?;
     audit(cfg, &action, true, "MCP_REQUEST_AUTHORIZED_INTENT")?;
     let mut ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
-    ledger.reserve(&effect_key, &call.request_digest)?;
+    if let Some(signed) = approval.as_ref() {
+        ledger.reserve_approved(
+            &effect_key,
+            &call.request_digest,
+            &identity.tenant,
+            &signed.approval.nonce,
+            &serde_json::to_value(signed).map_err(|_| "MCP_READ_APPROVAL_INVALID")?,
+            signed.approval.expires_at,
+        )?;
+    } else {
+        ledger.reserve(&effect_key, &call.request_digest)?;
+    }
     require_live_authority(cfg, &identity, &delegation)?;
     policy_authority
         .require_current()
@@ -1343,6 +1389,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         contract,
         delegation,
         policy_authority,
+        approval_expires_at: approval.as_ref().map(|a| a.approval.expires_at),
     });
     Ok(Prepared::Call {
         context,
@@ -1352,6 +1399,14 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         action,
         effect_key,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn reserve_test_read(cfg: &Config, args: Value) -> JResult<()> {
+    match prepare(cfg, Some(args))? {
+        Prepared::Call { context, .. } => context.check(),
+        _ => Err("expected call preparation".into()),
+    }
 }
 
 const MAX_AGENT_BATCH: usize = 32;
