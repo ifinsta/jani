@@ -853,6 +853,139 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         assert_eq!(status["recoveryState"], "safe");
     }
 
+    // Enterprise work contracts cannot widen signed source/delegation/policy
+    // scopes, and a model claiming success cannot satisfy a required receipt.
+    write_contract(&public_contract);
+    let work_path = root.join("enterprise-work.json");
+    let enterprise_state = root.join("enterprise-state");
+    let mut work:jani_core::types::WorkContract=serde_json::from_value(json!({
+        "apiVersion":"jani.dev/v1alpha1","kind":"WorkContract",
+        "metadata":{"tenant":"org-1","principal":"user-7","taskId":"task-1","workspace":root},
+        "spec":{"purpose":"SOFTWARE_DEV","dataClassification":"PUBLIC",
+            "capabilities":["mcp.tools.list:mcp:org-data:catalogue","mcp.organization.news.read:mcp:org-data:organization:news"],
+            "budget":{"maxToolCalls":8,"deadlineSeconds":90},
+            "acceptanceChecks":[{"id":"news-observed","kind":"mcp_verified_read","pattern":"mcp.organization.news.read","path":"mcp:org-data:organization:news"}]}
+    })).unwrap();
+    let pin = |work: &jani_core::types::WorkContract| {
+        fs::write(&work_path, serde_json::to_vec(work).unwrap()).unwrap();
+        jani_core::types::sha256_hex(&jani_core::crypto::canonical_serialize(work).unwrap())
+    };
+    let digest = pin(&work);
+    let scoped = |sub: &str, base: &str, digest: &str| {
+        let mut cmd = if sub == "verify" {
+            let mut cmd = support::jani();
+            cmd.args([
+                "mcp",
+                "work-verify",
+                "--repo",
+                root.to_str().unwrap(),
+                "--tenant",
+                "org-1",
+                "--principal",
+                "user-7",
+                "--task",
+                "task-1",
+                "--purpose",
+                "SOFTWARE_DEV",
+                "--identity",
+                id_path.to_str().unwrap(),
+                "--identity-key",
+                &key(0x11, "identity"),
+                "--mcp-contract",
+                contract_path.to_str().unwrap(),
+                "--mcp-delegation",
+                grant_path.to_str().unwrap(),
+                "--mcp-contract-key",
+                &key(0x22, "contract"),
+                "--mcp-delegation-key",
+                &key(0x33, "authorization"),
+                "--policy",
+                policy_path.to_str().unwrap(),
+                "--policy-key",
+                &policy_key,
+            ]);
+            cmd
+        } else {
+            cli(sub, base, true)
+        };
+        cmd.args([
+            "--mode",
+            "enterprise",
+            "--contract",
+            work_path.to_str().unwrap(),
+            "--mcp-work-contract-digest",
+            digest,
+            "--mcp-receipt-key",
+            &key(0x44, "server"),
+            "--state-dir",
+            enterprise_state.to_str().unwrap(),
+        ]);
+        cmd
+    };
+    let provider = support::provider::start(vec![support::provider::say(
+        "I completed every required read.",
+    )]);
+    // A human-approval policy must not be silently converted to permission.
+    let rule = policy
+        .spec
+        .rules
+        .iter_mut()
+        .find(|r| r.action == "mcp.organization.news.read")
+        .unwrap();
+    rule.approval = Some("manager".into());
+    let signature = sign_bytes(&policy.signing_bytes().unwrap(), 0x55, "policy");
+    policy.signature = Some(jani_core::policy::PolicySignature {
+        key_id: signature.key_id,
+        value: signature.value,
+    });
+    fs::write(&policy_path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let bad_pin = scoped("run", &provider.base, &"0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(!bad_pin.status.success());
+    assert!(String::from_utf8_lossy(&bad_pin.stderr).contains("MCP_WORK_CONTRACT_DIGEST_MISMATCH"));
+    work.spec
+        .capabilities
+        .push("mcp.records.update:mcp:org-data:organization:news".into());
+    let wide = pin(&work);
+    let rejected = scoped("run", &provider.base, &wide).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("MCP_WORK_SOURCE_SCOPE_DENIED"));
+    work.spec.capabilities.pop();
+    assert_eq!(pin(&work), digest);
+    let result = scoped("run", &provider.base, &digest).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        output.contains("Paused: enterprise MCP acceptance has not passed"),
+        "{output}"
+    );
+    assert!(!output.contains("I completed every required read."));
+    let store = jani_store::tasks::TaskStore::open(&enterprise_state).unwrap();
+    assert_eq!(
+        store.load("org-1", "task-1").unwrap().unwrap().status,
+        "paused"
+    );
+    let result = scoped("verify", &provider.base, &digest).output().unwrap();
+    assert!(!result.status.success());
+    let evidence: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(evidence["passed"], false);
+    assert_eq!(evidence["verifiedReads"], 0);
+    assert_eq!(evidence["checks"][0]["passed"], false);
+    assert_eq!(evidence["taskStatus"], "paused");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    work.spec.budget.max_tool_calls = Some(9);
+    let changed = pin(&work);
+    let rejected = scoped("resume", &provider.base, &changed).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr)
+        .contains("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION"));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
     fs::remove_dir_all(root).unwrap();
 }
 

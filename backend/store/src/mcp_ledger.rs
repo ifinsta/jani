@@ -4,6 +4,14 @@ use crate::{harden, now, safe};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{fs, path::Path};
 
+#[derive(Debug)]
+pub struct WorkEvidence {
+    pub request_digest: String,
+    pub verified_at: u64,
+    pub call: serde_json::Value,
+    pub response: serde_json::Value,
+}
+
 pub struct Ledger {
     db: Connection,
 }
@@ -58,7 +66,12 @@ impl Ledger {
                 effect_key TEXT PRIMARY KEY, request_digest TEXT NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('uncertain','verified')),
                 reserved_at INTEGER NOT NULL, verified_at INTEGER
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS work_evidence (
+                effect_key TEXT PRIMARY KEY REFERENCES invocation(effect_key),
+                binding TEXT NOT NULL, call_json TEXT NOT NULL, response_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS work_evidence_binding ON work_evidence(binding);",
         )
         .map_err(|e| e.to_string())?;
         Ok(Self { db })
@@ -103,6 +116,71 @@ impl Ledger {
             return Err("MCP_LEDGER_TRANSITION_DENIED".into());
         }
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Persist signed response and exact authorized request atomically with
+    /// the verified transition. Only the restricted gateway calls this.
+    pub fn verified_work(
+        &mut self,
+        effect: &str,
+        request: &str,
+        binding: &str,
+        call: &serde_json::Value,
+        response: &serde_json::Value,
+        verified_at: u64,
+    ) -> Result<(), String> {
+        if !digest(effect) || !digest(request) || !digest(binding) || verified_at > now() {
+            return Err("MCP_WORK_EVIDENCE_INVALID".into());
+        }
+        let call = serde_json::to_string(call).map_err(|e| e.to_string())?;
+        let response = serde_json::to_string(response).map_err(|e| e.to_string())?;
+        if call.len() > 128 * 1024 || response.len() > 1024 * 1024 {
+            return Err("MCP_WORK_EVIDENCE_TOO_LARGE".into());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let count: u32 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM work_evidence WHERE binding=?1",
+                [binding],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if count >= 128 {
+            return Err("MCP_WORK_EVIDENCE_LIMIT".into());
+        }
+        let changed=tx.execute("UPDATE invocation SET state='verified',verified_at=?3 WHERE effect_key=?1 AND request_digest=?2 AND state='uncertain' AND reserved_at<=?3",params![effect,request,verified_at]).map_err(|e|e.to_string())?;
+        if changed != 1 {
+            return Err("MCP_LEDGER_TRANSITION_DENIED".into());
+        }
+        tx.execute("INSERT INTO work_evidence(effect_key,binding,call_json,response_json) VALUES(?1,?2,?3,?4)",params![effect,binding,call,response]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn work_evidence(&self, binding: &str) -> Result<Vec<WorkEvidence>, String> {
+        if !digest(binding) {
+            return Err("MCP_WORK_EVIDENCE_INVALID".into());
+        }
+        let mut statement=self.db.prepare("SELECT i.request_digest,i.verified_at,w.call_json,w.response_json FROM work_evidence w JOIN invocation i ON i.effect_key=w.effect_key WHERE w.binding=?1 AND i.state='verified' ORDER BY i.effect_key LIMIT 129").map_err(|e|e.to_string())?;
+        let mut rows = statement.query([binding]).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let call: String = row.get(2).map_err(|e| e.to_string())?;
+            let response: String = row.get(3).map_err(|e| e.to_string())?;
+            if out.len() >= 128 || call.len() > 128 * 1024 || response.len() > 1024 * 1024 {
+                return Err("MCP_WORK_EVIDENCE_LIMIT".into());
+            }
+            out.push(WorkEvidence {
+                request_digest: row.get(0).map_err(|e| e.to_string())?,
+                verified_at: row.get(1).map_err(|e| e.to_string())?,
+                call: serde_json::from_str(&call).map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?,
+                response: serde_json::from_str(&response)
+                    .map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?,
+            });
+        }
+        Ok(out)
     }
 
     pub fn status(&self, effect: &str) -> Result<Option<String>, String> {

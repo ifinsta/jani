@@ -204,6 +204,7 @@ pub struct Config {
     pub plugin_keys: Vec<String>,
     pub mcp_contract_path: Option<PathBuf>,
     pub mcp_contract_digest: Option<String>,
+    pub mcp_work_contract_digest: Option<String>,
     pub mcp_delegation_digest: Option<String>,
     pub mcp_delegation_path: Option<PathBuf>,
     pub mcp_input_path: Option<PathBuf>,
@@ -314,7 +315,7 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status [OPTIONS]
+  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify [OPTIONS]
   jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
@@ -348,6 +349,7 @@ OPTIONS:
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
   --mcp-contract FILE     Signed MCP governance contract
+  --mcp-work-contract-digest SHA256  Pin the enterprise restricted work contract
   --mcp-contract-digest SHA256   Pin the discovered signed contract
   --mcp-delegation-digest SHA256 Pin the discovered signed delegation
   --mcp-delegation FILE   Signed task-specific initiator grant
@@ -631,6 +633,7 @@ impl Config {
             plugin_keys: Vec::new(),
             mcp_contract_path: None,
             mcp_contract_digest: None,
+            mcp_work_contract_digest: None,
             mcp_delegation_digest: None,
             mcp_delegation_path: None,
             mcp_input_path: None,
@@ -1128,6 +1131,9 @@ impl Config {
                 "--mcp-contract" => {
                     cfg.mcp_contract_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
+                "--mcp-work-contract-digest" => {
+                    cfg.mcp_work_contract_digest = Some(take_value(args, &mut i, a)?)
+                }
                 "--mcp-contract-digest" => {
                     cfg.mcp_contract_digest = Some(take_value(args, &mut i, a)?)
                 }
@@ -1328,9 +1334,19 @@ impl Config {
                 "MCP_SUPERVISOR_REQUIRES_RESTRICTED_RUN_OR_RESUME_WITH_EXPLICIT_TASK".into(),
             );
         }
+        if cfg.mcp_work_contract_digest.is_some()
+            && !(cfg.mcp_agent_only
+                || (cfg.command == "mcp"
+                    && matches!(
+                        cfg.sub.as_deref(),
+                        Some("discover-agent" | "recovery-status" | "work-verify")
+                    )))
+        {
+            return Err("MCP_WORK_CONTRACT_REQUIRES_RESTRICTED_PROFILE".into());
+        }
         if cfg.mcp_agent_only
             && (!matches!(cfg.command.as_str(), "run" | "resume")
-                || cfg.contract_path.is_some()
+                || cfg.contract_path.is_some() != cfg.mcp_work_contract_digest.is_some()
                 || cfg.task_id.is_none()
                 || cfg.identity_path.is_none()
                 || cfg.policy_path.is_none()
@@ -1339,7 +1355,7 @@ impl Config {
                 || cfg.allow_write
                 || cfg.allow_exec)
         {
-            return Err("MCP_AGENT_ONLY requires run or resume, explicit task, identity, policy, MCP contract and delegation; no local write/exec or work contract".into());
+            return Err("MCP_AGENT_ONLY requires run or resume, explicit task, identity, policy, MCP contract and delegation; no local write/exec; enterprise work contract requires explicit digest pin".into());
         }
         for p in &cfg.write_paths {
             validate_relative(p)?;

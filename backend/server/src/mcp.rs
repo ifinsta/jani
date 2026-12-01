@@ -85,7 +85,7 @@ fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
     String::from_utf8(bytes).map_err(|_| "MCP_FILE_INVALID_UTF8".into())
 }
 
-fn read_file(path: &Path, limit: u64) -> JResult<String> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> JResult<String> {
     read_bounded(path, limit, false)
 }
 
@@ -367,13 +367,33 @@ fn verified_release(
     response: &Value,
     receipt_keys: &[String],
 ) -> JResult<Value> {
-    let verified = verify_response(
+    verified_release_at(
+        governance,
         contract,
         delegation,
         call,
         response,
         receipt_keys,
         now_unix(),
+    )
+}
+
+pub(crate) fn verified_release_at(
+    governance: &Governance,
+    contract: &McpContract,
+    delegation: &Delegation,
+    call: &jani_mcp::AuthorizedCall,
+    response: &Value,
+    receipt_keys: &[String],
+    verified_at: u64,
+) -> JResult<Value> {
+    let verified = verify_response(
+        contract,
+        delegation,
+        call,
+        response,
+        receipt_keys,
+        verified_at,
     )?;
     // The server's signed label is authoritative as a floor. Independently
     // inspect visible response content for obvious secrets/PII; never allow the
@@ -445,7 +465,7 @@ fn verify_signing_domains(cfg: &Config, contract: &McpContract, grant: &Delegati
     Ok(())
 }
 
-fn verify_receipt_not_revoked(cfg: &Config, response: &Value) -> JResult<()> {
+pub(crate) fn verify_receipt_not_revoked(cfg: &Config, response: &Value) -> JResult<()> {
     let receipt: jani_mcp::ResponseReceipt =
         serde_json::from_value(response["result"]["_meta"][jani_mcp::RECEIPT_META].clone())
             .map_err(|_| "MCP_RECEIPT_MALFORMED")?;
@@ -492,7 +512,7 @@ fn binding_digest(
         .bundle
         .as_ref()
         .ok_or("MCP_RECOVERY_POLICY_REQUIRED")?;
-    let value = json!({
+    let mut value = json!({
         "policy":sha256_hex(&bundle.signing_bytes()?),
         "contract":contract.digest()?,"delegation":grant.digest()?,
         "tenant":who.tenant,"principal":who.principal,"issuer":who.issuer,"subject":who.subject_type,
@@ -501,6 +521,10 @@ fn binding_digest(
         "identityKeys":cfg.identity_keys,"policyKeys":cfg.policy_keys,"contractKeys":cfg.mcp_contract_keys,
         "delegationKeys":cfg.mcp_delegation_keys,"receiptKeys":cfg.mcp_receipt_keys,"revoked":cfg.revoked_keys,
     });
+    if let Some(scope) = crate::mcp_work::Scope::load(cfg, who)? {
+        scope.validate_source(contract, grant)?;
+        value["workContractDigest"] = json!(scope.digest);
+    }
     Ok(sha256_hex(&jani_core::crypto::canonical_json(&value)?))
 }
 
@@ -564,6 +588,12 @@ fn invocation_key(contract: &McpContract, call: &jani_mcp::AuthorizedCall) -> JR
     Ok(sha256_hex(&jani_core::crypto::canonical_json(&value)?))
 }
 
+pub(crate) async fn verify_work_acceptance(cfg: &Config) -> JResult<Value> {
+    let mut cfg = cfg.clone();
+    cfg.sub = Some("work-verify".into());
+    command_inner(&cfg, None, || std::future::ready(Ok(()))).await
+}
+
 pub fn command(cfg: &Config) -> JResult<Value> {
     let result =
         crate::http::legacy_block_on(command_inner(cfg, None, || std::future::ready(Ok(()))));
@@ -586,6 +616,11 @@ struct LiveContext {
 impl LiveContext {
     fn check(&self) -> JResult<()> {
         require_live_authority(&self.cfg, &self.identity, &self.delegation)?;
+        if self.cfg.mcp_work_contract_digest.is_some() {
+            let scope = crate::mcp_work::Scope::load(&self.cfg, &self.identity)?
+                .ok_or("MCP_WORK_CONTRACT_REQUIRED")?;
+            scope.validate_source(&self.contract, &self.delegation)?;
+        }
         self.policy_authority
             .require_current()
             .map_err(|e| e.to_string())
@@ -709,13 +744,15 @@ async fn command_inner<F: Future<Output = JResult<()>>>(
                 let context = finished_context;
                 context.check()?;
                 verify_receipt_not_revoked(&context.cfg, &response)?;
-                let result = verified_release(
+                let verified_at = now_unix();
+                let result = verified_release_at(
                     &governance,
                     &context.contract,
                     &context.delegation,
                     &call,
                     &response,
                     &context.cfg.mcp_receipt_keys,
+                    verified_at,
                 )?;
                 if context.cfg.sub.as_deref() == Some("call-agent")
                     && result["classification"] != json!(Classification::Public)
@@ -727,7 +764,24 @@ async fn command_inner<F: Future<Output = JResult<()>>>(
                 // Open and close the connection in this worker; no database
                 // connection or lock survives a network await.
                 let mut ledger = jani_store::mcp_ledger::Ledger::open(&context.cfg.state_dir)?;
-                ledger.verified(&effect_key, &call.request_digest)?;
+                if context.cfg.mcp_work_contract_digest.is_some() {
+                    let binding = context
+                        .cfg
+                        .mcp_session_binding
+                        .as_deref()
+                        .ok_or("MCP_WORK_SESSION_BINDING_REQUIRED")?;
+                    let evidence_response = json!({"jsonrpc":"2.0","result":response["result"]});
+                    ledger.verified_work(
+                        &effect_key,
+                        &call.request_digest,
+                        binding,
+                        &serde_json::to_value(&call).map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?,
+                        &evidence_response,
+                        verified_at,
+                    )?;
+                } else {
+                    ledger.verified(&effect_key, &call.request_digest)?;
+                }
                 Ok(result)
             })
             .await?;
@@ -755,6 +809,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             | "call-agent"
             | "validate-response"
             | "recovery-status"
+            | "work-verify"
     ) {
         return Err("CONTRACT_UNSUPPORTED_OPERATION".into());
     }
@@ -810,6 +865,54 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         return Err("MCP_DELEGATION_VERSION_MISMATCH".into());
     }
 
+    let work = crate::mcp_work::Scope::load(cfg, &identity)?;
+    if let Some(scope) = work.as_ref() {
+        scope.validate_source(&contract, &delegation)?;
+        if !matches!(
+            sub,
+            "discover-agent"
+                | "discover-agent-live"
+                | "call-agent"
+                | "recovery-status"
+                | "work-verify"
+        ) || (matches!(sub, "discover-agent-live" | "call-agent")
+            && (!cfg.mcp_agent_only || cfg.mcp_session_binding.is_none()))
+        {
+            return Err("MCP_WORK_RESTRICTED_SESSION_REQUIRED".into());
+        }
+    }
+    if sub == "work-verify" {
+        require_live_authority(cfg, &identity, &delegation)?;
+        let scope = work.as_ref().ok_or("MCP_WORK_CONTRACT_REQUIRED")?;
+        let engine = PolicyEngine::load(cfg)?;
+        enforce_session_binding(cfg, &identity, &engine, &contract, &delegation)?;
+        engine
+            .authority_window(Some(&identity))
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        let binding = binding_digest(cfg, &identity, &engine, &contract, &delegation)?;
+        let result = crate::mcp_work::evaluate(
+            cfg,
+            scope,
+            &identity,
+            &engine,
+            &contract,
+            &delegation,
+            &binding,
+        )?;
+        require_live_authority(cfg, &identity, &delegation)?;
+        engine
+            .authority_window(Some(&identity))
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        audit(
+            cfg,
+            "mcp.work.verify",
+            result["passed"] == true,
+            "MCP_WORK_ACCEPTANCE_EVALUATED",
+        )?;
+        return Ok(Prepared::Immediate(result));
+    }
     if sub == "recovery-status" {
         require_live_authority(cfg, &identity, &delegation)?;
         let engine = PolicyEngine::load(cfg)?;
@@ -893,6 +996,12 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
                 arguments_digest: String::new(),
                 idempotency_key: None,
             };
+            if work
+                .as_ref()
+                .is_some_and(|scope| !scope.permits(&request.action, &request.resource))
+            {
+                return false;
+            }
             // Keep identical policy semantics to the actual CLI call path.
             engine
                 .evaluate_with_identity(cfg, Some(&identity), &request)
@@ -925,6 +1034,12 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
                 arguments_digest: contract_digest.clone(),
                 idempotency_key: None,
             };
+            if work
+                .as_ref()
+                .is_some_and(|scope| !scope.permits(&request.action, &request.resource))
+            {
+                return Err("MCP_WORK_CATALOGUE_SCOPE_DENIED".into());
+            }
             if engine
                 .evaluate_with_identity(cfg, Some(&identity), &request)
                 .decision
@@ -1044,6 +1159,12 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         arguments_digest: sha256_hex(&jani_core::crypto::canonical_json(&args)?),
         idempotency_key: None,
     };
+    if work
+        .as_ref()
+        .is_some_and(|scope| !scope.permits(&request.action, &request.resource))
+    {
+        return Err("MCP_WORK_CAPABILITY_DENIED".into());
+    }
     if engine
         .evaluate_with_identity(cfg, Some(&identity), &request)
         .decision

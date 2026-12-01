@@ -1,0 +1,521 @@
+//! Operator-pinned work contract as an additional ceiling on restricted MCP.
+use crate::config::{Config, JResult};
+use crate::identity::VerifiedIdentity;
+use crate::types::RuntimeMode;
+use crate::types::{sha256_hex, Classification, WorkContract};
+use jani_mcp::{AuthorizedCall, Delegation, McpContract, Mode};
+use serde_json::{json, Value};
+
+pub(crate) struct Scope {
+    pub contract: WorkContract,
+    pub digest: String,
+}
+
+impl Scope {
+    pub(crate) fn load(cfg: &Config, who: &VerifiedIdentity) -> JResult<Option<Self>> {
+        let Some(path) = cfg.contract_path.as_ref() else {
+            if cfg.mcp_work_contract_digest.is_some() {
+                return Err("MCP_WORK_CONTRACT_REQUIRED".into());
+            }
+            return Ok(None);
+        };
+        let expected = cfg
+            .mcp_work_contract_digest
+            .as_ref()
+            .ok_or("MCP_WORK_CONTRACT_PIN_REQUIRED")?;
+        if cfg.mode != RuntimeMode::Enterprise || !who.verified || who.subject_type != "human" {
+            return Err("MCP_WORK_ENTERPRISE_IDENTITY_REQUIRED".into());
+        }
+        let raw = crate::mcp::read_file(path, 128 * 1024)?;
+        let contract: WorkContract =
+            serde_json::from_str(&raw).map_err(|_| "MCP_WORK_CONTRACT_INVALID")?;
+        let digest = sha256_hex(&jani_core::crypto::canonical_serialize(&contract)?);
+        if &digest != expected {
+            return Err("MCP_WORK_CONTRACT_DIGEST_MISMATCH".into());
+        }
+        if contract.api_version != "jani.dev/v1alpha1"
+            || contract.kind != "WorkContract"
+            || contract.metadata.task_id.is_empty()
+            || Some(contract.metadata.task_id.as_str()) != cfg.task_id.as_deref()
+            || contract.metadata.tenant != who.tenant
+            || contract.metadata.principal != who.principal
+            || contract.metadata.workspace != cfg.root.display().to_string()
+            || contract.spec.purpose != cfg.purpose
+            || contract.spec.data_classification != Some(Classification::Public)
+            || !contract.spec.write_paths.is_empty()
+            || cfg.allow_write
+            || cfg.allow_exec
+            || !cfg.write_paths.is_empty()
+            || !cfg.approval_ids.is_empty()
+        {
+            return Err("MCP_WORK_SCOPE_MISMATCH_OR_UNSUPPORTED".into());
+        }
+        // Explicit finite ceilings. No wildcard or resource-only grants.
+        let spec = &contract.spec;
+        if !spec
+            .budget
+            .max_tool_calls
+            .is_some_and(|n| (1..=128).contains(&n))
+            || spec.budget.deadline_seconds.is_none_or(|n| n == 0)
+            || spec.capabilities.is_empty()
+            || spec.capabilities.len() > 128
+            || !spec.acceptance.is_empty()
+            || spec.acceptance_checks.is_empty()
+            || spec.acceptance_checks.len() > 32
+        {
+            return Err("MCP_WORK_BOUNDS_REQUIRED".into());
+        }
+        let mut capabilities = std::collections::BTreeSet::new();
+        for cap in &spec.capabilities {
+            if cap.len() > 512
+                || !cap.starts_with("mcp.")
+                || !cap.contains(":mcp:")
+                || cap.contains(['*', '?', '[', ']'])
+                || cap.chars().any(char::is_control)
+                || !capabilities.insert(cap.as_str())
+            {
+                return Err("MCP_WORK_EXACT_CAPABILITY_REQUIRED".into());
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for check in &spec.acceptance_checks {
+            let action = check
+                .pattern
+                .as_deref()
+                .ok_or("MCP_WORK_ACCEPTANCE_ACTION_REQUIRED")?;
+            let resource = check
+                .path
+                .as_deref()
+                .ok_or("MCP_WORK_ACCEPTANCE_RESOURCE_REQUIRED")?;
+            if check.kind != "mcp_verified_read"
+                || !jani_core::types::valid_id(&check.id, 64)
+                || !ids.insert(&check.id)
+                || !check.argv.is_empty()
+                || check.limit.is_some()
+                || check.timeout_secs.is_some()
+                || !action.starts_with("mcp.")
+                || action == "mcp.tools.list"
+                || !resource.starts_with("mcp:")
+                || !capabilities.contains(format!("{action}:{resource}").as_str())
+            {
+                return Err("MCP_WORK_ACCEPTANCE_UNSUPPORTED".into());
+            }
+        }
+        // Acceptance scopes may enter model context; reject detected sensitive
+        // metadata rather than redacting it into a different authorization.
+        let scanner = crate::data::Governance::new(
+            crate::policy::DataPolicySpec {
+                source_default: Classification::Public,
+                redact_secrets: false,
+                ..Default::default()
+            },
+            who.tenant.clone(),
+            who.principal.clone(),
+            cfg.purpose.clone(),
+        );
+        let metadata = json!({"capabilities":spec.capabilities,"checks":spec.acceptance_checks});
+        let classified = scanner.classify(
+            &crate::types::Provenance {
+                kind: "mcp-work".into(),
+                resource: "acceptance-scope".into(),
+                revision: None,
+            },
+            &metadata.to_string(),
+        );
+        if classified.original != Classification::Public || classified.secrets_found > 0 {
+            return Err("MCP_WORK_PUBLIC_SCOPE_REQUIRED".into());
+        }
+        Ok(Some(Self { contract, digest }))
+    }
+
+    pub(crate) fn permits(&self, action: &str, resource: &str) -> bool {
+        self.contract
+            .spec
+            .capabilities
+            .iter()
+            .any(|c| c == &format!("{action}:{resource}"))
+    }
+
+    pub(crate) fn validate_source(
+        &self,
+        contract: &McpContract,
+        grant: &Delegation,
+    ) -> JResult<()> {
+        let prefix = format!("mcp:{}:", contract.server.id);
+        for cap in &self.contract.spec.capabilities {
+            let (action, resource) = cap
+                .split_once(":mcp:")
+                .ok_or("MCP_WORK_EXACT_CAPABILITY_REQUIRED")?;
+            let full = format!("mcp:{resource}");
+            let resource = full
+                .strip_prefix(&prefix)
+                .ok_or("MCP_WORK_SOURCE_MISMATCH")?;
+            if action == "mcp.tools.list" && resource == "catalogue" {
+                continue;
+            }
+            let op = action
+                .strip_prefix("mcp.")
+                .ok_or("MCP_WORK_OPERATION_INVALID")?;
+            if !contract
+                .operations
+                .get(op)
+                .is_some_and(|op| op.is_public_read())
+                || !grant.operations.iter().any(|g| g == op)
+                || !grant.resources.iter().any(|g| g == resource)
+            {
+                return Err("MCP_WORK_SOURCE_SCOPE_DENIED".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Re-evaluate acceptance from independently signed source responses retained
+/// by the invocation ledger, not from a model's text or claimed tool result.
+pub(crate) fn evaluate(
+    cfg: &Config,
+    scope: &Scope,
+    who: &VerifiedIdentity,
+    policy: &crate::policy::PolicyEngine,
+    contract: &McpContract,
+    grant: &Delegation,
+    binding: &str,
+) -> JResult<Value> {
+    let task_id = cfg.task_id.as_deref().ok_or("MCP_WORK_TASK_REQUIRED")?;
+    let status = jani_store::tasks::TaskStore::open(&cfg.state_dir)?
+        .restricted_mcp_recovery_status(
+            &who.tenant,
+            task_id,
+            &who.principal,
+            &cfg.purpose,
+            &cfg.root.display().to_string(),
+            binding,
+        )?;
+    let safe = status["recoveryState"] == "safe"
+        && matches!(
+            status["taskStatus"].as_str(),
+            Some("running" | "paused" | "completed")
+        );
+    let ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
+    let records = ledger.work_evidence(binding)?;
+    let governance = crate::data::Governance::new(
+        policy.data_policy(),
+        who.tenant.clone(),
+        who.principal.clone(),
+        cfg.purpose.clone(),
+    );
+    let mut observed = Vec::new();
+    for record in records {
+        let call: AuthorizedCall =
+            serde_json::from_value(record.call).map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?;
+        let resource = format!("mcp:{}:{}", contract.server.id, call.resource);
+        let action = format!("mcp.{}", call.operation);
+        if call.request_classification != Classification::Public
+            || !scope.permits(&action, &resource)
+            || call.server_id != contract.server.id
+            || record.verified_at > jani_core::types::now_unix()
+        {
+            return Err("MCP_WORK_EVIDENCE_SCOPE_MISMATCH".into());
+        }
+        let ctx = jani_mcp::Context {
+            tenant: &who.tenant,
+            initiator: &who.principal,
+            agent: &cfg.mcp_agent,
+            task_id: cfg.task_id.as_deref().ok_or("MCP_WORK_TASK_REQUIRED")?,
+            purpose: &cfg.purpose,
+            now: record.verified_at,
+            contract_keys: &cfg.mcp_contract_keys,
+            delegation_keys: &cfg.mcp_delegation_keys,
+        };
+        let authorized = jani_mcp::authorize(
+            contract,
+            grant,
+            &ctx,
+            &call.operation,
+            &call.resource,
+            call.arguments.clone(),
+            Classification::Public,
+        )?;
+        if authorized.request_digest != call.request_digest
+            || record.request_digest != call.request_digest
+            || jani_core::crypto::canonical_serialize(&authorized)?
+                != jani_core::crypto::canonical_serialize(&call)?
+            || !contract
+                .operations
+                .get(&call.operation)
+                .is_some_and(|spec| spec.mode == Mode::Read && spec.is_public_read())
+        {
+            return Err("MCP_WORK_EVIDENCE_REQUEST_MISMATCH".into());
+        }
+        let request = crate::types::ActionRequest {
+            task_id: task_id.into(),
+            invocation_id: crate::types::new_id("mcp-work-verify"),
+            tenant_id: who.tenant.clone(),
+            principal_id: who.principal.clone(),
+            action: action.clone(),
+            resource: resource.clone(),
+            effect: crate::types::Effect::Read,
+            risk: crate::types::RiskTier::R1,
+            arguments_digest: sha256_hex(&jani_core::crypto::canonical_json(&call.arguments)?),
+            idempotency_key: None,
+        };
+        if policy
+            .evaluate_with_identity(cfg, Some(who), &request)
+            .decision
+            != crate::types::Decision::Permit
+        {
+            return Err("MCP_WORK_EVIDENCE_POLICY_DENIED".into());
+        }
+        crate::mcp::verify_receipt_not_revoked(cfg, &record.response)?;
+        let result = crate::mcp::verified_release_at(
+            &governance,
+            contract,
+            grant,
+            &call,
+            &record.response,
+            &cfg.mcp_receipt_keys,
+            record.verified_at,
+        )?;
+        if result["classification"] != json!(Classification::Public) {
+            return Err("MCP_WORK_EVIDENCE_NOT_PUBLIC".into());
+        }
+        observed.push((action, resource, call.request_digest));
+    }
+    let after = jani_store::tasks::TaskStore::open(&cfg.state_dir)?
+        .restricted_mcp_recovery_status(
+            &who.tenant,
+            task_id,
+            &who.principal,
+            &cfg.purpose,
+            &cfg.root.display().to_string(),
+            binding,
+        )?;
+    if status != after {
+        return Err("MCP_WORK_TASK_CHANGED_DURING_VERIFICATION".into());
+    }
+    let checks=scope.contract.spec.acceptance_checks.iter().map(|check|{
+        let matched=observed.iter().find(|(action,resource,_)|check.pattern.as_ref()==Some(action) && check.path.as_ref()==Some(resource));
+        json!({"id":check.id,"kind":check.kind,"passed":matched.is_some(),"requestDigest":matched.map(|(_,_,digest)|digest)})
+    }).collect::<Vec<_>>();
+    Ok(
+        json!({"workContractDigest":scope.digest,"taskId":scope.contract.metadata.task_id,"passed":safe && checks.iter().all(|c|c["passed"]==true),"taskStatus":status["taskStatus"],"recoveryState":status["recoveryState"],"checks":checks,"verifiedReads":observed.len(),"networkInvoked":false}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use jani_core::types::now_unix;
+    use jani_store::mcp_ledger::Ledger;
+    use jani_store::tasks::{TaskCheckpoint, TaskStore};
+    use std::fs;
+
+    fn key(seed: u8, id: &str) -> String {
+        let k = SigningKey::from_bytes(&[seed; 32]);
+        format!("{id}:{}", hex::encode(k.verifying_key().to_bytes()))
+    }
+    fn sign(seed: u8, id: &str, bytes: &[u8]) -> jani_mcp::Signature {
+        let k = SigningKey::from_bytes(&[seed; 32]);
+        jani_mcp::Signature {
+            key_id: id.into(),
+            value: hex::encode(k.sign(bytes).to_bytes()),
+        }
+    }
+
+    #[test]
+    fn independently_rechecks_signed_work_evidence_and_rejects_tampering() {
+        let root = std::env::temp_dir().join(crate::types::new_id("jani-mcp-work-test"));
+        fs::create_dir_all(&root).unwrap();
+        let now = now_unix();
+        let mut cfg = Config::baseline();
+        cfg.mode = RuntimeMode::Enterprise;
+        cfg.tenant = "org".into();
+        cfg.principal = "human".into();
+        cfg.task_id = Some("task".into());
+        cfg.root = root.clone();
+        cfg.state_dir = root.join("state");
+        let who = VerifiedIdentity {
+            tenant: "org".into(),
+            principal: "human".into(),
+            subject_type: "human".into(),
+            issuer: "issuer".into(),
+            roles: vec![],
+            groups: vec![],
+            approval_scopes: vec![],
+            verified: true,
+            expires_at: Some(now + 240),
+        };
+        let work:WorkContract=serde_json::from_value(json!({
+            "apiVersion":"jani.dev/v1alpha1","kind":"WorkContract",
+            "metadata":{"taskId":"task","tenant":"org","principal":"human","workspace":root},
+            "spec":{"purpose":cfg.purpose,"dataClassification":"PUBLIC",
+                "capabilities":["mcp.news.read:mcp:source:news","mcp.tools.list:mcp:source:catalogue"],
+                "budget":{"maxToolCalls":5,"deadlineSeconds":120},
+                "acceptanceChecks":[{"id":"read-news","kind":"mcp_verified_read","pattern":"mcp.news.read","path":"mcp:source:news"}]}
+        })).unwrap();
+        let work_path = root.join("work.json");
+        fs::write(&work_path, serde_json::to_vec(&work).unwrap()).unwrap();
+        cfg.contract_path = Some(work_path);
+        cfg.mcp_work_contract_digest = Some(sha256_hex(
+            &jani_core::crypto::canonical_serialize(&work).unwrap(),
+        ));
+        let scope = Scope::load(&cfg, &who).unwrap().unwrap();
+        assert!(scope.permits("mcp.news.read", "mcp:source:news"));
+        assert!(!scope.permits("mcp.news.read", "mcp:source:other"));
+        let mut contract: McpContract=serde_json::from_value(json!({
+            "apiVersion":jani_mcp::PROTOCOL,"kind":"McpGovernanceContract","server":{"id":"source","endpoint":"https://source.example.com/mcp","audience":"https://source.example.com/mcp","authorizationIssuer":"https://auth.example.com","receiptKeyId":"receipt"},
+            "operations":{"news.read":{"tool":"read_news","mode":"read","requiredRoles":["employee"],"requiredEntitlements":["news.read"],"inputSchema":{"type":"object","properties":{"resource":{"type":"string"}},"required":["resource"],"additionalProperties":false},"maxRequestClassification":"PUBLIC","maxResponseClassification":"PUBLIC"}}
+        })).unwrap();
+        contract.signature = Some(sign(2, "contract", &contract.signing_bytes().unwrap()));
+        let mut grant:Delegation=serde_json::from_value(json!({
+            "apiVersion":jani_mcp::PROTOCOL,"kind":"McpDelegation","serverId":"source","audience":"https://source.example.com/mcp",
+            "tenant":"org","initiator":"human","agent":cfg.mcp_agent,"taskId":"task","purpose":cfg.purpose,"issuedAt":now-1,"expiresAt":now+240,
+            "roles":["employee"],"entitlements":["news.read"],"resources":["news"],"operations":["news.read"],"maxClassification":"PUBLIC"
+        })).unwrap();
+        grant.signature = Some(sign(3, "grant", &grant.signing_bytes().unwrap()));
+        cfg.mcp_contract_keys = vec![key(2, "contract")];
+        cfg.mcp_delegation_keys = vec![key(3, "grant")];
+        cfg.mcp_receipt_keys = vec![key(4, "receipt")];
+        let cp = root.join("source.json");
+        fs::write(&cp, serde_json::to_vec(&contract).unwrap()).unwrap();
+        cfg.mcp_contract_path = Some(cp);
+        let gp = root.join("grant.json");
+        fs::write(&gp, serde_json::to_vec(&grant).unwrap()).unwrap();
+        cfg.mcp_delegation_path = Some(gp);
+        let mut policy:jani_core::policy::PolicyBundle=serde_json::from_value(json!({
+            "apiVersion":"jani.dev/v1alpha1","kind":"OrganizationPolicy","metadata":{"organization":"org","tenant":"org","issuer":"issuer","revision":"work-test","issuedAt":now-1,"expiresAt":now+240},
+            "spec":{"data":{"sourceDefault":"PUBLIC"},"rules":[{"action":"mcp.news.read","resource":"mcp:source:news","effect":"read"}]}
+        })).unwrap();
+        let signature = sign(5, "policy", &policy.signing_bytes().unwrap());
+        policy.signature = Some(jani_core::policy::PolicySignature {
+            key_id: signature.key_id,
+            value: signature.value,
+        });
+        let pp = root.join("policy.json");
+        fs::write(&pp, serde_json::to_vec(&policy).unwrap()).unwrap();
+        cfg.policy_path = Some(pp);
+        cfg.policy_keys = vec![key(5, "policy")];
+        let engine = crate::policy::PolicyEngine::load(&cfg).unwrap();
+        let binding = crate::mcp::recovery_binding(&cfg, &who, &engine).unwrap();
+        let checkpoint = TaskCheckpoint {
+            tenant: "org".into(),
+            task_id: "task".into(),
+            epoch: 1,
+            status: "running".into(),
+            run_id: Some("run".into()),
+            approval_id: None,
+            principal: "human".into(),
+            purpose: cfg.purpose.clone(),
+            workspace: root.display().to_string(),
+            messages: vec![
+                json!({"role":"system","content":"You are Jani in restricted public MCP mode."}),
+                json!({"role":"user","content":"read news"}),
+            ],
+            updated_at: 0,
+        };
+        let mut tasks = TaskStore::open(&cfg.state_dir).unwrap();
+        tasks.start_restricted_mcp(&checkpoint).unwrap();
+        tasks
+            .checkpoint(
+                "org",
+                "task",
+                1,
+                "running",
+                Some("run"),
+                None,
+                "human",
+                &cfg.purpose,
+                &root.display().to_string(),
+                &checkpoint.messages,
+            )
+            .unwrap();
+        tasks.mcp_boundary(&checkpoint, &binding, true).unwrap();
+        let check =
+            |cfg: &Config| evaluate(cfg, &scope, &who, &engine, &contract, &grant, &binding);
+        assert_eq!(check(&cfg).unwrap()["passed"], false);
+        let ctx = jani_mcp::Context {
+            tenant: "org",
+            initiator: "human",
+            agent: &cfg.mcp_agent,
+            task_id: "task",
+            purpose: &cfg.purpose,
+            now,
+            contract_keys: &cfg.mcp_contract_keys,
+            delegation_keys: &cfg.mcp_delegation_keys,
+        };
+        let call = jani_mcp::authorize(
+            &contract,
+            &grant,
+            &ctx,
+            "news.read",
+            "news",
+            json!({"resource":"news"}),
+            Classification::Public,
+        )
+        .unwrap();
+        let payload =
+            json!({"resultType":"complete","content":[{"type":"text","text":"Public news"}]});
+        let mut receipt = jani_mcp::ResponseReceipt {
+            request_digest: call.request_digest.clone(),
+            result_digest: sha256_hex(&jani_core::crypto::canonical_json(&payload).unwrap()),
+            tenant: "org".into(),
+            initiator: "human".into(),
+            agent: cfg.mcp_agent.clone(),
+            task_id: "task".into(),
+            operation: "news.read".into(),
+            resource: "news".into(),
+            purpose: cfg.purpose.clone(),
+            role: "employee".into(),
+            entitlements: vec!["news.read".into()],
+            classification: Classification::Public,
+            filtered: true,
+            expires_at: now + 120,
+            signature: None,
+        };
+        receipt.signature = Some(sign(4, "receipt", &receipt.signing_bytes().unwrap()));
+        let mut response = json!({"jsonrpc":"2.0","result":payload});
+        response["result"]["_meta"] = json!({(jani_mcp::RECEIPT_META):receipt});
+        let mut ledger = Ledger::open(&cfg.state_dir).unwrap();
+        let effect = "a".repeat(64);
+        ledger.reserve(&effect, &call.request_digest).unwrap();
+        assert_eq!(check(&cfg).unwrap()["passed"], false);
+        ledger
+            .verified_work(
+                &effect,
+                &call.request_digest,
+                &binding,
+                &serde_json::to_value(&call).unwrap(),
+                &response,
+                now_unix(),
+            )
+            .unwrap();
+        assert_eq!(check(&cfg).unwrap()["passed"], true);
+        assert_eq!(
+            check(&cfg).unwrap()["checks"][0]["requestDigest"],
+            call.request_digest
+        );
+        let mut revoked = cfg.clone();
+        revoked.revoked_keys.push("receipt".into());
+        assert!(check(&revoked).is_err());
+        // Deliberately insert a corrupt response via the lower-level store:
+        // acceptance must verify its signature and result digest anew.
+        let effect = "b".repeat(64);
+        ledger.reserve(&effect, &call.request_digest).unwrap();
+        response["result"]["content"][0]["text"] = json!("Changed news");
+        ledger
+            .verified_work(
+                &effect,
+                &call.request_digest,
+                &binding,
+                &serde_json::to_value(&call).unwrap(),
+                &response,
+                now_unix(),
+            )
+            .unwrap();
+        assert!(check(&cfg).is_err());
+        drop(ledger);
+        drop(tasks);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
