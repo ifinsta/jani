@@ -62,6 +62,39 @@ struct Session {
     asked: Option<crate::consent::Question>,
 }
 
+async fn mcp_task_guard(
+    cfg: &Config,
+    tasks: &AsyncTaskStore,
+    meta: &RunMeta<'_>,
+    epoch: u64,
+    budget: &BudgetLedger,
+    cancelled: Option<&AtomicBool>,
+) -> JResult<()> {
+    let check = || -> JResult<()> {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return Err("MCP_AGENT_CANCELLED".into());
+        }
+        meta.authority
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        budget.check_deadline()
+    };
+    check()?;
+    let state_dir = cfg.state_dir.clone();
+    let tenant = meta.identity.tenant.clone();
+    crate::async_store::run_blocking(move || {
+        if jani_core::kill::is_killed(&state_dir, &tenant)?.is_some() {
+            return Err("MCP_AGENT_HALTED".into());
+        }
+        Ok(())
+    })
+    .await?;
+    tasks
+        .require_epoch(&meta.identity.tenant, meta.task_id, epoch)
+        .await?;
+    check()
+}
+
 fn clipped(value: Value) -> String {
     truncate(&value.to_string(), MAX_TOOL_OUTPUT_BYTES)
 }
@@ -692,16 +725,19 @@ Discovered skill names: {skills}{memory}"#,
         mcp_cfg.task_id = Some(task_id.clone());
         let catalogue = if cfg.mcp_agent_only {
             let _permit = crate::broker::admit(cancelled, run_meta.authority).await?;
-            tokio::task::block_in_place(|| self.budget.reserve_tool_call())?;
+            self.budget =
+                crate::async_store::run_blocking(self.budget.tool_reservation_job(1)).await?;
             Some(
-                crate::mcp::AgentCatalogue::discover(&mcp_cfg, &self.governance, || {
-                    ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
-                    tasks.broker_store()?.require_epoch(
-                        &self.identity.tenant,
-                        &task_id,
+                crate::mcp::AgentCatalogue::discover(&mcp_cfg, &self.governance, || async {
+                    mcp_task_guard(
+                        cfg,
+                        &tasks,
+                        &run_meta,
                         self.task_epoch,
-                    )?;
-                    self.budget.check_deadline()
+                        &self.budget,
+                        cancelled,
+                    )
+                    .await
                 })
                 .await?,
             )
@@ -824,7 +860,10 @@ Discovered skill names: {skills}{memory}"#,
             }
             let mut batch = if let Some(registry) = &catalogue {
                 let source_calls = registry.batch_cost(&calls)?;
-                tokio::task::block_in_place(|| self.budget.reserve_tool_calls(source_calls))?;
+                self.budget = crate::async_store::run_blocking(
+                    self.budget.tool_reservation_job(source_calls),
+                )
+                .await?;
                 let batch_digest = sha256_hex(&jani_core::crypto::canonical_json(&json!(calls))?);
                 tasks
                     .record_step(
@@ -847,25 +886,16 @@ Discovered skill names: {skills}{memory}"#,
                     }
                 }
                 let results = registry
-                    .invoke_batch(&mcp_cfg, &calls, cancelled, run_meta.authority, || {
-                        if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-                            return Err("MCP_AGENT_CANCELLED".into());
-                        }
-                        if jani_core::kill::is_killed(&cfg.state_dir, &self.identity.tenant)?
-                            .is_some()
-                        {
-                            return Err("MCP_AGENT_HALTED".into());
-                        }
-                        run_meta
-                            .authority
-                            .require_current()
-                            .map_err(|e| e.to_string())?;
-                        tasks.broker_store()?.require_epoch(
-                            &self.identity.tenant,
-                            &task_id,
+                    .invoke_batch(&mcp_cfg, &calls, cancelled, run_meta.authority, || async {
+                        mcp_task_guard(
+                            cfg,
+                            &tasks,
+                            &run_meta,
                             self.task_epoch,
-                        )?;
-                        self.budget.check_deadline()
+                            &self.budget,
+                            cancelled,
+                        )
+                        .await
                     })
                     .await?;
                 let verified = results

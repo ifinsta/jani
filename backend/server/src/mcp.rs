@@ -1,5 +1,6 @@
 //! Authorized Jani MCP gateway command. The agent cannot acquire commit rights.
 //! Only signed grants, signed contracts and signed result receipts are accepted.
+use crate::async_store::run_blocking;
 use crate::config::{Config, JResult};
 use crate::data::{json_strings, Governance};
 use crate::identity;
@@ -21,6 +22,7 @@ use std::{
     path::Path,
     time::Duration,
 };
+use std::{future::Future, sync::Arc};
 
 const MAX_JSON: u64 = 1_048_576;
 const MAX_ARGS: u64 = 65_536;
@@ -248,12 +250,12 @@ async fn post_rpc(
 /// Untrusted remote listings may only remove capabilities from the signed,
 /// policy-filtered catalogue. Never import remote descriptions, schemas,
 /// annotations, endpoint hints, or instructions into a model context.
-async fn live_catalogue(
+async fn live_catalogue<F: Future<Output = JResult<()>>>(
     contract: &McpContract,
     grant: &Delegation,
     token: &str,
     mut candidates: Vec<DiscoveredCapability>,
-    mut check_authority: impl FnMut() -> JResult<()>,
+    mut check_authority: impl FnMut() -> F,
 ) -> JResult<Vec<DiscoveredCapability>> {
     let client = rpc_client()?;
     let digest = contract.digest()?;
@@ -262,7 +264,7 @@ async fn live_catalogue(
     let mut names = std::collections::BTreeSet::new();
     let mut available = std::collections::BTreeSet::new();
     for _ in 0..MAX_LIST_PAGES {
-        check_authority()?;
+        check_authority().await?;
         let rpc_id = json!(new_id("mcp-list"));
         let mut params = json!({"_meta":{
             "io.modelcontextprotocol/protocolVersion": MCP_VERSION,
@@ -288,10 +290,10 @@ async fn live_catalogue(
         let reply = loop {
             tokio::select! {
                 reply = &mut request => break reply?,
-                _ = tokio::time::sleep(Duration::from_millis(250)) => check_authority()?,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => check_authority().await?,
             }
         };
-        check_authority()?;
+        check_authority().await?;
         if reply["jsonrpc"] != "2.0" || reply.get("error").is_some() {
             return Err("MCP_LIST_RPC_INVALID_OR_ERROR".into());
         }
@@ -486,7 +488,8 @@ fn invocation_key(contract: &McpContract, call: &jani_mcp::AuthorizedCall) -> JR
 }
 
 pub fn command(cfg: &Config) -> JResult<Value> {
-    let result = crate::http::legacy_block_on(command_inner(cfg, None, || Ok(())));
+    let result =
+        crate::http::legacy_block_on(command_inner(cfg, None, || std::future::ready(Ok(()))));
     if let Err(error) = &result {
         // Denials are best-effort audited; an unverified request never reaches the network.
         let code = error.split(':').next().unwrap_or("MCP_DENIED");
@@ -495,15 +498,173 @@ pub fn command(cfg: &Config) -> JResult<Value> {
     result
 }
 
-async fn command_inner(
+struct LiveContext {
+    cfg: Config,
+    identity: identity::VerifiedIdentity,
+    contract: McpContract,
+    delegation: Delegation,
+    policy_authority: jani_core::authority::AuthorityWindow,
+}
+
+impl LiveContext {
+    fn check(&self) -> JResult<()> {
+        require_live_authority(&self.cfg, &self.identity, &self.delegation)?;
+        self.policy_authority
+            .require_current()
+            .map_err(|e| e.to_string())
+    }
+
+    async fn check_async(self: &Arc<Self>) -> JResult<()> {
+        let context = Arc::clone(self);
+        run_blocking(move || context.check()).await
+    }
+
+    fn catalogue_result(&self, capabilities: Vec<DiscoveredCapability>) -> JResult<Value> {
+        Ok(json!({
+            "serverId": self.contract.server.id, "protocol": PROTOCOL,
+            "contractDigest": self.contract.digest()?, "delegationDigest": self.delegation.digest()?,
+            "expiresAt": self.delegation.expires_at.min(self.identity.expires_at.unwrap_or(0)),
+            "capabilities": capabilities, "networkInvoked": true,
+            "invocationAuthorizationRequired": true,
+        }))
+    }
+}
+
+enum Prepared {
+    Immediate(Value),
+    Discover {
+        context: Arc<LiveContext>,
+        token: String,
+        capabilities: Vec<DiscoveredCapability>,
+    },
+    Call {
+        context: Arc<LiveContext>,
+        token: String,
+        call: Box<jani_mcp::AuthorizedCall>,
+        governance: Box<Governance>,
+        action: String,
+        effect_key: String,
+    },
+}
+
+async fn command_inner<F: Future<Output = JResult<()>>>(
     cfg: &Config,
     inline_args: Option<Value>,
-    mut guard: impl FnMut() -> JResult<()>,
+    guard: impl Fn() -> F,
 ) -> JResult<Value> {
-    tokio::task::block_in_place(&mut guard)?;
+    guard().await?;
+    let owned = cfg.clone();
+    let prepared = run_blocking(move || prepare(&owned, inline_args)).await?;
+    // A cancellation or epoch loss during blocking admission cannot dispatch.
+    // A reservation already written is intentionally left uncertain.
+    guard().await?;
+    match prepared {
+        Prepared::Immediate(result) => Ok(result),
+        Prepared::Discover {
+            context,
+            token,
+            capabilities,
+        } => {
+            let context_ref = &context;
+            let guard_ref = &guard;
+            let check = || async {
+                guard_ref().await?;
+                context_ref.check_async().await?;
+                guard_ref().await
+            };
+            let capabilities = tokio::time::timeout(
+                RPC_TIMEOUT,
+                live_catalogue(
+                    &context.contract,
+                    &context.delegation,
+                    &token,
+                    capabilities,
+                    check,
+                ),
+            )
+            .await
+            .map_err(|_| "MCP_LIST_DEADLINE_EXCEEDED")??;
+            guard().await?;
+            let finished_context = Arc::clone(&context);
+            let result = run_blocking(move || {
+                let context = finished_context;
+                context.check()?;
+                audit(
+                    &context.cfg,
+                    "mcp.tools.list",
+                    true,
+                    "MCP_LIST_INTERSECTION_VERIFIED",
+                )?;
+                audit(&context.cfg, "mcp.discover", true, "MCP_SCOPED_CATALOGUE")?;
+                context.catalogue_result(capabilities)
+            })
+            .await?;
+            context.check_async().await?;
+            guard().await?;
+            Ok(result)
+        }
+        Prepared::Call {
+            context,
+            token,
+            call,
+            governance,
+            action,
+            effect_key,
+        } => {
+            context.check_async().await?;
+            guard().await?;
+            let response = {
+                let request = send(&context.contract, &context.delegation, &call, &token);
+                tokio::pin!(request);
+                loop {
+                    tokio::select! {
+                        reply = &mut request => break reply?,
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                            guard().await?;
+                            context.check_async().await?;
+                        }
+                    }
+                }
+            };
+            guard().await?;
+            let finished_context = Arc::clone(&context);
+            let result = run_blocking(move || {
+                let context = finished_context;
+                context.check()?;
+                verify_receipt_not_revoked(&context.cfg, &response)?;
+                let result = verified_release(
+                    &governance,
+                    &context.contract,
+                    &context.delegation,
+                    &call,
+                    &response,
+                    &context.cfg.mcp_receipt_keys,
+                )?;
+                if context.cfg.sub.as_deref() == Some("call-agent")
+                    && result["classification"] != json!(Classification::Public)
+                {
+                    return Err("MCP_AGENT_PUBLIC_RESPONSE_REQUIRED".into());
+                }
+                context.check()?;
+                audit(&context.cfg, &action, true, "MCP_RESPONSE_VERIFIED")?;
+                // Open and close the connection in this worker; no database
+                // connection or lock survives a network await.
+                let mut ledger = jani_store::mcp_ledger::Ledger::open(&context.cfg.state_dir)?;
+                ledger.verified(&effect_key, &call.request_digest)?;
+                Ok(result)
+            })
+            .await?;
+            context.check_async().await?;
+            guard().await?;
+            Ok(result)
+        }
+    }
+}
+
+fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     let sub = cfg.sub.as_deref().ok_or("MCP subcommand required")?;
     if matches!(sub, "review-verify" | "review-accept") {
-        return verify_review_clearance(cfg, sub == "review-accept");
+        return verify_review_clearance(cfg, sub == "review-accept").map(Prepared::Immediate);
     }
     if !matches!(
         sub,
@@ -572,11 +733,11 @@ async fn command_inner(
     }
 
     if sub == "verify" {
-        return Ok(json!({
+        return Ok(Prepared::Immediate(json!({
             "valid":true,"server":contract.server.id,"operations":contract.operations.keys().collect::<Vec<_>>(),
             "initiator":identity.principal,"agent":ctx.agent,"taskId":task_id,
             "purpose":ctx.purpose,"protocol":PROTOCOL
-        }));
+        })));
     }
     if matches!(
         sub,
@@ -634,7 +795,7 @@ async fn command_inner(
                 .decision
                 == Decision::Permit
         };
-        let mut capabilities = if matches!(sub, "discover-agent" | "discover-agent-live") {
+        let capabilities = if matches!(sub, "discover-agent" | "discover-agent-live") {
             discover_public_read_agent(&contract, &delegation, &ctx, permits)?
         } else {
             discover(&contract, &delegation, &ctx, permits)?
@@ -672,53 +833,39 @@ async fn command_inner(
                     .as_deref()
                     .ok_or("MCP_OAUTH_TOKEN_REQUIRED: --mcp-token-file")?,
             )?;
-            let check = || {
-                require_live_authority(cfg, &identity, &delegation)?;
-                engine
-                    .authority_window(Some(&identity))
-                    .require_current()
-                    .map_err(|e| e.to_string())
-            };
-            check()?;
+            let context = Arc::new(LiveContext {
+                cfg: cfg.clone(),
+                policy_authority: engine.authority_window(Some(&identity)),
+                identity,
+                contract,
+                delegation,
+            });
+            context.check()?;
             audit(cfg, "mcp.tools.list", true, "MCP_LIST_AUTHORIZED_INTENT")?;
-            capabilities = tokio::time::timeout(
-                RPC_TIMEOUT,
-                live_catalogue(&contract, &delegation, &token, capabilities, || {
-                    tokio::task::block_in_place(|| {
-                        guard()?;
-                        check()
-                    })
-                }),
-            )
-            .await
-            .map_err(|_| "MCP_LIST_DEADLINE_EXCEEDED")??;
-            tokio::task::block_in_place(&mut guard)?;
-            check()?;
-            audit(
-                cfg,
-                "mcp.tools.list",
-                true,
-                "MCP_LIST_INTERSECTION_VERIFIED",
-            )?;
+            return Ok(Prepared::Discover {
+                context,
+                token,
+                capabilities,
+            });
         } else if live {
             // No grant => no network request, no credential disclosure.
             audit(cfg, "mcp.discover", true, "MCP_EMPTY_SCOPED_CATALOGUE")?;
-            return Ok(json!({
+            return Ok(Prepared::Immediate(json!({
                 "serverId": contract.server.id, "protocol": PROTOCOL,
                 "contractDigest": contract_digest, "delegationDigest": delegation_digest,
                 "expiresAt": delegation.expires_at.min(identity.expires_at.unwrap_or(0)),
                 "capabilities": capabilities, "networkInvoked": false,
                 "invocationAuthorizationRequired": true,
-            }));
+            })));
         }
         audit(cfg, "mcp.discover", true, "MCP_SCOPED_CATALOGUE")?;
-        return Ok(json!({
+        return Ok(Prepared::Immediate(json!({
             "serverId": contract.server.id, "protocol": PROTOCOL,
             "contractDigest": contract_digest, "delegationDigest": delegation_digest,
             "expiresAt": delegation.expires_at.min(identity.expires_at.unwrap_or(0)),
             "capabilities": capabilities, "networkInvoked": live,
             "invocationAuthorizationRequired": true,
-        }));
+        })));
     }
     let op = cfg
         .positional
@@ -843,12 +990,12 @@ async fn command_inner(
     )?;
     if sub == "authorize" {
         audit(cfg, &action, true, "MCP_AUTHORIZED_NO_NETWORK")?;
-        return Ok(json!({
+        return Ok(Prepared::Immediate(json!({
             "authorized":true, "serverId":call.server_id, "operation":call.operation,
             "resource":call.resource, "role":call.role,
             "entitlements":call.entitlements, "requestDigest":call.request_digest,
             "mode":spec.mode, "networkInvoked":false,
-        }));
+        })));
     }
     if sub == "validate-response" {
         let response = json_file(
@@ -868,7 +1015,7 @@ async fn command_inner(
             &cfg.mcp_receipt_keys,
         )?;
         audit(cfg, &action, true, "MCP_RESPONSE_VERIFIED_OFFLINE")?;
-        return Ok(result);
+        return Ok(Prepared::Immediate(result));
     }
     let token = token_file(
         cfg.mcp_token_path
@@ -886,40 +1033,22 @@ async fn command_inner(
     policy_authority
         .require_current()
         .map_err(|e| e.to_string())?;
-    tokio::task::block_in_place(&mut guard)?;
-    let request = send(&contract, &delegation, &call, &token);
-    tokio::pin!(request);
-    let response = loop {
-        tokio::select! {
-            reply = &mut request => break reply?,
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                tokio::task::block_in_place(&mut guard)?;
-                require_live_authority(cfg, &identity, &delegation)?;
-                policy_authority.require_current().map_err(|e| e.to_string())?;
-            }
-        }
-    };
-    tokio::task::block_in_place(&mut guard)?;
-    policy_authority
-        .require_current()
-        .map_err(|e| e.to_string())?;
-    require_live_authority(cfg, &identity, &delegation)?;
-    verify_receipt_not_revoked(cfg, &response)?;
-    let result = verified_release(
-        &governance,
-        &contract,
-        &delegation,
-        &call,
-        &response,
-        &cfg.mcp_receipt_keys,
-    )?;
-    if sub == "call-agent" && result["classification"] != json!(Classification::Public) {
-        return Err("MCP_AGENT_PUBLIC_RESPONSE_REQUIRED".into());
-    }
-    tokio::task::block_in_place(&mut guard)?;
-    audit(cfg, &action, true, "MCP_RESPONSE_VERIFIED")?;
-    ledger.verified(&effect_key, &call.request_digest)?;
-    Ok(result)
+    drop(ledger);
+    let context = Arc::new(LiveContext {
+        cfg: cfg.clone(),
+        identity,
+        contract,
+        delegation,
+        policy_authority,
+    });
+    Ok(Prepared::Call {
+        context,
+        token,
+        call: Box::new(call),
+        governance: Box::new(governance),
+        action,
+        effect_key,
+    })
 }
 
 const MAX_AGENT_BATCH: usize = 32;
@@ -1017,16 +1146,17 @@ impl ValidatedPlan {
         })
     }
 
-    async fn execute<F, Fut, G>(&self, run: F, guard: G) -> JResult<Vec<Value>>
+    async fn execute<F, Fut, G, GF>(&self, run: F, guard: G) -> JResult<Vec<Value>>
     where
         F: Fn(BatchJob) -> Fut,
         Fut: std::future::Future<Output = JResult<Value>>,
-        G: Fn() -> JResult<()>,
+        G: Fn() -> GF,
+        GF: Future<Output = JResult<()>>,
     {
         let mut results: Vec<Option<Value>> = vec![None; self.nodes.len()];
         let mut remaining = self.nodes.len();
         while remaining > 0 {
-            guard()?;
+            guard().await?;
             let mut wave = Vec::new();
             let mut resources = std::collections::BTreeSet::new();
             let mut skipped = 0;
@@ -1073,7 +1203,7 @@ impl ValidatedPlan {
                 (index, run(job).await)
             })
             .await;
-            guard()?;
+            guard().await?;
             for (index, result) in outcomes {
                 let id = &self.nodes[index].id;
                 results[index] = Some(match result {
@@ -1283,10 +1413,10 @@ impl AgentCatalogue {
             .map_or(calls.len(), |plan| plan.nodes.len()) as u32)
     }
 
-    pub(crate) async fn discover(
+    pub(crate) async fn discover<F: Future<Output = JResult<()>>>(
         cfg: &Config,
         governance: &Governance,
-        guard: impl FnMut() -> JResult<()>,
+        guard: impl Fn() -> F,
     ) -> JResult<Self> {
         let mut cfg = cfg.clone();
         cfg.sub = Some("discover-agent-live".into());
@@ -1321,13 +1451,13 @@ impl AgentCatalogue {
         Ok(())
     }
 
-    pub(crate) async fn invoke_batch(
+    pub(crate) async fn invoke_batch<F: Future<Output = JResult<()>>>(
         &self,
         cfg: &Config,
         calls: &[Value],
         cancelled: Option<&std::sync::atomic::AtomicBool>,
         authority: jani_core::authority::AuthorityWindow,
-        guard: impl Fn() -> JResult<()>,
+        guard: impl Fn() -> F,
     ) -> JResult<Vec<Value>> {
         self.validate_batch(calls)?;
         if let Some(plan) = self.plan_for_batch(calls)? {
@@ -1336,11 +1466,11 @@ impl AgentCatalogue {
                 .execute(
                     |job| async move {
                         let _permit = crate::broker::admit(cancelled, authority).await?;
-                        tokio::task::block_in_place(guard)?;
+                        guard().await?;
                         self.invoke(cfg, &job.name, job.args, guard).await
                     },
-                    || {
-                        tokio::task::block_in_place(guard)?;
+                    || async {
+                        guard().await?;
                         self.require_current()
                     },
                 )
@@ -1388,19 +1518,19 @@ impl AgentCatalogue {
         }
         let guard = &guard;
         for wave in independent_waves(jobs) {
-            tokio::task::block_in_place(guard)?;
+            guard().await?;
             self.require_current()?;
             let outcomes = execute_wave(wave, |job| async move {
                 let result = async {
                     let _permit = crate::broker::admit(cancelled, authority).await?;
-                    tokio::task::block_in_place(guard)?;
+                    guard().await?;
                     self.invoke(cfg, &job.name, job.args, guard).await
                 }
                 .await;
                 (job.index, result)
             })
             .await;
-            tokio::task::block_in_place(guard)?;
+            guard().await?;
             self.require_current()?;
             for (index, result) in outcomes {
                 results[index] = match result {
@@ -1412,12 +1542,12 @@ impl AgentCatalogue {
         Ok(results)
     }
 
-    pub(crate) async fn invoke(
+    pub(crate) async fn invoke<F: Future<Output = JResult<()>>>(
         &self,
         cfg: &Config,
         name: &str,
         args: Value,
-        guard: impl FnMut() -> JResult<()>,
+        guard: impl Fn() -> F,
     ) -> JResult<Value> {
         self.require_current()?;
         let (op, spec) = self
@@ -1437,12 +1567,15 @@ impl AgentCatalogue {
         cfg.mcp_delegation_digest = Some(self.pins.1.clone());
         let result = command_inner(&cfg, Some(args), guard).await;
         if result.is_err() {
-            let _ = audit(
-                &cfg,
-                "mcp.agent.denied",
-                false,
-                "MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN",
-            );
+            let _ = run_blocking(move || {
+                audit(
+                    &cfg,
+                    "mcp.agent.denied",
+                    false,
+                    "MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN",
+                )
+            })
+            .await;
         }
         result
     }
@@ -1962,7 +2095,7 @@ mod tests {
                         }
                     }
                 },
-                || Ok(()),
+                || std::future::ready(Ok(())),
             ),
         )
         .await
@@ -2013,7 +2146,7 @@ mod tests {
                         Ok(json!({"large":"x".repeat(2000)}))
                     }
                 },
-                || Ok(()),
+                || std::future::ready(Ok(())),
             )
             .await
             .unwrap();
@@ -2032,11 +2165,13 @@ mod tests {
                     }
                 },
                 || {
-                    if ran.load(Ordering::SeqCst) > 0 {
-                        Err("fixture revoked".into())
-                    } else {
-                        Ok(())
-                    }
+                    std::future::ready({
+                        if ran.load(Ordering::SeqCst) > 0 {
+                            Err("fixture revoked".into())
+                        } else {
+                            Ok(())
+                        }
+                    })
                 },
             )
             .await;
@@ -2055,7 +2190,9 @@ mod tests {
         let mut cfg = Config::baseline();
         cfg.state_dir = std::env::temp_dir().join(new_id("mcp-plan-gateway-test"));
         let output = registry
-            .invoke_batch(&cfg, &calls, None, Default::default(), || Ok(()))
+            .invoke_batch(&cfg, &calls, None, Default::default(), || {
+                std::future::ready(Ok(()))
+            })
             .await
             .unwrap();
         assert_eq!(output.len(), 1);
@@ -2066,9 +2203,9 @@ mod tests {
         assert_eq!(output[0]["nodes"][1]["status"], "skipped");
         assert_eq!(
             registry
-                .invoke_batch(&cfg, &calls, None, Default::default(), || Err(
-                    "fixture fenced".into()
-                ))
+                .invoke_batch(&cfg, &calls, None, Default::default(), || {
+                    std::future::ready(Err("fixture fenced".into()))
+                })
                 .await
                 .unwrap_err(),
             "fixture fenced"
@@ -2105,6 +2242,50 @@ mod tests {
                 "MCP_PLAN_CYCLE"
             );
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn gateway_preparation_and_denial_run_on_current_thread_runtime() {
+        let mut cfg = Config::baseline();
+        cfg.sub = Some("discover-agent-live".into());
+        cfg.state_dir = std::env::temp_dir().join(new_id("mcp-worker-test"));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let error = command_inner(&cfg, None, || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.contains("AUTH_CONTEXT_MISSING"), "{error}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        let plan = vec![graph_call(vec![
+            graph_node("root", tool, "a", &[]),
+            graph_node("child", tool, "b", &["root"]),
+        ])];
+        let results = registry
+            .invoke_batch(&cfg, &plan, None, Default::default(), || async { Ok(()) })
+            .await
+            .unwrap();
+        assert_eq!(results[0]["status"], "denied");
+        assert_eq!(results[0]["skipped"], 1);
+        let _ = std::fs::remove_dir_all(&cfg.state_dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_guard_denies_before_worker_admission() {
+        // Cancellation must refuse before policy files or network are touched.
+        let mut cfg = Config::baseline();
+        cfg.sub = Some("discover-agent-live".into());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let result = command_inner(&cfg, None, || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("fixture cancelled".into())
+        })
+        .await;
+        assert_eq!(result.unwrap_err(), "fixture cancelled");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -2176,9 +2357,9 @@ mod tests {
             ),
             (name, json!({"resource":"news:1"}), "fixture-fenced"),
         ] {
-            let error = crate::http::legacy_block_on(
-                registry.invoke(&cfg, name, args, || Err("fixture-fenced".into())),
-            )
+            let error = crate::http::legacy_block_on(registry.invoke(&cfg, name, args, || {
+                std::future::ready(Err("fixture-fenced".into()))
+            }))
             .unwrap_err();
             assert_eq!(error, code);
         }
@@ -2344,7 +2525,7 @@ mod tests {
             &grant,
             "fixture-token",
             candidates,
-            || Ok(()),
+            || std::future::ready(Ok(())),
         ))
         .unwrap();
         server.join().unwrap();
@@ -2408,7 +2589,7 @@ mod tests {
                 &grant,
                 "fixture-token",
                 candidates,
-                || Ok(()),
+                || std::future::ready(Ok(())),
             ));
             server.join().unwrap();
             assert_eq!(result.unwrap_err(), error);
@@ -2428,12 +2609,14 @@ mod tests {
             "fixture-token",
             candidates,
             || {
-                checks += 1;
-                if checks == 1 {
-                    Ok(())
-                } else {
-                    Err("fixture-authority-expired".into())
-                }
+                std::future::ready({
+                    checks += 1;
+                    if checks == 1 {
+                        Ok(())
+                    } else {
+                        Err("fixture-authority-expired".into())
+                    }
+                })
             },
         ));
         server.join().unwrap();
@@ -2479,7 +2662,7 @@ mod tests {
                 &grant,
                 "fixture-token",
                 candidates,
-                || Ok(()),
+                || std::future::ready(Ok(())),
             ));
             server.join().unwrap();
             assert_eq!(result.unwrap_err(), error);

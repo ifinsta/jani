@@ -1,4 +1,4 @@
-//! Bounded adapter for the existing synchronous SQLite task store.
+//! Shared bounded blocking I/O lane and asynchronous SQLite task-store adapter.
 //! No database connection or mutex guard is held across an await.
 use crate::config::JResult;
 use jani_store::tasks::{TaskCheckpoint, TaskStore};
@@ -39,6 +39,13 @@ async fn blocking<T: Send + 'static>(
     })
     .await
     .map_err(|error| format!("storage worker failed: {error}"))?
+}
+
+/// Shared bounded lane for synchronous filesystem, policy and durable I/O.
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> JResult<T> + Send + 'static,
+) -> JResult<T> {
+    blocking(pool()?, f).await
 }
 
 pub struct AsyncTaskStore {
@@ -120,7 +127,25 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn shared_worker_lane_does_not_stall_single_thread_executor() {
+        let (started, seen) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = tokio::spawn(run_blocking(move || {
+            started.send(()).map_err(|_| "fixture receiver dropped")?;
+            wait.recv_timeout(Duration::from_secs(3))
+                .map_err(|e| e.to_string())?;
+            Ok(42)
+        }));
+        seen.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!worker.is_finished());
+        release.send(()).unwrap();
+        assert_eq!(worker.await.unwrap().unwrap(), 42);
+        assert_eq!(run_blocking(|| Ok(7)).await.unwrap(), 7);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn bounded_workers_do_not_block_executor_and_hold_permit_until_finish() {
         let slots = Arc::new(Semaphore::new(1));
         let active = Arc::new(AtomicUsize::new(0));

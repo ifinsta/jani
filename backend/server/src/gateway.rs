@@ -221,9 +221,11 @@ impl<'a> ModelGateway<'a> {
     }
 
     async fn finish_reply(&self, reply: ModelReply, budget: &mut BudgetLedger) -> JResult<Value> {
-        tokio::task::block_in_place(|| {
-            budget.record_usage(reply.prompt_tokens, reply.completion_tokens)
-        })?;
+        let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
+        *budget = crate::async_store::run_blocking(
+            budget.worker_job(move |ledger| ledger.record_usage(input, output)),
+        )
+        .await?;
         self.authority
             .require_current()
             .map_err(|e| e.to_string())?;
@@ -319,13 +321,21 @@ impl<'a> ModelGateway<'a> {
             if self.managed && route.provider.cooling()? {
                 continue;
             }
-            tokio::task::block_in_place(|| {
-                budget.refresh_model_budget()?;
-                if let Some((input, output)) = route.fallback_price {
-                    budget.check_provider_price(input, output)?;
+            let price = route.fallback_price;
+            *budget = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
+                ledger.refresh_model_budget()?;
+                if let Some((input, output)) = price {
+                    ledger.check_provider_price(input, output)?;
                 }
-                Ok::<(), String>(())
-            })?;
+                Ok(())
+            }))
+            .await?;
+            self.authority
+                .require_current()
+                .map_err(|e| e.to_string())?;
+            if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
+                return Err("MODEL_CANCELLED".into());
+            }
             let started = Instant::now();
             let outcome = route
                 .model
@@ -366,13 +376,21 @@ impl<'a> ModelGateway<'a> {
             if self.managed && route.provider.cooling()? {
                 continue;
             }
-            tokio::task::block_in_place(|| {
-                budget.refresh_model_budget()?;
-                if let Some((input, output)) = route.fallback_price {
-                    budget.check_provider_price(input, output)?;
+            let price = route.fallback_price;
+            *budget = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
+                ledger.refresh_model_budget()?;
+                if let Some((input, output)) = price {
+                    ledger.check_provider_price(input, output)?;
                 }
-                Ok::<(), String>(())
-            })?;
+                Ok(())
+            }))
+            .await?;
+            self.authority
+                .require_current()
+                .map_err(|e| e.to_string())?;
+            if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
+                return Err("MODEL_CANCELLED".into());
+            }
             let started = Instant::now();
             let mut text = Preview::default();
             let mut reasoning = Preview::default();
@@ -425,9 +443,11 @@ impl<'a> ModelGateway<'a> {
                 Err(error) if self.managed && error == crate::model::RATE_LIMITED => continue,
                 Err(error) => return Err(error),
             };
-            tokio::task::block_in_place(|| {
-                budget.record_usage(reply.prompt_tokens, reply.completion_tokens)
-            })?;
+            let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
+            *budget = crate::async_store::run_blocking(
+                budget.worker_job(move |ledger| ledger.record_usage(input, output)),
+            )
+            .await?;
             self.authority
                 .require_current()
                 .map_err(|e| e.to_string())?;
