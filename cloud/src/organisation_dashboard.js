@@ -3,6 +3,8 @@
   const get = id => document.getElementById(id);
   const limit = 50;
   let scope;
+  let auditFilter = {task:"", action:""};
+  let auditCursor = "0";
   const clear = () => {
     get("scope").hidden = true;
     get("identity").textContent = "";
@@ -21,12 +23,21 @@
     }
     return data;
   }
+  function pagePath(name, after) {
+    const query = new URLSearchParams({limit:String(limit),after:after === "" && (name === "events" || name === "missionHistory") ? "0" : after});
+    if (name === "events") {
+      query.set("task",auditFilter.task);
+      query.set("action",auditFilter.action);
+    }
+    return "/cloud/organisation/" + name + "?" + query.toString();
+  }
   async function page(name, fields, cursorKey, after = "") {
     const button = get(name + "-next");
     button.hidden = true;
     get(name).replaceChildren();
     try {
-      const data = await read("/cloud/organisation/" + name + "?limit=" + limit + "&after=" + encodeURIComponent(after === "" && (name === "events" || name === "missionHistory") ? "0" : after));
+      if (name === "events") auditCursor = after || "0";
+      const data = await read(pagePath(name,after));
       const rows = data[name];
       if (!Array.isArray(rows)) throw new Error("Invalid response");
       for (const row of rows) {
@@ -47,6 +58,35 @@
       clear();
       get("status").textContent = "Management data unavailable. Refresh to recheck access.";
     }
+  }
+  function configureAudit() {
+    const form = get("audit-filter");
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      auditFilter = Object.fromEntries(new FormData(form));
+      await page("events", ["sequence","task","actor","action","epoch","at"],"sequence");
+    });
+    get("audit-export").addEventListener("click", async () => {
+      const button = get("audit-export");
+      button.disabled = true;
+      try {
+        const data = await read(pagePath("events",auditCursor));
+        if (data.signed !== false || data.scope !== "dispatch_metadata_page" || !Array.isArray(data.events)) throw new Error("Unexpected export");
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "jani-dispatch-page.json";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      } catch (_) {
+        clear();
+        get("status").textContent = "Export unavailable. Refresh to recheck access.";
+      } finally {
+        button.disabled = false;
+      }
+    });
   }
   function configureMissionForm() {
     const form = get("mission-form");
@@ -111,6 +151,7 @@
         await page("missionAdmin",["mission","revision","contractDigest","state"],"mission");
       } else if (scope.role === "auditor") {
         get("audit").hidden = false;
+        configureAudit();
         await page("events", ["sequence", "task", "actor", "action", "epoch", "at"], "sequence");
         if (!get("scope").hidden) {
           get("mission-audit").hidden = false;
