@@ -697,6 +697,162 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     assert_eq!(status["taskStatus"], "completed");
     assert_eq!(status["epoch"], 2);
 
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::time::{Duration, Instant};
+        let supervised_dir = root.join("supervised");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut parent = cli("run", &base, true)
+            .args([
+                "--state-dir",
+                supervised_dir.to_str().unwrap(),
+                "--mcp-supervise",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let accept = |parent: &mut std::process::Child| loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline || parent.try_wait().unwrap().is_some() {
+                        let _ = parent.kill();
+                        let _ = parent.wait();
+                        panic!("supervisor did not reach inference");
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        // Accept and hold the original provider request. This proves the child
+        // reached a safe checkpoint before we kill that specific child.
+        let first = accept(&mut parent);
+        let child_path = format!("/proc/{}/task/{}/children", parent.id(), parent.id());
+        let children = fs::read_to_string(child_path).unwrap();
+        let pids = children
+            .split_whitespace()
+            .map(|p| p.parse::<i32>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(pids.len(), 1);
+        assert_eq!(unsafe { libc::kill(pids[0], libc::SIGKILL) }, 0);
+        drop(first);
+        let mut second = accept(&mut parent);
+        second
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(second.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        assert!(request["messages"]
+            .to_string()
+            .contains("Original recovery task: read public data."));
+        let text = support::provider::say("Automatically recovered.").to_string();
+        write!(second,"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",text.len()).unwrap();
+        drop(second);
+        loop {
+            if parent.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = parent.kill();
+                panic!("supervisor did not finish");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let output = parent.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Automatically recovered."));
+        let result = cli("status", &base, false)
+            .args(["--state-dir", supervised_dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let status: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(status["restartAttempts"], 1);
+        assert_eq!(status["epoch"], 2);
+        assert_eq!(status["taskStatus"], "completed");
+
+        // When the supervisor itself dies, its live child must not stay
+        // attached to the stalled model indefinitely.
+        let orphan_dir = root.join("supervisor-death");
+        let mut parent = cli("run", &base, true)
+            .args([
+                "--state-dir",
+                orphan_dir.to_str().unwrap(),
+                "--mcp-supervise",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let first = accept(&mut parent);
+        let child_path = format!("/proc/{}/task/{}/children", parent.id(), parent.id());
+        let children = fs::read_to_string(child_path).unwrap();
+        let pid = children.trim().parse::<i32>().unwrap();
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        // A terminated orphan may temporarily be a zombie until PID 1 reaps it.
+        let proc_path = format!("/proc/{pid}/stat");
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            match fs::read_to_string(&proc_path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Ok(stat)
+                    if stat
+                        .rsplit_once(')')
+                        .is_some_and(|(_, tail)| tail.trim_start().starts_with('Z')) =>
+                {
+                    break
+                }
+                _ => {}
+            }
+            if Instant::now() >= end {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                panic!("orphan worker survived supervisor termination");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(first);
+        let result = cli("status", &base, false)
+            .args(["--state-dir", orphan_dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let status: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(status["restartAttempts"], 0);
+        assert_eq!(status["recoveryState"], "safe");
+    }
+
     fs::remove_dir_all(root).unwrap();
 }
 

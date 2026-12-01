@@ -70,6 +70,14 @@ Before model inference the restricted session commits a complete redacted conver
 
 This milestone recovers complete safe checkpoints after process termination. It does not autonomously relaunch a crashed process, resume individual unfinished graph nodes, reconcile ambiguous source outcomes, renew expired grants, or establish remote exactly-once execution. A supervisor may explicitly restart a safe task under the same authority. Never retry an uncertain batch under a new task to bypass reconciliation.
 
+## Local crash supervisor (07C.4B.1)
+
+On Linux, append `--mcp-supervise` as the final flag to an explicitly authorized `jani run PROMPT --task TASK --mcp-agent-only [OPTIONS]` or `jani resume --task TASK --mcp-agent-only [OPTIONS]` invocation. Use the command as the first argument and the run prompt immediately after it. Fixed run IDs and additional positional arguments are not supported in this mode. The foreground supervisor launches only the current Jani executable, without a shell, and checks original restricted authorization on each launch. Private task-scoped locks exclude overlapping local supervisors and restricted CLI workers. A Linux parent-death signal terminates the worker when its supervisor dies.
+
+Only selected fatal signals (SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGKILL, SIGSEGV) qualify for restart. Ordinary failures, SIGINT and SIGTERM are not retried. To deliberately stop the task, terminate the supervisor or use tenant kill control instead of killing only the worker with SIGKILL. After a crash, restart reservation atomically checks the exact crashed epoch, original authority binding and complete safe checkpoint. The replacement child must claim that prior epoch. Three lifetime restart reservations per task and 100/200/400 ms backoff bound retries. Reservations survive supervisor restarts; failed launches do not restore spent reservations. Recovery-status exposes restartAttempts, restartLimit and advisory supervisorRestartAvailable. A successful child exit stops supervision, including a normal pause or handoff; check task status separately.
+
+This is local process supervision, not distributed leadership. It does not reconcile uncertain calls, resume partial graphs, renew authority, restart its own process or guarantee remote exactly-once delivery. Pending and blocked batches remain nonrecoverable. Interrupted inference may incur external provider charges before usage is reported; the cap bounds retries but cannot recover unknown charges.
+
 ## Server implementer checklist
 1. Expose a fixed tools/call operation approved in the signed governance contract, with closed input schema and explicit read or prepare mode.
 2. Independently verify bearer token issuer/audience/scopes, current source principal rights, field/row filters and exact resource binding.

@@ -8,6 +8,7 @@ use std::path::Path;
 
 const DIR_NAME: &str = "tasks";
 const DB_NAME: &str = "state.sqlite3";
+pub const MAX_MCP_RESTARTS: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +106,11 @@ impl TaskStore {
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL,
                 binding TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('safe','pending','blocked')),
                 PRIMARY KEY (tenant, task_id)
+            );
+            CREATE TABLE IF NOT EXISTS restricted_mcp_restarts (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, attempt INTEGER NOT NULL,
+                epoch INTEGER NOT NULL, signal INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                PRIMARY KEY (tenant,task_id,attempt), UNIQUE(tenant,task_id,epoch)
             );
             CREATE TABLE IF NOT EXISTS task_steps (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -519,10 +525,61 @@ impl TaskStore {
             && Self::complete_mcp_history(&cp)
             && Self::restricted_marker(&tx, tenant, task)?
             && !Self::dispatch_owns_task(&tx, tenant, task, false)?;
-        let value = serde_json::json!({"taskId":task,"epoch":cp.epoch,"taskStatus":cp.status,
+        let attempts: u32 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM restricted_mcp_restarts WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let value = serde_json::json!({"restartAttempts":attempts,"restartLimit":MAX_MCP_RESTARTS,"supervisorRestartAvailable":recoverable && attempts<MAX_MCP_RESTARTS,"taskId":task,"epoch":cp.epoch,"taskStatus":cp.status,
             "recoveryState":state,"recoverable":recoverable,"networkInvoked":false});
         tx.commit().map_err(|e| e.to_string())?;
         Ok(value)
+    }
+
+    /// Reserve a restart against the exact crashed epoch. No retry allowance
+    /// is restored by restarting the supervisor. This never changes task ownership.
+    pub fn reserve_mcp_restart(
+        &mut self,
+        tenant: &str,
+        task: &str,
+        epoch: u64,
+        binding: &str,
+        signal: i32,
+    ) -> Result<u32, String> {
+        if !matches!(signal, 4 | 6 | 7 | 8 | 9 | 11) {
+            return Err("MCP_SUPERVISOR_SIGNAL_NOT_RESTARTABLE".into());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let cp = Self::load_checkpoint(&tx, tenant, task)?.ok_or("MCP_RECOVERY_TASK_MISSING")?;
+        let safe:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3 AND state='safe')",params![tenant,task,binding],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !safe
+            || cp.epoch != epoch
+            || !matches!(cp.status.as_str(), "running" | "paused")
+            || !Self::complete_mcp_history(&cp)
+            || !Self::restricted_marker(&tx, tenant, task)?
+            || Self::dispatch_owns_task(&tx, tenant, task, false)?
+        {
+            return Err("MCP_SUPERVISOR_RECONCILIATION_REQUIRED".into());
+        }
+        let count: u32 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM restricted_mcp_restarts WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if count >= MAX_MCP_RESTARTS {
+            return Err("MCP_SUPERVISOR_RESTART_LIMIT".into());
+        }
+        let attempt = count + 1;
+        tx.execute("INSERT INTO restricted_mcp_restarts(tenant,task_id,attempt,epoch,signal,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![tenant,task,attempt,epoch as i64,signal,now() as i64]).map_err(|_|"MCP_SUPERVISOR_RESTART_ALREADY_RESERVED")?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(attempt)
     }
 
     /// Only an explicitly restricted, identically authorized session may claim
@@ -536,12 +593,31 @@ impl TaskStore {
         workspace: &str,
         binding: &str,
     ) -> Result<TaskCheckpoint, String> {
+        self.claim_restricted_mcp_expected(
+            tenant, task, principal, purpose, workspace, binding, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_restricted_mcp_expected(
+        &mut self,
+        tenant: &str,
+        task: &str,
+        principal: &str,
+        purpose: &str,
+        workspace: &str,
+        binding: &str,
+        expected_epoch: Option<u64>,
+    ) -> Result<TaskCheckpoint, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let mut cp =
             Self::load_checkpoint(&tx, tenant, task)?.ok_or("MCP_RECOVERY_TASK_MISSING")?;
+        if expected_epoch.is_some_and(|e| e != cp.epoch) {
+            return Err("MCP_SUPERVISOR_EPOCH_CHANGED".into());
+        }
         let safe:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3 AND state='safe')",
             params![tenant,task,binding],|r|r.get(0)).map_err(|e|e.to_string())?;
         if !safe
@@ -1061,6 +1137,90 @@ mod tests {
             )
             .unwrap();
         store.mcp_boundary(cp, "binding", true).unwrap();
+    }
+
+    #[test]
+    fn supervised_restart_is_durable_epoch_bound_and_lifetime_limited() {
+        let dir = crate::test_temp_dir("jani-mcp-supervised-restarts");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let cp = recovery_checkpoint("task");
+        start_recovery(&mut store, &cp);
+        assert!(store
+            .reserve_mcp_restart("tenant", "task", 1, "binding", 15)
+            .is_err());
+        assert!(store
+            .reserve_mcp_restart("tenant", "task", 1, "changed", 9)
+            .is_err());
+        assert!(store
+            .reserve_mcp_restart("tenant", "task", 2, "binding", 9)
+            .is_err());
+        for epoch in 1..=3 {
+            assert_eq!(
+                store
+                    .reserve_mcp_restart("tenant", "task", epoch, "binding", 9)
+                    .unwrap(),
+                epoch as u32
+            );
+            assert!(store
+                .reserve_mcp_restart("tenant", "task", epoch, "binding", 9)
+                .is_err());
+            drop(store);
+            store = TaskStore::open(&dir).unwrap();
+            assert!(store
+                .claim_restricted_mcp_expected(
+                    "tenant",
+                    "task",
+                    "human",
+                    "SOFTWARE_DEV",
+                    ".",
+                    "binding",
+                    Some(epoch + 1)
+                )
+                .is_err());
+            let cp = store
+                .claim_restricted_mcp_expected(
+                    "tenant",
+                    "task",
+                    "human",
+                    "SOFTWARE_DEV",
+                    ".",
+                    "binding",
+                    Some(epoch),
+                )
+                .unwrap();
+            assert_eq!(cp.epoch, epoch + 1);
+        }
+        assert_eq!(
+            store
+                .reserve_mcp_restart("tenant", "task", 4, "binding", 9)
+                .unwrap_err(),
+            "MCP_SUPERVISOR_RESTART_LIMIT"
+        );
+        let status = store
+            .restricted_mcp_recovery_status(
+                "tenant",
+                "task",
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                "binding",
+            )
+            .unwrap();
+        assert_eq!(status["restartAttempts"], 3);
+        let pending = recovery_checkpoint("pending");
+        start_recovery(&mut store, &pending);
+        store
+            .mcp_begin_batch("tenant", "pending", 1, "binding")
+            .unwrap();
+        assert!(store
+            .reserve_mcp_restart("tenant", "pending", 1, "binding", 9)
+            .is_err());
+        store.mcp_boundary(&pending, "binding", false).unwrap();
+        assert!(store
+            .reserve_mcp_restart("tenant", "pending", 1, "binding", 9)
+            .is_err());
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

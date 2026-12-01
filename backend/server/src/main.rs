@@ -16,6 +16,7 @@ mod gateway;
 mod http;
 mod lab;
 mod mcp;
+mod mcp_supervisor;
 mod memory;
 mod mirror;
 mod model;
@@ -115,6 +116,14 @@ fn run() -> JResult<()> {
     if cfg.command == "dispatch" {
         return dispatch::run(&cfg);
     }
+    if cfg.mcp_supervise {
+        return mcp_supervisor::run(&cfg);
+    }
+    let _restricted_lock = if cfg.mcp_agent_only {
+        mcp_supervisor::worker_lock(&cfg)?
+    } else {
+        None
+    };
     let catalog = Catalog::load(&cfg)?;
     match cfg.command.as_str() {
         "skills" => {

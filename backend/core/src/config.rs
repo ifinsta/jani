@@ -211,6 +211,7 @@ pub struct Config {
     pub mcp_token_path: Option<PathBuf>,
     pub mcp_agent: String,
     pub mcp_agent_only: bool,
+    pub mcp_supervise: bool,
     pub mcp_session_binding: Option<String>,
     pub mcp_contract_keys: Vec<String>,
     pub mcp_delegation_keys: Vec<String>,
@@ -313,7 +314,7 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live [OPTIONS]
+  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status [OPTIONS]
   jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
@@ -355,6 +356,7 @@ OPTIONS:
   --mcp-receipt-key KEY   Trusted MCP response signer public key
   --mcp-agent ID          Delegated agent identity label (default {mcp_agent})
   --mcp-agent-only        Run/resume with only live governed PUBLIC read MCP tools
+  --mcp-supervise         Linux: bounded crash restart of restricted run/resume (last flag)
   --mcp-arguments FILE    Tool arguments JSON (must include exact resource)
   --mcp-response FILE     MCP response JSON for offline receipt validation
   --mcp-token-file FILE   OAuth access token file for HTTP call (not shown in logs)
@@ -636,6 +638,7 @@ impl Config {
             mcp_token_path: None,
             mcp_agent: defaults::MCP_AGENT.into(),
             mcp_agent_only: false,
+            mcp_supervise: false,
             mcp_session_binding: None,
             mcp_contract_keys: Vec::new(),
             mcp_delegation_keys: Vec::new(),
@@ -1145,6 +1148,7 @@ impl Config {
                 }
                 "--mcp-agent" => cfg.mcp_agent = take_value(args, &mut i, a)?,
                 "--mcp-agent-only" => cfg.mcp_agent_only = true,
+                "--mcp-supervise" => cfg.mcp_supervise = true,
                 "--mcp-contract-key" => cfg.mcp_contract_keys.push(take_value(args, &mut i, a)?),
                 "--mcp-delegation-key" => {
                     cfg.mcp_delegation_keys.push(take_value(args, &mut i, a)?)
@@ -1312,6 +1316,17 @@ impl Config {
         }
         if cfg.command == "repl" && !cfg.positional.is_empty() {
             return Err("repl takes no prompt argument; submit prompts inside the session".into());
+        }
+        if cfg.mcp_supervise
+            && (!cfg.mcp_agent_only
+                || !matches!(cfg.command.as_str(), "run" | "resume")
+                || cfg.run_id.is_some()
+                || !cfg.positional.is_empty()
+                || cfg.sub.is_some())
+        {
+            return Err(
+                "MCP_SUPERVISOR_REQUIRES_RESTRICTED_RUN_OR_RESUME_WITH_EXPLICIT_TASK".into(),
+            );
         }
         if cfg.mcp_agent_only
             && (!matches!(cfg.command.as_str(), "run" | "resume")
