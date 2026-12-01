@@ -1,4 +1,5 @@
 use crate::config::{JResult, ModelChoice};
+#[cfg(test)]
 use crate::http::legacy_block_on;
 use crate::tools::Tool;
 use crate::types::ModelProtocol;
@@ -249,6 +250,7 @@ impl ChatModel {
     /// handoff of a turn, where the model must answer in words. The tool
     /// definitions stay in the request because providers reject a history that
     /// contains tool calls when no tools are declared.
+    #[cfg(test)]
     pub fn complete_with(
         &self,
         messages: &[Value],
@@ -352,16 +354,6 @@ impl ChatModel {
                 self.endpoint
             ));
         }
-    }
-
-    pub fn complete_streaming(
-        &self,
-        messages: &[Value],
-        tools: &[Value],
-        on_delta: &mut dyn FnMut(ModelDelta) -> JResult<()>,
-        cancelled: Option<&AtomicBool>,
-    ) -> JResult<ModelReply> {
-        legacy_block_on(self.complete_streaming_async(messages, tools, on_delta, cancelled))
     }
 
     pub async fn complete_streaming_async(

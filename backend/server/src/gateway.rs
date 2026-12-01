@@ -138,7 +138,7 @@ impl<'a> ModelGateway<'a> {
         })
     }
 
-    pub fn complete(
+    pub async fn complete(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -146,11 +146,12 @@ impl<'a> ModelGateway<'a> {
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
         self.complete_choosing(messages, tools, "auto", budget, cancelled)
+            .await
     }
 
     /// The closing handoff of a turn: same governance, budget and egress checks,
     /// but the model may not call tools.
-    pub fn complete_without_tools(
+    pub async fn complete_without_tools(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -158,6 +159,7 @@ impl<'a> ModelGateway<'a> {
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
         self.complete_choosing(messages, tools, "none", budget, cancelled)
+            .await
     }
 
     fn inspect_reply_message(&self, message: &mut Value) -> JResult<()> {
@@ -197,7 +199,7 @@ impl<'a> ModelGateway<'a> {
         Ok(())
     }
 
-    fn complete_choosing(
+    async fn complete_choosing(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -214,8 +216,11 @@ impl<'a> ModelGateway<'a> {
             .authorize_model_egress(&envelopes, &self.sink)?;
         let reply = self
             .model
-            .complete_with(&redacted, tools, tool_choice, cancelled)?;
-        budget.record_usage(reply.prompt_tokens, reply.completion_tokens)?;
+            .complete_with_async(&redacted, tools, tool_choice, cancelled)
+            .await?;
+        tokio::task::block_in_place(|| {
+            budget.record_usage(reply.prompt_tokens, reply.completion_tokens)
+        })?;
         self.authority
             .require_current()
             .map_err(|e| e.to_string())?;
@@ -230,12 +235,12 @@ impl<'a> ModelGateway<'a> {
     /// Streams inspected previews of the answer and reasoning while the model
     /// works. Only complete lines are released after output inspection, so a
     /// partial secret is never displayed; the final message is inspected whole.
-    pub fn complete_streaming(
+    pub async fn complete_streaming(
         &self,
         messages: &[Value],
         tools: &[Value],
         budget: &mut BudgetLedger,
-        on_delta: &mut dyn FnMut(ModelDelta) -> JResult<()>,
+        on_delta: &mut (dyn FnMut(ModelDelta) -> JResult<()> + Send),
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
         if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
@@ -253,39 +258,44 @@ impl<'a> ModelGateway<'a> {
             }
             Ok(())
         };
-        let reply = self.model.complete_streaming(
-            &redacted,
-            tools,
-            &mut |delta| {
-                // Wait for the provider's usage trailer while withholding late output.
-                if self.authority.require_current().is_err() {
-                    return Ok(());
-                }
-                match delta {
-                    ModelDelta::Text(chunk) => {
-                        text.push(&chunk);
-                        if let Some(released) = text.release(
-                            |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
-                            false,
-                        )? {
-                            publish(ModelDelta::Text(released))?;
+        let reply = self
+            .model
+            .complete_streaming_async(
+                &redacted,
+                tools,
+                &mut |delta| {
+                    // Wait for the provider's usage trailer while withholding late output.
+                    if self.authority.require_current().is_err() {
+                        return Ok(());
+                    }
+                    match delta {
+                        ModelDelta::Text(chunk) => {
+                            text.push(&chunk);
+                            if let Some(released) = text.release(
+                                |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
+                                false,
+                            )? {
+                                publish(ModelDelta::Text(released))?;
+                            }
+                        }
+                        ModelDelta::Reasoning(chunk) => {
+                            reasoning.push(&chunk);
+                            if let Some(released) = reasoning.release(
+                                |raw| self.governance.inspect_model_output(raw, PREVIEW_REASONING),
+                                false,
+                            )? {
+                                publish(ModelDelta::Reasoning(released))?;
+                            }
                         }
                     }
-                    ModelDelta::Reasoning(chunk) => {
-                        reasoning.push(&chunk);
-                        if let Some(released) = reasoning.release(
-                            |raw| self.governance.inspect_model_output(raw, PREVIEW_REASONING),
-                            false,
-                        )? {
-                            publish(ModelDelta::Reasoning(released))?;
-                        }
-                    }
-                }
-                Ok(())
-            },
-            cancelled,
-        )?;
-        budget.record_usage(reply.prompt_tokens, reply.completion_tokens)?;
+                    Ok(())
+                },
+                cancelled,
+            )
+            .await?;
+        tokio::task::block_in_place(|| {
+            budget.record_usage(reply.prompt_tokens, reply.completion_tokens)
+        })?;
         self.authority
             .require_current()
             .map_err(|e| e.to_string())?;
@@ -407,18 +417,17 @@ mod tests {
         )
         .unwrap();
         let mut previews = Vec::new();
-        let error = gateway
-            .complete_streaming(
-                &[],
-                &[],
-                &mut ledger,
-                &mut |delta| {
-                    previews.push(delta);
-                    Ok(())
-                },
-                None,
-            )
-            .unwrap_err();
+        let error = crate::http::legacy_block_on(gateway.complete_streaming(
+            &[],
+            &[],
+            &mut ledger,
+            &mut |delta| {
+                previews.push(delta);
+                Ok(())
+            },
+            None,
+        ))
+        .unwrap_err();
         server.join().unwrap();
         assert!(error.contains("identity assertion has expired"));
         assert!(matches!(previews.as_slice(), [ModelDelta::Text(line)] if line == "early line\n"));

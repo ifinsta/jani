@@ -224,24 +224,11 @@ impl DispatchStore {
 mod tests {
     use super::super::{Offer, Role, PLANNING_CONTEXT};
     use super::*;
-    use std::{
-        path::PathBuf,
-        thread,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{path::PathBuf, thread};
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "jani-session-intent-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir(&root).unwrap();
-            Self(root)
+            Self(crate::test_temp_dir("jani-session-intent"))
         }
         fn db(&self) -> PathBuf {
             self.0.join("dispatch.db")

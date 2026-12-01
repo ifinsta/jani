@@ -541,7 +541,21 @@ Discovered skill names: {skills}{memory}"#,
         catalog: &Catalog,
         prompt: &str,
         announce: bool,
-        events: Option<&mut dyn FnMut(TurnEvent)>,
+        events: Option<&mut (dyn FnMut(TurnEvent) + Send)>,
+        cancelled: Option<&AtomicBool>,
+    ) -> JResult<String> {
+        crate::http::legacy_block_on(
+            self.run_turn_async(cfg, catalog, prompt, announce, events, cancelled),
+        )
+    }
+
+    async fn run_turn_async(
+        &mut self,
+        cfg: &Config,
+        catalog: &Catalog,
+        prompt: &str,
+        announce: bool,
+        events: Option<&mut (dyn FnMut(TurnEvent) + Send)>,
         cancelled: Option<&AtomicBool>,
     ) -> JResult<String> {
         // A failed turn must not leave a dangling assistant tool call in the
@@ -551,7 +565,9 @@ Discovered skill names: {skills}{memory}"#,
         // cannot retain a dangling tool call or an aborted user prompt.
         let checkpoint = self.messages.clone();
         let mut events = events;
-        let result = self.run_turn_inner(cfg, catalog, prompt, announce, &mut events, cancelled);
+        let result = self
+            .run_turn_inner(cfg, catalog, prompt, announce, &mut events, cancelled)
+            .await;
         if result.is_err() {
             self.messages = checkpoint;
             let status = if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
@@ -559,31 +575,33 @@ Discovered skill names: {skills}{memory}"#,
             } else {
                 "failed"
             };
-            if let Ok(mut tasks) = TaskStore::open(&cfg.state_dir) {
-                let _ = tasks.checkpoint(
-                    &self.identity.tenant,
-                    &self.task_id,
-                    self.task_epoch,
-                    status,
-                    self.last_run_id.as_deref(),
-                    None,
-                    &self.identity.principal,
-                    &cfg.purpose,
-                    &cfg.root.display().to_string(),
-                    &self.checkpoint_messages(),
-                );
-            }
+            tokio::task::block_in_place(|| {
+                if let Ok(mut tasks) = TaskStore::open(&cfg.state_dir) {
+                    let _ = tasks.checkpoint(
+                        &self.identity.tenant,
+                        &self.task_id,
+                        self.task_epoch,
+                        status,
+                        self.last_run_id.as_deref(),
+                        None,
+                        &self.identity.principal,
+                        &cfg.purpose,
+                        &cfg.root.display().to_string(),
+                        &self.checkpoint_messages(),
+                    );
+                }
+            });
         }
         result
     }
 
-    fn run_turn_inner(
+    async fn run_turn_inner(
         &mut self,
         cfg: &Config,
         catalog: &Catalog,
         prompt: &str,
         announce: bool,
-        events: &mut Option<&mut dyn FnMut(TurnEvent)>,
+        events: &mut Option<&mut (dyn FnMut(TurnEvent) + Send)>,
         cancelled: Option<&AtomicBool>,
     ) -> JResult<String> {
         let run_id = if self.run_seq == 0 {
@@ -607,21 +625,28 @@ Discovered skill names: {skills}{memory}"#,
             .push(json!({"role": "user", "content": prompt}));
         trim_messages(&mut self.messages, MAX_HISTORY_BYTES);
 
-        run_meta.record(&mut self.journal, decision::STARTED, reason::RUN_STARTED)?;
-        let mut tasks = TaskStore::open(&cfg.state_dir)?;
-        let _ = tasks.checkpoint(
-            &self.identity.tenant,
-            &task_id,
-            self.task_epoch,
-            "running",
-            Some(&run_id),
-            None,
-            &self.identity.principal,
-            &cfg.purpose,
-            &cfg.root.display().to_string(),
-            &self.checkpoint_messages(),
-        );
-        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+        tokio::task::block_in_place(|| {
+            run_meta.record(&mut self.journal, decision::STARTED, reason::RUN_STARTED)
+        })?;
+        let mut tasks = tokio::task::block_in_place(|| TaskStore::open(&cfg.state_dir))?;
+        tokio::task::block_in_place(|| {
+            tasks.checkpoint(
+                &self.identity.tenant,
+                &task_id,
+                self.task_epoch,
+                "running",
+                Some(&run_id),
+                None,
+                &self.identity.principal,
+                &cfg.purpose,
+                &cfg.root.display().to_string(),
+                &self.checkpoint_messages(),
+            )
+        })?;
+        tokio::task::block_in_place(|| {
+            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+        })?;
         if announce {
             eprintln!(
                 "jani: run={run_id} task={task_id} mode={} tenant={} policy={} sandbox={} network={}",
@@ -643,7 +668,10 @@ Discovered skill names: {skills}{memory}"#,
         let mut stalled = false;
         let mut pending_approval_id: Option<String> = None;
         for step in 0..cfg.max_steps {
-            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+            tokio::task::block_in_place(|| {
+                tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+                ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+            })?;
             if cfg.max_steps > 8 && cfg.max_steps - step == RUNWAY_WARNING_STEPS {
                 self.messages.push(json!({"role": "user", "content": format!(
                     "[jani runtime] {RUNWAY_WARNING_STEPS} model turns remain in this turn. Stop exploring. Finish the change you are making, run the check that proves it, and leave the worktree consistent. If the task is not finished, you will be asked for a handoff, so keep track of what is done and what is not."
@@ -665,25 +693,36 @@ Discovered skill names: {skills}{memory}"#,
                         });
                         Ok(())
                     };
-                    gateway.complete_streaming(
-                        &self.messages,
-                        &tool_defs,
-                        &mut self.budget,
-                        &mut forward,
-                        cancelled,
-                    )
+                    gateway
+                        .complete_streaming(
+                            &self.messages,
+                            &tool_defs,
+                            &mut self.budget,
+                            &mut forward,
+                            cancelled,
+                        )
+                        .await
                 }
-                None => gateway.complete(&self.messages, &tool_defs, &mut self.budget, cancelled),
+                None => {
+                    gateway
+                        .complete(&self.messages, &tool_defs, &mut self.budget, cancelled)
+                        .await
+                }
             };
-            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+            tokio::task::block_in_place(|| {
+                tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+                ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+            })?;
             let assistant = match assistant {
                 Ok(message) => message,
                 Err(error) => {
-                    let _ = run_meta.record(
-                        &mut self.journal,
-                        decision::FAILED,
-                        reason::MODEL_OR_GOVERNANCE_FAILURE,
-                    );
+                    let _ = tokio::task::block_in_place(|| {
+                        run_meta.record(
+                            &mut self.journal,
+                            decision::FAILED,
+                            reason::MODEL_OR_GOVERNANCE_FAILURE,
+                        )
+                    });
                     return Err(error);
                 }
             };
@@ -700,8 +739,9 @@ Discovered skill names: {skills}{memory}"#,
                     .unwrap_or("")
                     .trim();
                 if body.is_empty() {
-                    let _ =
-                        run_meta.record(&mut self.journal, decision::FAILED, reason::EMPTY_ANSWER);
+                    let _ = tokio::task::block_in_place(|| {
+                        run_meta.record(&mut self.journal, decision::FAILED, reason::EMPTY_ANSWER)
+                    });
                     return Err("model ended without an answer or tool call".into());
                 }
                 let inspected = self.governance.inspect_model_output(body, "final-answer")?;
@@ -709,24 +749,34 @@ Discovered skill names: {skills}{memory}"#,
                     Some(aid) => ("waiting_approval", Some(aid)),
                     None => ("completed", None),
                 };
-                tasks.checkpoint(
-                    &self.identity.tenant,
-                    &task_id,
-                    self.task_epoch,
-                    cp_status,
-                    Some(&run_id),
-                    cp_approval,
-                    &self.identity.principal,
-                    &cfg.purpose,
-                    &cfg.root.display().to_string(),
-                    &self.checkpoint_messages(),
-                )?;
-                run_meta.record(&mut self.journal, decision::COMPLETED, reason::FINAL_ANSWER)?;
-                ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+                tokio::task::block_in_place(|| {
+                    tasks.checkpoint(
+                        &self.identity.tenant,
+                        &task_id,
+                        self.task_epoch,
+                        cp_status,
+                        Some(&run_id),
+                        cp_approval,
+                        &self.identity.principal,
+                        &cfg.purpose,
+                        &cfg.root.display().to_string(),
+                        &self.checkpoint_messages(),
+                    )
+                })?;
+                tokio::task::block_in_place(|| {
+                    run_meta.record(&mut self.journal, decision::COMPLETED, reason::FINAL_ANSWER)
+                })?;
+                tokio::task::block_in_place(|| {
+                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+                    ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                })?;
                 return Ok(inspected);
             }
             for call in calls {
-                ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+                tokio::task::block_in_place(|| {
+                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+                    ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                })?;
                 let id = call
                     .get("id")
                     .and_then(Value::as_str)
@@ -761,7 +811,14 @@ Discovered skill names: {skills}{memory}"#,
                             .map(|b| jani_core::types::sha256_hex(&b))
                             .unwrap_or_else(|_| jani_core::types::sha256_hex(raw.as_bytes()));
                         let invocation_id = new_id("inv");
-                        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+                        tokio::task::block_in_place(|| {
+                            tasks.require_epoch(
+                                &self.identity.tenant,
+                                &task_id,
+                                self.task_epoch,
+                            )?;
+                            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                        })?;
                         let task_epoch = self.task_epoch;
                         let mut broker = Broker {
                             cfg,
@@ -786,7 +843,9 @@ Discovered skill names: {skills}{memory}"#,
                             asked: &mut self.asked,
                             cancelled,
                         };
-                        let result = broker.invoke(&invocation_id, name, &params);
+                        let result = tokio::task::block_in_place(|| {
+                            broker.invoke(&invocation_id, name, &params)
+                        });
                         if result.status == crate::types::tool_status::APPROVAL_REQUIRED {
                             if let Some(aid) = result.approval_id.as_ref() {
                                 pending_approval_id = Some(aid.clone());
@@ -801,7 +860,10 @@ Discovered skill names: {skills}{memory}"#,
                         format!("invalid tool arguments: {error}")
                     )),
                 };
-                ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+                tokio::task::block_in_place(|| {
+                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+                    ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                })?;
                 let seen = repeats
                     .entry(format!("{name}\u{0}{repeat_key}"))
                     .or_insert(0);
@@ -834,31 +896,35 @@ Discovered skill names: {skills}{memory}"#,
                     "tool_call_id": id,
                     "content": clipped(response.clone()),
                 }));
-                let _ = tasks.record_step(
+                tokio::task::block_in_place(|| {
+                    tasks.record_step(
+                        &self.identity.tenant,
+                        &task_id,
+                        self.task_epoch,
+                        step,
+                        "tool_call",
+                        &json!({"tool": name, "status": response["status"]}),
+                    )
+                })?;
+            }
+            tokio::task::block_in_place(|| {
+                tasks.checkpoint(
                     &self.identity.tenant,
                     &task_id,
                     self.task_epoch,
-                    step,
-                    "tool_call",
-                    &json!({"tool": name, "status": response["status"]}),
-                );
-            }
-            let _ = tasks.checkpoint(
-                &self.identity.tenant,
-                &task_id,
-                self.task_epoch,
-                if pending_approval_id.is_some() {
-                    "waiting_approval"
-                } else {
-                    "running"
-                },
-                Some(&run_id),
-                pending_approval_id.as_deref(),
-                &self.identity.principal,
-                &cfg.purpose,
-                &cfg.root.display().to_string(),
-                &self.checkpoint_messages(),
-            );
+                    if pending_approval_id.is_some() {
+                        "waiting_approval"
+                    } else {
+                        "running"
+                    },
+                    Some(&run_id),
+                    pending_approval_id.as_deref(),
+                    &self.identity.principal,
+                    &cfg.purpose,
+                    &cfg.root.display().to_string(),
+                    &self.checkpoint_messages(),
+                )
+            })?;
             // The agent asked something nobody could answer yet. That ends the turn: the
             // question is its result, and the work picks up when someone answers.
             if let Some(question) = self.asked.as_ref() {
@@ -872,20 +938,27 @@ Discovered skill names: {skills}{memory}"#,
                 let inspected = self
                     .governance
                     .inspect_model_output(&text, "final-answer")?;
-                tasks.checkpoint(
-                    &self.identity.tenant,
-                    &task_id,
-                    self.task_epoch,
-                    "waiting_input",
-                    Some(&run_id),
-                    None,
-                    &self.identity.principal,
-                    &cfg.purpose,
-                    &cfg.root.display().to_string(),
-                    &self.checkpoint_messages(),
-                )?;
-                run_meta.record(&mut self.journal, decision::COMPLETED, reason::NEEDS_INPUT)?;
-                ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+                tokio::task::block_in_place(|| {
+                    tasks.checkpoint(
+                        &self.identity.tenant,
+                        &task_id,
+                        self.task_epoch,
+                        "waiting_input",
+                        Some(&run_id),
+                        None,
+                        &self.identity.principal,
+                        &cfg.purpose,
+                        &cfg.root.display().to_string(),
+                        &self.checkpoint_messages(),
+                    )
+                })?;
+                tokio::task::block_in_place(|| {
+                    run_meta.record(&mut self.journal, decision::COMPLETED, reason::NEEDS_INPUT)
+                })?;
+                tokio::task::block_in_place(|| {
+                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+                    ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                })?;
                 return Ok(inspected);
             }
             if stalled {
@@ -912,10 +985,17 @@ Discovered skill names: {skills}{memory}"#,
         self.messages.push(json!({"role": "user", "content": format!(
             "[jani runtime] {why} Tools are now unavailable. Reply with a handoff for the operator: (1) what is done and verified, naming the files you changed and the results you actually observed; (2) what is unfinished or unverified; (3) the exact next steps. Do not claim anything you did not observe."
         )}));
-        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
-        let closing =
-            gateway.complete_without_tools(&self.messages, &tool_defs, &mut self.budget, cancelled);
-        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+        tokio::task::block_in_place(|| {
+            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+        })?;
+        let closing = gateway
+            .complete_without_tools(&self.messages, &tool_defs, &mut self.budget, cancelled)
+            .await;
+        tokio::task::block_in_place(|| {
+            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+        })?;
         let body = match closing {
             Ok(message) => message
                 .get("content")
@@ -924,11 +1004,13 @@ Discovered skill names: {skills}{memory}"#,
                 .trim()
                 .to_string(),
             Err(error) => {
-                let _ = run_meta.record(&mut self.journal, decision::FAILED, reason::STEP_LIMIT);
+                let _ = tokio::task::block_in_place(|| {
+                    run_meta.record(&mut self.journal, decision::FAILED, reason::STEP_LIMIT)
+                });
                 return Err(format!(
                     "stopped after {} model turns and could not ask for a handoff: {error}",
                     cfg.max_steps
-                ));
+                ))?;
             }
         };
         let body = if body.is_empty() {
@@ -939,7 +1021,10 @@ Discovered skill names: {skills}{memory}"#,
         // Keep the turn in the conversation as an ordinary, tool-free answer.
         self.messages
             .push(json!({"role": "assistant", "content": body}));
-        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+        tokio::task::block_in_place(|| {
+            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+        })?;
         let inspected = self
             .governance
             .inspect_model_output(&body, "final-answer")?;
@@ -947,20 +1032,27 @@ Discovered skill names: {skills}{memory}"#,
             Some(aid) => ("waiting_approval", Some(aid)),
             None => ("paused", None),
         };
-        tasks.checkpoint(
-            &self.identity.tenant,
-            &task_id,
-            self.task_epoch,
-            cp_status,
-            Some(&run_id),
-            cp_approval,
-            &self.identity.principal,
-            &cfg.purpose,
-            &cfg.root.display().to_string(),
-            &self.checkpoint_messages(),
-        )?;
-        run_meta.record(&mut self.journal, decision::COMPLETED, code)?;
-        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)?;
+        tokio::task::block_in_place(|| {
+            tasks.checkpoint(
+                &self.identity.tenant,
+                &task_id,
+                self.task_epoch,
+                cp_status,
+                Some(&run_id),
+                cp_approval,
+                &self.identity.principal,
+                &cfg.purpose,
+                &cfg.root.display().to_string(),
+                &self.checkpoint_messages(),
+            )
+        })?;
+        tokio::task::block_in_place(|| {
+            run_meta.record(&mut self.journal, decision::COMPLETED, code)
+        })?;
+        tokio::task::block_in_place(|| {
+            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
+            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+        })?;
         Ok(format!("{banner}\n\n{inspected}"))
     }
 }
@@ -1050,12 +1142,12 @@ impl<'a> Agent<'a> {
             .run_turn(self.cfg, self.catalog, prompt, false, None, Some(cancelled))
     }
 
-    /// Cooperative cancellation between model calls and tool invocations.
-    /// A blocked provider request or already-running command is not preempted.
+    /// Cooperative cancellation during provider I/O and at tool boundaries.
+    /// A blocking effect must finish or be reconciled before returning.
     pub fn run_turn_events_with_cancel(
         &mut self,
         prompt: &str,
-        events: &mut dyn FnMut(TurnEvent),
+        events: &mut (dyn FnMut(TurnEvent) + Send),
         cancelled: &AtomicBool,
     ) -> JResult<String> {
         self.session.run_turn(
@@ -1066,6 +1158,27 @@ impl<'a> Agent<'a> {
             Some(events),
             Some(cancelled),
         )
+    }
+
+    /// Native async turn for managed workspace ingress. Must run on a
+    /// multithread Tokio runtime while the legacy broker/store use scoped
+    /// blocking sections. No task is detached during a protected effect.
+    pub async fn run_turn_events_async(
+        &mut self,
+        prompt: &str,
+        events: &mut (dyn FnMut(TurnEvent) + Send),
+        cancelled: &AtomicBool,
+    ) -> JResult<String> {
+        self.session
+            .run_turn_async(
+                self.cfg,
+                self.catalog,
+                prompt,
+                false,
+                Some(events),
+                Some(cancelled),
+            )
+            .await
     }
 
     fn run_turn_with(&mut self, prompt: &str, announce: bool) -> JResult<String> {
@@ -1432,6 +1545,103 @@ mod tests {
         let records = agent.inspect(None).unwrap();
         assert_eq!(records[0]["decision"], "started");
         assert_eq!(records[1]["reason_code"], "cancelled_by_operator");
+        drop(agent);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fenced_session_cannot_contact_model_or_overwrite_new_owner() {
+        use std::net::TcpListener;
+        let root = workspace();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut cfg = Config::baseline();
+        cfg.root = root.clone();
+        cfg.state_dir = root.join("state");
+        cfg.api_key = Some("fixture".into());
+        cfg.api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let catalog = Catalog::default();
+        let mut agent = Agent::new(&cfg, &catalog).unwrap();
+        let tenant = agent.session.identity.tenant.clone();
+        let task = agent.task_id().to_owned();
+        let mut store = TaskStore::open(&cfg.state_dir).unwrap();
+        let new_epoch = store.claim_resume_epoch(&tenant, &task).unwrap();
+        assert!(new_epoch > agent.session.task_epoch);
+        let original = store.load(&tenant, &task).unwrap().unwrap();
+        let original_messages = agent.session.messages.clone();
+        let error = agent.run("must not reach provider").unwrap_err();
+        assert!(error.contains("stale worker epoch"), "{error}");
+        assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        let after = store.load(&tenant, &task).unwrap().unwrap();
+        assert_eq!(after.epoch, new_epoch);
+        assert_eq!(after.status, original.status);
+        assert_eq!(after.messages, original.messages);
+        assert_eq!(agent.session.messages, original_messages);
+        drop(store);
+        drop(agent);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fenced_during_inference_cannot_dispatch_returned_tool() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+        let root = workspace();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut cfg = Config::baseline();
+        cfg.root = root.clone();
+        cfg.state_dir = root.join("state");
+        cfg.api_key = Some("fixture".into());
+        cfg.api_base = format!("http://{}/v1", listener.local_addr().unwrap());
+        cfg.allow_write = true;
+        cfg.write_paths = vec!["fenced.txt".into()];
+        let catalog = Catalog::default();
+        let mut agent = Agent::new(&cfg, &catalog).unwrap();
+        let tenant = agent.session.identity.tenant.clone();
+        let task = agent.task_id().to_owned();
+        let state = cfg.state_dir.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':') {
+                    if key.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let mut store = TaskStore::open(&state).unwrap();
+            store.claim_resume_epoch(&tenant, &task).unwrap();
+            let body = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"write","arguments":json!({"path":"fenced.txt","content":"must not exist"}).to_string()}}]}}]}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let error = agent.run("write the file").unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("stale or missing task epoch"), "{error}");
+        assert!(!root.join("fenced.txt").exists());
         drop(agent);
         std::fs::remove_dir_all(root).unwrap();
     }
