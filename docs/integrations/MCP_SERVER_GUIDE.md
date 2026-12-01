@@ -177,7 +177,7 @@ Include explicit task, signed human identity and signed policy in the common opt
 
 The restricted runtime rechecks the full registry before contacting the first source and at model/source execution boundaries. It reserves one discovery tool-call budget unit per member, then performs each live catalogue intersection sequentially and merges only verified public-read capabilities, at most 64 total. Contract-digest-qualified aliases route through an immutable per-source config, including its own delegation and credential file. Same-named resources on different sources have independent scheduling keys; same source and exact resource are serialized within each wave. Existing 32-node graph and four-wide execution bounds apply globally. Each response is verified by its own source receipt keys and labeled with the routed serverId. The invocation ledger includes source ID and audience, so the same logical read across two sources can be reserved independently while replay at either source remains fenced. All-member binding and earliest expiry protect recovery. Unknown remote effects are not replayed. Direct standalone remote calls cannot take over an admitted restricted task.
 
-Scope: restricted public reads; enterprise integration is described below. Positive multi-source HTTPS execution has not been verified. The route/scheduler test uses synthetic results; signed source fixtures exercise offline authority, discovery and gateway preparation, not remote transport. Registry drift fails closed, without fallback to a changed source set.
+Scope: restricted public reads; enterprise integration is described below. Controlled multi-source HTTPS integration is verified in 07C.7; third-party production systems remain a deployment-specific acceptance gate. Registry drift fails closed, without fallback to a changed source set.
 
 ## Federated enterprise assignments (07C.6B–D)
 
@@ -197,7 +197,26 @@ Federated work-verify, certification-context and certify take the same registry,
 
 The existing private dispatch profile format accepts a restricted federated run with these flags instead of standalone source flags. Enqueue and worker launch revalidate the full registry and assignment, and the existing durable queue, claim generations, process supervision, revocation, recovery and certificate-gated finalization apply without a separate dispatcher. Use the existing dispatch-enqueue, dispatch-once, dispatch-watch and dispatch-status interfaces. Keep the trusted manifest, work contract, signed authority, approvals and credentials available to the dedicated service account. A failed acceptance pauses the task; no automatic claim of completion from model output.
 
-Scope: two to four sources, public reads only, exact preauthorized approvals, trusted local state and Linux polling dispatch. Managed federation is verified with signed synthetic receipts, actual gateway admission and a real queue worker with no source access. Positive live signed multi-source HTTPS execution, distributed coordination and external approval/event ingress are separate production gates.
+Scope: two to four sources, public reads only, exact preauthorized approvals, trusted local state and Linux polling dispatch. In addition to earlier signed local fixtures, 07C.7 verifies the complete managed federation against actual loopback HTTPS sources. External production endpoints, real organizational identity/model providers, distributed coordination and external approval/event ingress remain separate deployment gates.
+
+## HTTPS production integration gate (07C.7)
+
+A federation member may additionally specify tlsCaFile and tlsCaDigest together. The path must be absolute and refer to a bounded regular non-symlink PEM file containing exactly one certificate; the digest is the lowercase SHA-256 of its exact bytes. The registry pin and aggregate manager assignment bind this configuration. The private CA replaces public trust roots for that source only. TLS certificate and hostname validation remain mandatory; no proxy, redirects, trust fallback or automatic request retries are enabled. Omit both fields to use the ordinary public root configuration. Protect the CA file and its parent directories against untrusted writers. A change in CA bytes requires a newly pinned manifest and new authority, not silent modification of a running assignment.
+
+Run the controlled integration gate on Linux with Rust, OpenSSL and local loopback networking:
+
+```bash
+cargo test --locked -p jani --test mcp_gateway live_tls_federation -- --nocapture
+cargo test --locked -p jani-store cold_ledger
+cargo test --locked --workspace --all-targets -- --test-threads=2
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+The HTTPS fixture creates separate ephemeral roots and leaf certificates for two loopback servers. Each server checks its own bearer, signed delegation, exact contract, operation, schema and request digest, then signs a fresh receipt with its own source key. The real CLI enqueues a managed assignment, discovers both catalogues over TLS, executes two approved reads via the durable dependency graph, independently revalidates retained evidence, and accepts a separate verifier's signed certificate. The controller then observes durable completed status. No model or source private signing material is passed to the CLI. The model is a deterministic local HTTP fixture, not an external model.
+
+Negative gates cover changed CA bytes, a valid pin of an incorrect TLS root, exchanged bearer values (fixture-only), tampered signed payload, unapproved remote tool advertisements, premature certification and actual dispatcher termination during an in-flight HTTPS read. Recovery must preserve the uncertain graph node and never repeat its call. The shared SQLite WAL preamble now retries only typed BUSY/LOCKED errors for bounded connection initialization; no effect or approval replay is added. Cold ledger concurrency checks all 64 distinct reservations (eight independent fresh ledgers, eight simultaneous writers each).
+
+Deployment-specific release checklist: run the same read-only workflow against the actual authorized source endpoints using the organization's signed policy, identities, credentials, source contracts and independent verifier. Record exact commit, source trust roots and receipt evidence, without credentials or private keys in the report. Verify service-account permissions, protected local state, key rotation/revocation, backups and restore, monitoring and kill switch, expected concurrency and capacity/SLOs, and real provider/model data governance. Do not treat this loopback test or a passing unit suite as approval for a deployment not tested. Distributed orchestration, write operations and interactive approval acquisition are outside the verified profile.
 
 ## Server implementer checklist
 1. Expose a fixed tools/call operation approved in the signed governance contract, with closed input schema and explicit read or prepare mode.

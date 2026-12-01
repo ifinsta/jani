@@ -148,6 +148,7 @@ pub struct FederationMemberBinding {
     pub delegation_set_digest: String,
     pub expires_at: u64,
     pub evidence_binding: Option<String>,
+    pub tls_ca: Option<(PathBuf, String)>,
 }
 
 #[derive(Clone)]
@@ -1879,15 +1880,9 @@ mod tests {
 
     fn temp_workspace(settings: Option<&str>) -> PathBuf {
         isolate();
-        let root = std::env::temp_dir().join(format!(
-            "jani-config-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join(".jani")).unwrap();
+        let root = std::env::temp_dir().join(crate::types::new_id("jani-config-settings"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join(".jani")).unwrap();
         if let Some(body) = settings {
             std::fs::write(root.join(".jani").join("settings.json"), body).unwrap();
         }
@@ -2079,12 +2074,8 @@ mod tests {
 
     fn temp_settings_file(name: &str, body: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "jani-config-{name}-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "{}.json",
+            crate::types::new_id(&format!("jani-config-{name}"))
         ));
         std::fs::write(&path, body).unwrap();
         path

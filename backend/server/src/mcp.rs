@@ -159,13 +159,34 @@ fn parse_reply(body: &str, mime: &str, rpc_id: &Value) -> JResult<Value> {
     matched.ok_or_else(|| "MCP_RPC_MISSING_FINAL_RESPONSE".into())
 }
 
-fn rpc_client() -> JResult<reqwest::Client> {
+pub(crate) fn pinned_tls_ca(path: &Path, pin: &str) -> JResult<reqwest::Certificate> {
+    let raw = read_file(path, 64 * 1024)?;
+    if sha256_hex(raw.as_bytes()) != pin {
+        return Err("MCP_TLS_CA_PIN_MISMATCH".into());
+    }
+    let mut certs =
+        reqwest::Certificate::from_pem_bundle(raw.as_bytes()).map_err(|_| "MCP_TLS_CA_INVALID")?;
+    if certs.len() != 1 {
+        return Err("MCP_TLS_CA_SINGLE_CERTIFICATE_REQUIRED".into());
+    }
+    Ok(certs.remove(0))
+}
+
+fn rpc_client(ca: Option<&(std::path::PathBuf, String)>) -> JResult<reqwest::Client> {
     // Never use caller-selected endpoints or cross-host redirects.
     // No automatic retries: a timeout after prepare is ambiguous.
-    crate::http::async_client_builder()
+    let mut builder = crate::http::async_client_builder()
         .no_proxy()
         .retry(reqwest::retry::never())
-        .timeout(RPC_TIMEOUT)
+        .timeout(RPC_TIMEOUT);
+    if let Some((path, pin)) = ca {
+        // An explicit root replaces public trust, never bypasses hostname or
+        // certificate verification. No fallback to the system roots.
+        builder = builder
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(pinned_tls_ca(path, pin)?);
+    }
+    builder
         .build()
         .map_err(|_| "MCP_HTTP_CLIENT_UNAVAILABLE".into())
 }
@@ -175,8 +196,9 @@ async fn send(
     grant: &Delegation,
     call: &jani_mcp::AuthorizedCall,
     token: &str,
+    ca: Option<&(std::path::PathBuf, String)>,
 ) -> JResult<Value> {
-    let client = rpc_client()?;
+    let client = rpc_client(ca)?;
     let rpc_id = json!(new_id("mcp-rpc"));
     let body = json!({
         "jsonrpc":"2.0","id":rpc_id,"method":"tools/call",
@@ -256,9 +278,10 @@ async fn live_catalogue<F: Future<Output = JResult<()>>>(
     grant: &Delegation,
     token: &str,
     mut candidates: Vec<DiscoveredCapability>,
+    ca: Option<&(std::path::PathBuf, String)>,
     mut check_authority: impl FnMut() -> F,
 ) -> JResult<Vec<DiscoveredCapability>> {
-    let client = rpc_client()?;
+    let client = rpc_client(ca)?;
     let digest = contract.digest()?;
     let mut cursor: Option<String> = None;
     let mut cursors = std::collections::BTreeSet::new();
@@ -775,6 +798,11 @@ async fn command_inner<F: Future<Output = JResult<()>>>(
                     &context.delegation,
                     &token,
                     capabilities,
+                    context
+                        .cfg
+                        .mcp_federation_member
+                        .as_ref()
+                        .and_then(|m| m.tls_ca.as_ref()),
                     check,
                 ),
             )
@@ -810,7 +838,17 @@ async fn command_inner<F: Future<Output = JResult<()>>>(
             context.check_async().await?;
             guard().await?;
             let response = {
-                let request = send(&context.contract, &context.delegation, &call, &token);
+                let request = send(
+                    &context.contract,
+                    &context.delegation,
+                    &call,
+                    &token,
+                    context
+                        .cfg
+                        .mcp_federation_member
+                        .as_ref()
+                        .and_then(|m| m.tls_ca.as_ref()),
+                );
                 tokio::pin!(request);
                 loop {
                     tokio::select! {
@@ -2308,16 +2346,25 @@ impl AgentCatalogue {
                 }
                 result
             });
-        if result.is_err() {
-            let _ = run_blocking(move || {
-                audit(
-                    &cfg,
-                    "mcp.agent.denied",
-                    false,
-                    "MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN",
-                )
-            })
-            .await;
+        if let Err(error) = &result {
+            // Preserve only bounded internal reason codes in the protected
+            // journal. Model-visible errors remain generic.
+            let code = if error == "database is locked" || error == "database table is locked" {
+                "MCP_STORAGE_BUSY".to_owned()
+            } else {
+                let prefix = error.split(':').next().unwrap_or_default();
+                if prefix.len() <= 96
+                    && !prefix.is_empty()
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    prefix.to_owned()
+                } else {
+                    "MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN".into()
+                }
+            };
+            let _ = run_blocking(move || audit(&cfg, "mcp.agent.denied", false, &code)).await;
         }
         result
     }
@@ -2684,7 +2731,7 @@ mod tests {
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
-        let client = rpc_client().unwrap();
+        let client = rpc_client(None).unwrap();
         let jobs = (0..AGENT_WAVE_WIDTH)
             .map(|index| BatchJob {
                 index,
@@ -3559,6 +3606,7 @@ mod tests {
             &grant,
             "fixture-token",
             candidates,
+            None,
             || std::future::ready(Ok(())),
         ))
         .unwrap();
@@ -3623,6 +3671,7 @@ mod tests {
                 &grant,
                 "fixture-token",
                 candidates,
+                None,
                 || std::future::ready(Ok(())),
             ));
             server.join().unwrap();
@@ -3642,6 +3691,7 @@ mod tests {
             &grant,
             "fixture-token",
             candidates,
+            None,
             || {
                 std::future::ready({
                     checks += 1;
@@ -3696,6 +3746,7 @@ mod tests {
                 &grant,
                 "fixture-token",
                 candidates,
+                None,
                 || std::future::ready(Ok(())),
             ));
             server.join().unwrap();

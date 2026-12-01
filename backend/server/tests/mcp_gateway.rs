@@ -7,6 +7,12 @@ use jani_mcp::{Delegation, McpContract, Mode, Operation, Server, Signature, PROT
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+#[cfg(target_os = "linux")]
+#[path = "mcp_gateway/live.rs"]
+mod live;
+#[cfg(target_os = "linux")]
+#[path = "support/mcp_tls.rs"]
+mod mcp_tls;
 mod support;
 
 fn key(seed: u8, label: &str) -> String {
@@ -35,15 +41,8 @@ fn resign_delegation(grant: &mut Delegation) {
     ));
 }
 fn dir() -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "jani-mcp-contract-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).unwrap();
+    let root = std::env::temp_dir().join(jani_core::types::new_id("jani-mcp-contract"));
+    fs::create_dir(&root).unwrap();
     root
 }
 #[test]

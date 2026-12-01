@@ -251,6 +251,43 @@ impl Ledger {
 mod tests {
     use super::*;
     #[test]
+    fn cold_ledger_concurrent_initialization_preserves_all_distinct_reservations() {
+        for round in 0..8 {
+            let dir = crate::test_temp_dir(&format!("jani-mcp-cold-{round}"));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let mut threads = Vec::new();
+            for i in 0..8 {
+                let dir = dir.clone();
+                let barrier = barrier.clone();
+                threads.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut ledger = Ledger::open(&dir)?;
+                    ledger.reserve_approved(
+                        &format!("{i:064x}"),
+                        &"a".repeat(64),
+                        "tenant",
+                        &format!("nonce-{i}"),
+                        &serde_json::json!({}),
+                        now() + 60,
+                    )
+                }));
+            }
+            for thread in threads {
+                thread.join().unwrap().unwrap();
+            }
+            let ledger = Ledger::open(&dir).unwrap();
+            for i in 0..8 {
+                assert_eq!(
+                    ledger.status(&format!("{i:064x}")).unwrap().as_deref(),
+                    Some("uncertain")
+                );
+            }
+            drop(ledger);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
     fn approved_reservation_is_single_use_atomic_across_concurrent_writers() {
         let dir = crate::test_temp_dir("jani-mcp-approval-race");
         drop(Ledger::open(&dir).unwrap());
