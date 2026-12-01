@@ -477,6 +477,32 @@ pub fn discover(
     Ok(entries)
 }
 
+/// The initial model-facing profile never grants prepare, commit or nonpublic
+/// operations, even when a delegation has a narrower classification ceiling.
+impl Operation {
+    pub fn is_public_read(&self) -> bool {
+        self.mode == Mode::Read
+            && self.max_request_classification == Classification::Public
+            && self.max_response_classification == Classification::Public
+    }
+}
+
+/// Discovery only. Actual invocation must revalidate authority and arguments.
+pub fn discover_public_read_agent(
+    contract: &McpContract,
+    delegation: &Delegation,
+    context: &Context<'_>,
+    mut permits: impl FnMut(&str, Mode, &str) -> bool,
+) -> Result<Vec<DiscoveredCapability>, String> {
+    discover(contract, delegation, context, |name, mode, resource| {
+        contract
+            .operations
+            .get(name)
+            .is_some_and(Operation::is_public_read)
+            && permits(name, mode, resource)
+    })
+}
+
 /// Only exact resources are supported in v1; wildcard authorization belongs to
 /// a future, independently evaluated resource authorization service.
 pub fn authorize(
@@ -1218,6 +1244,75 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn public_agent_discovery_excludes_nonpublic_and_mutating_operations() {
+        let (mut contract, mut grant) = sample();
+        for spec in contract.operations.values_mut() {
+            spec.max_request_classification = Classification::Public;
+            spec.max_response_classification = Classification::Public;
+        }
+        grant.operations.push("records.update".into());
+        grant.roles.push("admin".into());
+        grant.entitlements.push("records.update".into());
+        resign_contract(&mut contract);
+        resign_delegation(&mut grant);
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let context = ctx(&c, &d);
+        let entries = discover_public_read_agent(&contract, &grant, &context, |name, mode, _| {
+            assert_eq!(mode, Mode::Read);
+            assert_eq!(name, "organization.news.read");
+            true
+        })
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].operation, "organization.news.read");
+        assert!(
+            discover_public_read_agent(&contract, &grant, &context, |_, _, _| false)
+                .unwrap()
+                .is_empty()
+        );
+        grant.max_classification = Classification::Public;
+        resign_delegation(&mut grant);
+        for (request, response) in [
+            (Classification::Internal, Classification::Public),
+            (Classification::Public, Classification::Internal),
+        ] {
+            let spec = contract
+                .operations
+                .get_mut("organization.news.read")
+                .unwrap();
+            spec.max_request_classification = request;
+            spec.max_response_classification = response;
+            resign_contract(&mut contract);
+            assert!(
+                discover_public_read_agent(&contract, &grant, &context, |_, _, _| true)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn public_agent_discovery_requires_current_signed_authority() {
+        let (mut contract, mut grant) = sample();
+        let spec = contract
+            .operations
+            .get_mut("organization.news.read")
+            .unwrap();
+        spec.max_request_classification = Classification::Public;
+        spec.max_response_classification = Classification::Public;
+        resign_contract(&mut contract);
+        let c = trust(0x11, "contract");
+        let d = trust(0x22, "authorization");
+        let mut context = ctx(&c, &d);
+        context.now = grant.expires_at;
+        assert!(discover_public_read_agent(&contract, &grant, &context, |_, _, _| true).is_err());
+        context = ctx(&c, &d);
+        grant.resources.push("tampered".into());
+        assert!(discover_public_read_agent(&contract, &grant, &context, |_, _, _| true).is_err());
     }
 
     #[test]

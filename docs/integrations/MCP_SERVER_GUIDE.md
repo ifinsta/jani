@@ -26,6 +26,12 @@ Use `jani mcp discover-live` with the same signed identity, contract, delegation
 
 Jani intersects the remote names with locally permitted signed operations and requires exact signed input schema equality for candidates. Unknown names and remote descriptions never become capabilities. Duplicate names, schema drift, repeated cursors, malformed response and exceeded limits fail closed. Limits: eight pages, 512 names, 1 MiB per response, 1,024-byte cursors, 30-second overall deadline. A successful listing is advisory availability, not execution authority. The client does not yet negotiate stateful MCP sessions or automatically expose remote tools to the model.
 
+## Restricted agent gateway profile
+
+Use `jani mcp discover-agent` or `jani mcp discover-agent-live` to restrict discovery to operations whose signed request and response ceilings are both PUBLIC and whose mode is read. An explicitly public organizational source floor is also required. No prepare, user commit or nonpublic operation is exposed by this profile. Use `jani mcp call-agent OP RESOURCE` with the same trusted task identity and policy, exact arguments, token, and both catalogue digests. Invocation independently revalidates the signed inputs and policy, checks public arguments and releases only verified public responses. Version pins do not attest remote availability; the live catalogue is advisory.
+
+These commands are operator-facing building blocks, not an autonomous model dispatch loop. Do not grant a model shell access or expose the unrestricted MCP CLI to it. The model-facing registry, task-fenced asynchronous in-memory dispatch, and external HTTPS verification remain separate acceptance gates.
+
 ## Server implementer checklist
 1. Expose a fixed tools/call operation approved in the signed governance contract, with closed input schema and explicit read or prepare mode.
 2. Independently verify bearer token issuer/audience/scopes, current source principal rights, field/row filters and exact resource binding.
