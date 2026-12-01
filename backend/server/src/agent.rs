@@ -84,10 +84,8 @@ async fn mcp_task_guard(
     check()?;
     let state_dir = cfg.state_dir.clone();
     let tenant = meta.identity.tenant.clone();
-    let manager = cfg
-        .mcp_assignment_path
-        .as_ref()
-        .map(|_| (cfg.clone(), meta.identity.clone()));
+    let manager = (cfg.mcp_assignment_path.is_some() || cfg.mcp_federation_path.is_some())
+        .then(|| (cfg.clone(), meta.identity.clone()));
     crate::async_store::run_blocking(move || {
         if let Some((cfg, identity)) = manager {
             let engine = PolicyEngine::load(&cfg)?;
@@ -833,8 +831,24 @@ Discovered skill names: {skills}{memory}"#,
         mcp_cfg.mcp_session_binding = self.mcp_binding.clone();
         let catalogue = if cfg.mcp_agent_only {
             let _permit = crate::broker::admit(cancelled, run_meta.authority).await?;
+            let discovery_cost = if cfg.mcp_federation_path.is_some() {
+                let owned = mcp_cfg.clone();
+                crate::async_store::run_blocking(move || {
+                    let who = identity::load(&owned)?;
+                    let policy = PolicyEngine::load(&owned)?;
+                    let registry = crate::mcp_federation::load(&owned, &who, &policy)?;
+                    if owned.mcp_session_binding.as_deref() != Some(registry.binding.as_str()) {
+                        return Err("MCP_FEDERATION_BINDING_MISMATCH".into());
+                    }
+                    Ok(registry.sources.len() as u32)
+                })
+                .await?
+            } else {
+                1
+            };
             self.budget =
-                crate::async_store::run_blocking(self.budget.tool_reservation_job(1)).await?;
+                crate::async_store::run_blocking(self.budget.tool_reservation_job(discovery_cost))
+                    .await?;
             Some(
                 crate::mcp::AgentCatalogue::discover(&mcp_cfg, &self.governance, || async {
                     mcp_task_guard(
@@ -960,7 +974,7 @@ Discovered skill names: {skills}{memory}"#,
             if let Some(registry) = &catalogue {
                 registry.require_current()?;
             }
-            if cfg.mcp_assignment_path.is_some() {
+            if cfg.mcp_assignment_path.is_some() || cfg.mcp_federation_path.is_some() {
                 mcp_task_guard(
                     &mcp_cfg,
                     &tasks,
@@ -1012,7 +1026,7 @@ Discovered skill names: {skills}{memory}"#,
             if let Some(registry) = &catalogue {
                 registry.require_current()?;
             }
-            if cfg.mcp_assignment_path.is_some() {
+            if cfg.mcp_assignment_path.is_some() || cfg.mcp_federation_path.is_some() {
                 mcp_task_guard(
                     &mcp_cfg,
                     &tasks,
@@ -1118,7 +1132,7 @@ Discovered skill names: {skills}{memory}"#,
                 tokio::task::block_in_place(|| {
                     ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                 })?;
-                if cfg.mcp_assignment_path.is_some() {
+                if cfg.mcp_assignment_path.is_some() || cfg.mcp_federation_path.is_some() {
                     mcp_task_guard(
                         &mcp_cfg,
                         &tasks,
@@ -1507,7 +1521,7 @@ Discovered skill names: {skills}{memory}"#,
         tokio::task::block_in_place(|| {
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
-        if cfg.mcp_assignment_path.is_some() {
+        if cfg.mcp_assignment_path.is_some() || cfg.mcp_federation_path.is_some() {
             mcp_task_guard(
                 &mcp_cfg,
                 &tasks,
@@ -1527,7 +1541,7 @@ Discovered skill names: {skills}{memory}"#,
         tokio::task::block_in_place(|| {
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
-        if cfg.mcp_assignment_path.is_some() {
+        if cfg.mcp_assignment_path.is_some() || cfg.mcp_federation_path.is_some() {
             mcp_task_guard(
                 &mcp_cfg,
                 &tasks,
