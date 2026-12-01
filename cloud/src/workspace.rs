@@ -18,7 +18,7 @@ use crate::egress::{self, Allow, Rule};
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -67,6 +67,7 @@ pub struct Settings {
     /// A Jani settings file for every workspace (permission rules, model profiles).
     pub settings_file: Option<PathBuf>,
     pub max_active: usize,
+    pub max_waiting: usize,
     pub idle_ttl: Duration,
     pub sandbox: Sandbox,
     pub uid_base: Option<u32>,
@@ -92,6 +93,7 @@ pub struct Plan {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Capacity,
+    Queued { position: usize },
     OverQuota { used_mb: u64, limit_mb: u64 },
     Start(String),
 }
@@ -100,6 +102,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Capacity => f.write_str("all workspaces are busy; try again shortly"),
+            Failure::Queued { position } => write!(f, "workspace queued at position {position}"),
             Failure::OverQuota { used_mb, limit_mb } => write!(
                 f,
                 "workspace storage {used_mb} MB is over its {limit_mb} MB limit"
@@ -138,10 +141,53 @@ impl Running {
     }
 }
 
+// Admission is in-memory, bounded and demand-driven. A waiting entry holds no
+// request body, execution authority or process; only its pseudonymous key.
+const QUEUE_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+struct AdmissionQueue {
+    waiting: VecDeque<(String, Instant)>,
+}
+
+impl AdmissionQueue {
+    fn remove(&mut self, key: &str) {
+        self.waiting.retain(|(waiting, _)| waiting != key);
+    }
+
+    fn admit(
+        &mut self,
+        key: &str,
+        available: bool,
+        max_waiting: usize,
+        now: Instant,
+    ) -> Result<(), Failure> {
+        self.waiting
+            .retain(|(_, seen)| now.saturating_duration_since(*seen) < QUEUE_TTL);
+        if available && self.waiting.front().is_none_or(|(first, _)| first == key) {
+            self.remove(key);
+            return Ok(());
+        }
+        if let Some(index) = self.waiting.iter().position(|(waiting, _)| waiting == key) {
+            self.waiting[index].1 = now;
+            return Err(Failure::Queued { position: index + 1 });
+        }
+        if self.waiting.len() >= max_waiting {
+            return Err(Failure::Capacity);
+        }
+        self.waiting.push_back((key.to_owned(), now));
+        Err(Failure::Queued {
+            position: self.waiting.len(),
+        })
+    }
+}
+
 pub struct Manager {
     settings: Settings,
     plan: Plan,
     running: Mutex<HashMap<String, Running>>,
+    // Lock order when both are needed: running, then admission.
+    admission: Mutex<AdmissionQueue>,
     over_quota: Mutex<HashSet<String>>,
     halted: AtomicBool,
 }
@@ -454,6 +500,7 @@ impl Manager {
             settings,
             plan,
             running: Mutex::new(HashMap::new()),
+            admission: Mutex::new(AdmissionQueue::default()),
             over_quota: Mutex::new(HashSet::new()),
             halted: AtomicBool::new(false),
         })
@@ -506,6 +553,7 @@ impl Manager {
                     let _ = std::fs::remove_file(&marker);
                 } else {
                     over.insert(key.clone());
+                    self.admission.lock().await.remove(&key);
                     return Err(Failure::OverQuota {
                         used_mb: used / (1024 * 1024),
                         limit_mb: limit / (1024 * 1024),
@@ -521,6 +569,7 @@ impl Manager {
             match entry.child.try_wait() {
                 Ok(None) => {
                     entry.last_used = Instant::now();
+                    self.admission.lock().await.remove(&key);
                     return Ok(entry.endpoint.clone());
                 }
                 _ => {
@@ -531,9 +580,12 @@ impl Manager {
                 }
             }
         }
-        if running.len() >= self.settings.max_active {
-            return Err(Failure::Capacity);
-        }
+        self.admission.lock().await.admit(
+            &key,
+            running.len() < self.settings.max_active,
+            self.settings.max_waiting,
+            Instant::now(),
+        )?;
         let started = self
             .spawn(&key)
             .await
@@ -551,7 +603,9 @@ impl Manager {
     /// Stop a person's workspace now (sign-out). Their files and journal stay.
     pub async fn stop(&self, sub: &str) -> bool {
         let key = user_key(sub);
-        match self.running.lock().await.remove(&key) {
+        let mut running = self.running.lock().await;
+        self.admission.lock().await.remove(&key);
+        match running.remove(&key) {
             Some(mut entry) => {
                 entry.shutdown();
                 let _ = entry.child.wait().await;
@@ -577,6 +631,7 @@ impl Manager {
     pub async fn halt_and_stop(&self) -> (usize, usize) {
         self.halt();
         let mut running = self.running.lock().await;
+        self.admission.lock().await.waiting.clear();
         let mut stopped = 0;
         let mut failed = 0;
         let keys: Vec<_> = running.keys().cloned().collect();
@@ -601,6 +656,7 @@ impl Manager {
     /// Stop every workspace. Used on shutdown.
     pub async fn stop_all(&self) -> usize {
         let mut running = self.running.lock().await;
+        self.admission.lock().await.waiting.clear();
         let n = running.len();
         for (_, mut entry) in running.drain() {
             entry.shutdown();
@@ -1175,6 +1231,7 @@ mod tests {
             template: None,
             settings_file: None,
             max_active: 2,
+            max_waiting: 0,
             idle_ttl: Duration::from_secs(60),
             sandbox: Sandbox::Off,
             uid_base: None,
@@ -1184,6 +1241,50 @@ mod tests {
             quotas: cgroup::Mode::Auto,
             disk_check: Duration::from_secs(10),
         }
+    }
+
+    #[test]
+    fn admission_is_fifo_bounded_and_deduplicated() {
+        let mut q = AdmissionQueue::default();
+        let now = Instant::now();
+        assert_eq!(q.admit("a", false, 0, now), Err(Failure::Capacity));
+        assert_eq!(
+            q.admit("a", false, 2, now),
+            Err(Failure::Queued { position: 1 })
+        );
+        assert_eq!(
+            q.admit("b", false, 2, now),
+            Err(Failure::Queued { position: 2 })
+        );
+        assert_eq!(
+            q.admit("a", false, 2, now),
+            Err(Failure::Queued { position: 1 })
+        );
+        assert_eq!(q.admit("c", true, 2, now), Err(Failure::Capacity));
+        assert_eq!(
+            q.admit("b", true, 2, now),
+            Err(Failure::Queued { position: 2 })
+        );
+        assert_eq!(q.admit("a", true, 2, now), Ok(()));
+        assert_eq!(q.admit("b", true, 2, now), Ok(()));
+        assert!(q.waiting.is_empty());
+    }
+
+    #[test]
+    fn admission_expires_inactive_entries_and_cancels_on_stop() {
+        let mut q = AdmissionQueue::default();
+        let now = Instant::now();
+        assert!(q.admit("a", false, 2, now).is_err());
+        assert!(q.admit("b", false, 2, now).is_err());
+        let later = now + Duration::from_secs(60);
+        assert_eq!(
+            q.admit("b", false, 2, later),
+            Err(Failure::Queued { position: 2 })
+        );
+        assert_eq!(q.admit("b", true, 2, now + QUEUE_TTL), Ok(()));
+        assert!(q.admit("c", false, 2, later + QUEUE_TTL).is_err());
+        q.remove("c");
+        assert_eq!(q.admit("d", true, 2, later + QUEUE_TTL), Ok(()));
     }
 
     #[test]
