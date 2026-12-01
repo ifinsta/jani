@@ -93,7 +93,7 @@ fn json_file(path: &Path, limit: u64) -> JResult<Value> {
     serde_json::from_str(&read_file(path, limit)?).map_err(|_| "MCP_INVALID_JSON".into())
 }
 
-fn audit(cfg: &Config, action: &str, allowed: bool, code: &str) -> JResult<()> {
+pub(crate) fn audit(cfg: &Config, action: &str, allowed: bool, code: &str) -> JResult<()> {
     // Only non-sensitive codes and digests are journaled, never request bodies,
     // role credentials, bearer tokens or MCP response contents.
     let mut journal = Journal::open_with_anchor(&cfg.state_dir, cfg.audit_anchor.as_deref())?;
@@ -497,7 +497,7 @@ fn require_live_authority(
     Ok(())
 }
 
-fn binding_digest(
+pub(crate) fn binding_digest(
     cfg: &Config,
     who: &identity::VerifiedIdentity,
     policy: &PolicyEngine,
@@ -523,7 +523,11 @@ fn binding_digest(
     });
     let work = crate::mcp_work::Scope::load(cfg, who)?;
     if let Some(scope) = work.as_ref() {
-        scope.validate_source(contract, grant)?;
+        if cfg.mcp_federation_member.is_some() {
+            scope.validate_member(contract, grant, true)?;
+        } else {
+            scope.validate_source(contract, grant)?;
+        }
         value["workContractDigest"] = json!(scope.digest);
     }
     if let Some(assignment) = crate::mcp_manager::verify(
@@ -557,6 +561,15 @@ pub(crate) fn verified_source(
     who: &identity::VerifiedIdentity,
     policy: &PolicyEngine,
 ) -> JResult<(McpContract, Delegation, String)> {
+    let (contract, grant) = read_verified_source(cfg, who)?;
+    let binding = binding_digest(cfg, who, policy, &contract, &grant)?;
+    Ok((contract, grant, binding))
+}
+
+pub(crate) fn read_verified_source(
+    cfg: &Config,
+    who: &identity::VerifiedIdentity,
+) -> JResult<(McpContract, Delegation)> {
     let contract: McpContract = serde_json::from_value(json_file(
         cfg.mcp_contract_path.as_deref().ok_or("CONTRACT_MISSING")?,
         MAX_JSON,
@@ -597,8 +610,7 @@ pub(crate) fn verified_source(
     {
         return Err("MCP_DELEGATION_VERSION_MISMATCH".into());
     }
-    let binding = binding_digest(cfg, who, policy, &contract, &grant)?;
-    Ok((contract, grant, binding))
+    Ok((contract, grant))
 }
 
 fn enforce_session_binding(
@@ -630,16 +642,18 @@ fn invocation_key(contract: &McpContract, call: &jani_mcp::AuthorizedCall) -> JR
 pub(crate) async fn verify_work_acceptance(cfg: &Config) -> JResult<Value> {
     let mut cfg = cfg.clone();
     cfg.sub = Some("work-verify".into());
+    if cfg.mcp_federation_path.is_some() {
+        return run_blocking(move || crate::mcp_federation::inspect(&cfg)).await;
+    }
     command_inner(&cfg, None, || std::future::ready(Ok(()))).await
 }
 
 pub fn command(cfg: &Config) -> JResult<Value> {
-    if cfg.mcp_federation_path.is_some() {
-        return crate::mcp_federation::inspect(cfg);
-    }
-
-    let result =
-        crate::http::legacy_block_on(command_inner(cfg, None, || std::future::ready(Ok(()))));
+    let result = if cfg.mcp_federation_path.is_some() {
+        crate::mcp_federation::inspect(cfg)
+    } else {
+        crate::http::legacy_block_on(command_inner(cfg, None, || std::future::ready(Ok(()))))
+    };
     if let Err(error) = &result {
         // Denials are best-effort audited; an unverified request never reaches the network.
         let code = error.split(':').next().unwrap_or("MCP_DENIED");
@@ -669,7 +683,11 @@ impl LiveContext {
         if self.cfg.mcp_work_contract_digest.is_some() {
             let scope = crate::mcp_work::Scope::load(&self.cfg, &self.identity)?
                 .ok_or("MCP_WORK_CONTRACT_REQUIRED")?;
-            scope.validate_source(&self.contract, &self.delegation)?;
+            scope.validate_member(
+                &self.contract,
+                &self.delegation,
+                self.cfg.mcp_federation_member.is_some(),
+            )?;
         }
         if self.cfg.mcp_assignment_path.is_some() {
             let engine = PolicyEngine::load(&self.cfg)?;
@@ -831,11 +849,11 @@ async fn command_inner<F: Future<Output = JResult<()>>>(
                 // connection or lock survives a network await.
                 let mut ledger = jani_store::mcp_ledger::Ledger::open(&context.cfg.state_dir)?;
                 if context.cfg.mcp_work_contract_digest.is_some() {
-                    let binding = context
-                        .cfg
-                        .mcp_session_binding
-                        .as_deref()
-                        .ok_or("MCP_WORK_SESSION_BINDING_REQUIRED")?;
+                    let binding = match context.cfg.mcp_federation_member.as_ref() {
+                        Some(member) => member.evidence_binding.as_deref(),
+                        None => context.cfg.mcp_session_binding.as_deref(),
+                    }
+                    .ok_or("MCP_WORK_SESSION_BINDING_REQUIRED")?;
                     let evidence_response = json!({"jsonrpc":"2.0","result":response["result"]});
                     ledger.verified_work(
                         &effect_key,
@@ -968,7 +986,7 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         None
     };
     if let Some(scope) = work.as_ref() {
-        scope.validate_source(&contract, &delegation)?;
+        scope.validate_member(&contract, &delegation, cfg.mcp_federation_member.is_some())?;
         if !matches!(
             sub,
             "discover-agent"
@@ -986,6 +1004,9 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
         }
     }
     if matches!(sub, "work-verify" | "certification-context" | "certify") {
+        if cfg.mcp_federation_member.is_some() {
+            return Err("MCP_FEDERATION_AGGREGATE_VERIFICATION_REQUIRED".into());
+        }
         require_live_authority(cfg, &identity, &delegation)?;
         let scope = work.as_ref().ok_or("MCP_WORK_CONTRACT_REQUIRED")?;
         let engine = PolicyEngine::load(cfg)?;
