@@ -17,6 +17,7 @@ mod http;
 mod lab;
 mod mcp;
 mod mcp_certification;
+mod mcp_dispatch;
 mod mcp_manager;
 mod mcp_read_approval;
 mod mcp_supervisor;
@@ -77,6 +78,9 @@ fn run() -> JResult<()> {
     }
     if cfg.command == "lab" {
         return print_json(&lab::command(&cfg)?);
+    }
+    if cfg.command == "mcp" && cfg.mcp_dispatch_dir.is_some() {
+        return mcp_dispatch::run(&cfg);
     }
     if cfg.command == "mcp" {
         let result = mcp::command(&cfg)?;

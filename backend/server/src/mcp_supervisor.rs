@@ -25,7 +25,7 @@ pub(crate) fn require_expected_binding(binding: &str) -> JResult<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn lock(cfg: &Config, kind: &str) -> JResult<File> {
+pub(crate) fn lock(cfg: &Config, kind: &str) -> JResult<File> {
     use std::fs::{self, DirBuilder, OpenOptions, TryLockError};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     let task = cfg
@@ -154,6 +154,7 @@ pub(crate) fn run(cfg: &Config) -> JResult<()> {
     use std::process::Command;
     let (initial, resume) = child_args(cfg, std::env::args().skip(1).collect())?;
     let (who, binding) = authority(cfg)?;
+    require_expected_binding(&binding)?;
     let task = cfg
         .task_id
         .as_deref()

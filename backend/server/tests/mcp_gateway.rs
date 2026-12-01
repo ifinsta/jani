@@ -1268,6 +1268,328 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         "completed"
     );
 
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let profile_dir = root.join("dispatch-profiles");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&profile_dir)
+            .unwrap();
+        let queue_state = root.join("dispatch-state");
+        let queued_provider = support::provider::start(vec![support::provider::say(
+            "Model claims success; no receipts.",
+        )]);
+        let mut command = assigned("run", &queued_provider.base);
+        command.args([
+            "--state-dir",
+            queue_state.to_str().unwrap(),
+            "--api-base",
+            &queued_provider.base,
+            "--model",
+            "fixture",
+        ]);
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect();
+        let raw = serde_json::to_vec(&json!({"args":args})).unwrap();
+        let profile = profile_dir.join("job.json");
+        fs::write(&profile, &raw).unwrap();
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+        let controller = |sub: &str| {
+            let mut cmd = support::jani();
+            cmd.args([
+                "mcp",
+                sub,
+                "--tenant",
+                "org-1",
+                "--repo",
+                root.to_str().unwrap(),
+                "--state-dir",
+                queue_state.to_str().unwrap(),
+                "--mcp-dispatch-dir",
+                profile_dir.to_str().unwrap(),
+            ])
+            .env("JANI_API_KEY", "fixture-key")
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("JANI_MODE")
+            .env_remove("JANI_POLICY");
+            cmd
+        };
+        let result = controller("dispatch-enqueue").arg("job").output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["enqueued"],
+            true
+        );
+        let result = controller("dispatch-enqueue").arg("job").output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["enqueued"],
+            false
+        );
+        assert!(queued_provider.requests.lock().unwrap().is_empty());
+        let denied = command.output().unwrap();
+        assert!(!denied.status.success());
+        assert!(String::from_utf8_lossy(&denied.stderr)
+            .contains("MCP_DISPATCH_CLAIM_REQUIRED_OR_STALE"));
+        let a = controller("dispatch-once")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let b = controller("dispatch-once").output().unwrap();
+        assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+        let result = a.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let store = jani_store::tasks::TaskStore::open(&queue_state).unwrap();
+        let item = store
+            .list_mcp_dispatch("org-1", false)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(item.status, "paused");
+        assert_eq!(item.attempt, 1);
+        assert_eq!(queued_provider.requests.lock().unwrap().len(), 1);
+        assert_eq!(
+            store.load("org-1", "task-1").unwrap().unwrap().status,
+            "paused"
+        );
+        let result = controller("dispatch-status").output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(value["items"][0]["status"], "paused");
+        assert!(!String::from_utf8_lossy(&result.stdout).contains("Original recovery task"));
+        let idle = controller("dispatch-once").output().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&idle.stdout).unwrap()["status"],
+            "idle"
+        );
+        drop(store);
+        // Profile byte drift is quarantined before model inference.
+        let drift_state = root.join("dispatch-drift-state");
+        let mut drift = assigned("run", &queued_provider.base);
+        drift.args([
+            "--state-dir",
+            drift_state.to_str().unwrap(),
+            "--api-base",
+            &queued_provider.base,
+            "--model",
+            "fixture",
+        ]);
+        let args: Vec<String> = drift
+            .get_args()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect();
+        let profile_raw = serde_json::to_vec(&json!({"args":args})).unwrap();
+        fs::write(&profile, &profile_raw).unwrap();
+        let drift_controller = |sub: &str| {
+            let mut cmd = controller(sub);
+            cmd.args(["--state-dir", drift_state.to_str().unwrap()]);
+            cmd
+        };
+        assert!(drift_controller("dispatch-enqueue")
+            .arg("job")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let mut altered = profile_raw;
+        altered.push(b' ');
+        fs::write(&profile, &altered).unwrap();
+        let result = drift_controller("dispatch-once").output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["status"],
+            "reconciliation_required"
+        );
+        assert_eq!(queued_provider.requests.lock().unwrap().len(), 1);
+
+        // Kill the dispatch controller during a real child process's model
+        // request. Parent-death fencing must release both worker locks.
+        let recovery_state = root.join("dispatch-crash-state");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut run = assigned("run", &base);
+        run.args([
+            "--state-dir",
+            recovery_state.to_str().unwrap(),
+            "--api-base",
+            &base,
+            "--model",
+            "fixture",
+        ]);
+        let args: Vec<String> = run
+            .get_args()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect();
+        fs::write(&profile, serde_json::to_vec(&json!({"args":args})).unwrap()).unwrap();
+        let recover_controller = |sub: &str| {
+            let mut cmd = controller(sub);
+            cmd.args(["--state-dir", recovery_state.to_str().unwrap()]);
+            cmd
+        };
+        assert!(recover_controller("dispatch-enqueue")
+            .arg("job")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let mut first = recover_controller("dispatch-once")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let first_socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline || first.try_wait().unwrap().is_some()
+                    {
+                        let _ = first.kill();
+                        let _ = first.wait();
+                        panic!("dispatch did not enter inference");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        first.kill().unwrap();
+        assert!(!first.wait().unwrap().success());
+        drop(first_socket);
+        let store = jani_store::tasks::TaskStore::open(&recovery_state).unwrap();
+        let item = store
+            .list_mcp_dispatch("org-1", true)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(item.status, "running");
+        assert_eq!(item.attempt, 1);
+        assert_eq!(store.load("org-1", "task-1").unwrap().unwrap().epoch, 1);
+        drop(store);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let (mut second, mut socket) = loop {
+            let mut child = recover_controller("dispatch-once")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let connection = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break Some(socket),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if child.try_wait().unwrap().is_some() {
+                            break None;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("dispatch recovery did not resume inference");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            if let Some(socket) = connection {
+                break (child, socket);
+            }
+            let result = child.wait_with_output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&result.stdout).unwrap()["status"],
+                "idle"
+            );
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains("Original recovery task: read public data.")
+        );
+        let reply =
+            support::provider::say("Resumed, but no source acceptance evidence.").to_string();
+        write!(socket,"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",reply.len()).unwrap();
+        drop(socket);
+        drop(reader);
+        loop {
+            if second.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = second.kill();
+                let _ = second.wait();
+                panic!("recovered dispatch did not terminate");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let result = second.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["status"],
+            "paused"
+        );
+        let store = jani_store::tasks::TaskStore::open(&recovery_state).unwrap();
+        let item = store
+            .list_mcp_dispatch("org-1", false)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(item.attempt, 2);
+        assert_eq!(item.status, "paused");
+        assert_eq!(store.load("org-1", "task-1").unwrap().unwrap().epoch, 2);
+    }
+
     fs::remove_dir_all(root).unwrap();
 }
 

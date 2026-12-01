@@ -384,6 +384,11 @@ impl Session {
                 .or_else(|| cfg.task_id.clone())
                 .unwrap_or_else(|| new_id("task")),
         };
+        tasks.check_mcp_dispatch_claim(
+            &identity.tenant,
+            &task_id,
+            crate::mcp_dispatch::expected_attempt()?,
+        )?;
         let restricted = tasks.is_restricted_mcp(&identity.tenant, &task_id)?;
         let mcp_binding = if cfg.mcp_agent_only {
             let binding = crate::mcp::recovery_binding(cfg, &identity, &policy)?;
@@ -410,7 +415,7 @@ impl Session {
                 )?;
             }
             Some(
-                tasks.claim_restricted_mcp_expected(
+                tasks.claim_restricted_mcp_dispatched(
                     &identity.tenant,
                     &task_id,
                     &identity.principal,
@@ -420,6 +425,7 @@ impl Session {
                         .as_deref()
                         .ok_or("MCP_RECOVERY_BINDING_MISSING")?,
                     crate::mcp_supervisor::expected_epoch()?,
+                    crate::mcp_dispatch::expected_attempt()?,
                 )?,
             )
         } else {
@@ -570,7 +576,7 @@ Discovered skill names: {skills}{memory}"#,
                 let msgs = vec![system];
                 let checkpoint = crate::data::redact_checkpoint_messages(&msgs);
                 if cfg.mcp_agent_only {
-                    tasks.start_restricted_mcp_assigned(
+                    tasks.start_restricted_mcp_dispatched(
                         &TaskCheckpoint {
                             tenant: identity.tenant.clone(),
                             task_id: task_id.clone(),
@@ -587,6 +593,7 @@ Discovered skill names: {skills}{memory}"#,
                         admission
                             .as_ref()
                             .map(|(digest, nonce, _)| (digest.as_str(), nonce.as_str())),
+                        crate::mcp_dispatch::expected_attempt()?,
                     )?;
                 } else if let SessionStart::Dispatch(delivery_key) = start {
                     tasks.start_dispatch_session(

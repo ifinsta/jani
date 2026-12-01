@@ -35,7 +35,7 @@ const MAX_LIST_PAGES: usize = 8;
 const MAX_LIST_TOOLS: usize = 512;
 const MAX_CURSOR_BYTES: usize = 1024;
 
-fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
+pub(crate) fn read_bounded(path: &Path, limit: u64, secret: bool) -> JResult<String> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
