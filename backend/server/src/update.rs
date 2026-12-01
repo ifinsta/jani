@@ -245,7 +245,7 @@ impl Manifest {
         .map_err(|error| format!("release manifest signature at {url} is invalid: {error}"))
     }
 
-    fn trusted_artifact(&self, cfg: &Config, tag: &str, context: &str) -> JResult<Artifact> {
+    fn verified_artifact(&self, cfg: &Config, tag: &str, context: &str) -> JResult<Artifact> {
         let (platform, target) = host_platform()?;
         validate_manifest(self, platform, target, tag, context)?;
         self.verify(&cfg.update_keys, &cfg.revoked_keys, context)?;
@@ -421,7 +421,7 @@ fn fetch_release(source: &str, cfg: &Config) -> JResult<Release> {
         channel.latest
     );
     let manifest: Manifest = origin.get_json(&manifest_url)?;
-    let artifact = manifest.trusted_artifact(cfg, &channel.latest, &manifest_url)?;
+    let artifact = manifest.verified_artifact(cfg, &channel.latest, &manifest_url)?;
     Ok(Release {
         platform: platform.to_string(),
         target: target.to_string(),
@@ -1541,7 +1541,7 @@ mod tests {
         let mut cfg = Config::baseline();
         cfg.update_keys = vec![fixture_key("release", &secret)];
         assert!(sample
-            .trusted_artifact(&cfg, &sample.tag, "test release")
+            .verified_artifact(&cfg, &sample.tag, "test release")
             .unwrap_err()
             .contains("multiple artifacts"));
     }

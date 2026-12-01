@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod admission;
 mod missions;
 mod session_intent;
+pub use admission::{Admission, AdmissionRequest, OutboxItem};
 pub use missions::{MissionDraft, MissionRevision};
 pub use session_intent::{IssueSession, SessionIntent};
 
@@ -155,7 +157,11 @@ fn digest(s: &str) -> bool {
 }
 impl DispatchStore {
     pub fn open(path: &Path) -> Result<Self> {
-        super::safe(path)?;
+        // SQLite's in-memory database is not a file; on Windows `:memory:` is not even a valid
+        // file name, so the symlink check must not be asked about it.
+        if path != Path::new(":memory:") {
+            super::safe(path)?;
+        }
         let db = Connection::open(path).map_err(sql)?;
         super::harden(&db)?;
         db.execute_batch(
@@ -179,6 +185,7 @@ impl DispatchStore {
         .map_err(sql)?;
         session_intent::setup(&db)?;
         missions::setup(&db)?;
+        admission::setup(&db)?;
         Ok(Self { db })
     }
     // Administrative bootstrap only; intentionally not an agent-facing operation.
@@ -1412,6 +1419,7 @@ mod dashboard_tests {
 
     #[test]
     fn signed_promotion_is_atomic_fenced_and_requires_independent_approval() {
+        let nonce_x = crate::fresh_nonce();
         let temp = Temp::new();
         let path = temp.0.join("p.db");
         let mut db = DispatchStore::open(&path).unwrap();
@@ -1425,7 +1433,7 @@ mod dashboard_tests {
         db.propose(&m, &plan, 100).unwrap();
         assert!(db
             .promote_planning(("bank-a", "risk"), "T1", 1, &o, 101, |p| Ok(promoted(
-                p, "nonce-x"
+                p, &nonce_x
             )))
             .is_err());
         db.approve_planning(("bank-a", "risk"), "T1", 1, &s, 101)
@@ -1444,7 +1452,7 @@ mod dashboard_tests {
                     if i == 4 {
                         return Err("invalid signature".into());
                     }
-                    let mut v = promoted(p, "nonce-x");
+                    let mut v = promoted(p, &nonce_x);
                     if i == 5 {
                         v.offer.agent = "forged".into();
                     }
@@ -1465,12 +1473,12 @@ mod dashboard_tests {
             "approved"
         );
         db.promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| {
-            Ok(promoted(p, "nonce-x"))
+            Ok(promoted(p, &nonce_x))
         })
         .unwrap();
         assert!(db
             .promote_planning(("bank-a", "risk"), "T1", 1, &o, 103, |p| Ok(promoted(
-                p, "nonce-x"
+                p, &nonce_x
             )))
             .is_err());
         assert!(db
@@ -1518,6 +1526,7 @@ mod dashboard_tests {
 
     #[test]
     fn expired_dispatch_is_quarantined_across_connections_without_readmission() {
+        let nonce_quarantine = crate::fresh_nonce();
         let temp = Temp::new();
         let path = temp.0.join("quarantine.db");
         let mut db = DispatchStore::open(&path).unwrap();
@@ -1531,7 +1540,7 @@ mod dashboard_tests {
         db.approve_planning(("bank-a", "risk"), "T1", 1, &s, 101)
             .unwrap();
         db.promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| {
-            Ok(promoted(p, "nonce-quarantine"))
+            Ok(promoted(p, &nonce_quarantine))
         })
         .unwrap();
         let mut peer = DispatchStore::open(&path).unwrap();
@@ -1564,6 +1573,7 @@ mod dashboard_tests {
 
     #[test]
     fn promotion_fails_closed_after_revocation_and_never_resurrects_uncertain() {
+        let nonce_y = crate::fresh_nonce();
         let temp = Temp::new();
         let mut db = DispatchStore::open(&temp.0.join("p.db")).unwrap();
         let m = enroll(&mut db, "bank-a", "risk", "m", Role::Manager);
@@ -1577,7 +1587,7 @@ mod dashboard_tests {
         db.disable("bank-a", "risk", &s).unwrap();
         assert!(db
             .promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| Ok(promoted(
-                p, "nonce-y"
+                p, &nonce_y
             )))
             .is_err());
         assert!(db
@@ -1586,7 +1596,7 @@ mod dashboard_tests {
         db.disable("bank-a", "risk", &o).unwrap();
         assert!(db
             .promote_planning(("bank-a", "risk"), "T1", 1, &o, 102, |p| Ok(promoted(
-                p, "nonce-y"
+                p, &nonce_y
             )))
             .is_err());
     }

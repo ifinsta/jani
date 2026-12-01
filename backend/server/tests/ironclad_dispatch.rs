@@ -172,13 +172,15 @@ fn provision(s: &mut DispatchStore, tenant: &str) {
 }
 #[test]
 fn manager_approval_signed_admission_replay_and_independent_review() {
+    let nonce_one = jani_core::process::unique_id();
+    let nonce_two = jani_core::process::unique_id();
     let t = Temp::new();
     let path = t.0.join("dispatch.db");
     let (c, b, i) = fixture(1);
     let mut s = DispatchStore::open(&path).unwrap();
     provision(&mut s, &c.tenant);
     let o = offer(&c);
-    let g = assignment(grant(&c, "nonce-one"));
+    let g = assignment(grant(&c, &nonce_one));
     assert!(s.propose("auditor", &o, NOW).is_err());
     assert!(s.propose("operator", &o, NOW).is_err());
     s.propose("manager", &o, NOW).unwrap();
@@ -255,7 +257,7 @@ fn manager_approval_signed_admission_replay_and_independent_review() {
         &c2,
         &b2,
         &i2,
-        &assignment(grant(&c2, "nonce-one")),
+        &assignment(grant(&c2, &nonce_one)),
         NOW
     )
     .is_err());
@@ -264,7 +266,7 @@ fn manager_approval_signed_admission_replay_and_independent_review() {
         &c2,
         &b2,
         &i2,
-        &assignment(grant(&c2, "nonce-two")),
+        &assignment(grant(&c2, &nonce_two)),
         NOW,
     )
     .unwrap();
@@ -283,6 +285,7 @@ fn manager_approval_signed_admission_replay_and_independent_review() {
 }
 #[test]
 fn revocation_and_department_fences() {
+    let nonce_r = jani_core::process::unique_id();
     let t = Temp::new();
     let mut s = DispatchStore::open(&t.0.join("dispatch.db")).unwrap();
     let (c, b, i) = fixture(9);
@@ -294,7 +297,7 @@ fn revocation_and_department_fences() {
     s.approve(&c.tenant, &c.task_id, 1, "supervisor", NOW)
         .unwrap();
     s.disable(&c.tenant, "risk", "supervisor").unwrap();
-    assert!(admit(&mut s, &c, &b, &i, &assignment(grant(&c, "nonce-r")), NOW).is_err());
+    assert!(admit(&mut s, &c, &b, &i, &assignment(grant(&c, &nonce_r)), NOW).is_err());
 }
 
 fn mcp_fixture(c: &AssignmentContext, resource: &str) -> (McpContract, Delegation) {
@@ -683,6 +686,8 @@ fn simulated_source_filters_rows_and_only_prepares_remediation() {
 
 #[test]
 fn admission_expires_at_signed_grant_and_old_epoch_cannot_commit() {
+    let nonce_current = jani_core::process::unique_id();
+    let nonce_stale = jani_core::process::unique_id();
     let t = Temp::new();
     let path = t.0.join("dispatch.db");
     let (c, b, i) = fixture(21);
@@ -698,9 +703,9 @@ fn admission_expires_at_signed_grant_and_old_epoch_cannot_commit() {
     s.propose("manager", &o, NOW).unwrap();
     s.approve(&next.tenant, &next.task_id, 2, "supervisor", NOW)
         .unwrap();
-    let old = assignment(grant(&c, "stale"));
+    let old = assignment(grant(&c, &nonce_stale));
     assert!(admit(&mut s, &next, &b, &i, &old, NOW).is_err());
-    let mut g = grant(&next, "current");
+    let mut g = grant(&next, &nonce_current);
     g.expires_at = NOW + 5;
     admit(&mut s, &next, &b, &i, &assignment(g), NOW).unwrap();
     assert_eq!(
@@ -734,6 +739,7 @@ fn admission_expires_at_signed_grant_and_old_epoch_cannot_commit() {
 }
 #[test]
 fn concurrent_valid_admission_commits_once() {
+    let nonce_race = jani_core::process::unique_id();
     use std::sync::{Arc, Barrier};
     let t = Temp::new();
     let path = t.0.join("dispatch.db");
@@ -744,7 +750,7 @@ fn concurrent_valid_admission_commits_once() {
     s.approve(&c.tenant, &c.task_id, 1, "supervisor", NOW)
         .unwrap();
     drop(s);
-    let g = assignment(grant(&c, "race"));
+    let g = assignment(grant(&c, &nonce_race));
     let gate = Arc::new(Barrier::new(2));
     let handles: Vec<_> = (0..2)
         .map(|_| {

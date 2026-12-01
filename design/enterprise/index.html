@@ -525,7 +525,7 @@ function stopPage(){
   return head('Emergency stop','Stops every active workspace in '+O().n+' at once, and refuses new work until it is lifted. Everything already done stays in the record.')+'<section class="panel"><div class="rows"><div class="muted">Use it if something is going wrong. Only approvers and administrators can. '+O().active+' workspaces would stop.</div>'+(S.stopped?'<div class="decided">'+ico('check')+'<span>Stopped. '+O().active+' workspaces were paused. Lift the stop from here when it is safe.</span></div><div class="row"><button class="btn" id="lift">Lift the stop</button></div>':'<div class="row"><button class="btn danger" id="stop">'+(S.stopArmed?'Confirm: stop everyone now':'Pause everything')+'</button></div>')+'</div></section>';
 }
 var VIEW={home:home,approvals:function(){return approvals(false)},approvals_own:function(){return approvals(true)},people:peoplePage,missions:missionsPage,policy:policyPage,usage:usagePage,fleet:fleetPage,audit:auditPage,proof:proofPage,stop:stopPage};
-function renderPage(){var v=$('#view');v.innerHTML=VIEW[S.page]();bind(v)}
+function renderPage(){var v=$('#view');if(VIEW.hasOwnProperty(S.page))v.innerHTML=VIEW[S.page]();else v.innerHTML=VIEW.home();bind(v)}
 function bind(v){
   $$('[data-t]',v).forEach(function(b){b.onclick=function(){toast(b.getAttribute('data-t')+' (simulation only; no live action)')}});
   var q=$('#apQ');if(q)q.oninput=function(){S.apQ=q.value;var p=q.selectionStart;renderPage();var n=$('#apQ');n.focus();n.setSelectionRange(p,p)};
@@ -541,7 +541,7 @@ function bind(v){
   var lb=$('#lift');if(lb)lb.onclick=function(){S.stopped=false;toast('Lifted. People can start work again.');renderPage()};
 }
 function renderAll(){renderRail();renderTop();renderPage()}
-function route(){var h=(location.hash||'#home').slice(1);if(!PAGES[h]||pageList().indexOf(h)<0)h='home';S.page=h;renderAll();$('#view').scrollTop=0}
+function route(){var h=(location.hash||'#home').slice(1);if(!Object.prototype.hasOwnProperty.call(PAGES,h)||pageList().indexOf(h)<0)h='home';S.page=h;renderAll();$('#view').scrollTop=0}
 window.addEventListener('hashchange',route);
 (function(){var t=store('ent.theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)})();
 route();
