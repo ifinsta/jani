@@ -977,8 +977,34 @@ fn slow_clients_do_not_block_admitted_requests_and_overload_is_bounded() {
     // leaves its headers incomplete.
     assert_eq!(get(&ui, "/api/overview").status, 200);
 
-    let mut second = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
-    second.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+    // The preceding response may still be draining before releasing its slot.
+    // Wait for a second incomplete request to remain open rather than assuming
+    // TCP connect means the application admitted it.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let second = loop {
+        let mut candidate = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+        candidate
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let _ = candidate.write_all(b"GET / HTTP/1.1\r\n");
+        let mut byte = [0u8; 1];
+        match candidate.read(&mut byte) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break candidate
+            }
+            _ => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second slow client was not admitted"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut overloaded = false;
     while Instant::now() < deadline {
@@ -1037,4 +1063,100 @@ fn async_workspace_shuts_down_cleanly_on_interrupt() {
         assert!(Instant::now() < deadline, "workspace did not shut down");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn async_session_cancels_stalled_provider_and_accepts_next_turn() {
+    use std::sync::mpsc;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let accept_request = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "provider never received request");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            (stream, request)
+        };
+        let (first, _) = accept_request();
+        seen_tx.send(()).unwrap();
+        // Hold the first request without sending headers; a cancelled turn
+        // must return while the provider is still waiting here.
+        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(first);
+        let (mut second, request) = accept_request();
+        assert!(!request["messages"].to_string().contains("cancel-me"));
+        assert!(request["messages"].to_string().contains("next-turn"));
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"fresh-answer\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        write!(second, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+
+    let ui = start_with_env(&[], &[("JANI_API_BASE", base)]);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "cancel-me"})).status,
+        202
+    );
+    seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(get(&ui, "/api/session?after=-1").json()["busy"], true);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "not-admitted"})).status,
+        409
+    );
+    assert_eq!(get(&ui, "/api/overview").status, 200);
+    assert_eq!(post(&ui, "/api/session/cancel", json!({})).status, 202);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if get(&ui, "/api/session?after=-1").json()["busy"] == false {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "actor failed to cancel stalled provider"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let session = get(&ui, "/api/session?after=-1").json();
+    assert!(session["entries"].to_string().contains("cancelled"));
+    release_tx.send(()).unwrap();
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "next-turn"})).status,
+        202
+    );
+    wait_for_entry(&ui, "fresh-answer");
+    server.join().unwrap();
 }

@@ -24,12 +24,13 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
+use tokio::sync::mpsc;
 
 mod views;
 
@@ -116,7 +117,7 @@ struct Shared {
     nonce: String,
     hosts: Vec<String>,
     transcript: Mutex<Transcript>,
-    jobs: Mutex<Option<mpsc::SyncSender<Job>>>,
+    jobs: Mutex<Option<mpsc::Sender<Job>>>,
     cancel: AtomicBool,
     shutting_down: AtomicBool,
     /// Where the agent asks about commands `--exec smart` cannot classify as safe.
@@ -191,15 +192,13 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             cfg.exec_mode.as_str()
         );
     }
-    // One isolated legacy session worker; request I/O never runs on that worker.
+    // One supervised async actor owns the session and its mutable ledgers.
     // A busy session rejects extra turns rather than accumulating work.
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = mpsc::channel(1);
     *shared.jobs.lock().map_err(|_| "ui state poisoned")? = Some(tx);
     let worker_shared = Arc::clone(&shared);
-    let worker = std::thread::Builder::new()
-        .name("jani-session".into())
-        .spawn(move || worker(&worker_shared, rx))
-        .map_err(|error| error.to_string())?;
+    let mut worker = tokio::spawn(async move { worker(&worker_shared, rx).await });
+    let mut worker_finished = false;
 
     let slots = Arc::new(tokio::sync::Semaphore::new(max_connections));
     let mut connections = tokio::task::JoinSet::new();
@@ -208,6 +207,10 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
     let result = loop {
         tokio::select! {
             signal_result = &mut signal => break signal_result.map_err(|error| error.to_string()),
+            worker_result = &mut worker => {
+                worker_finished = true;
+                break worker_result.map_err(|error| format!("workspace session actor failed: {error}"));
+            }
             completed = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = completed {
                     eprintln!("jani: workspace connection task failed: {error}");
@@ -251,10 +254,11 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             eprintln!("jani: workspace connection task failed: {error}");
         }
     }
-    tokio::task::spawn_blocking(move || worker.join())
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|_| "workspace session worker panicked".to_string())?;
+    if !worker_finished {
+        worker
+            .await
+            .map_err(|error| format!("workspace session actor failed: {error}"))?;
+    }
     result
 }
 
@@ -289,8 +293,8 @@ impl Shared {
     }
 }
 
-fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
-    let mut agent = match Agent::new(&shared.cfg, &shared.catalog) {
+async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
+    let mut agent = match tokio::task::block_in_place(|| Agent::new(&shared.cfg, &shared.catalog)) {
         Ok(agent) => agent,
         Err(error) => {
             shared.meta(|t| t.fault = Some(error.clone()));
@@ -299,7 +303,7 @@ fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
                 format!("jani: cannot start the session: {error}"),
                 json!({}),
             );
-            for _ in rx {
+            while rx.recv().await.is_some() {
                 shared.push(
                     "error",
                     "jani: this session did not start; the read-only views still work.",
@@ -316,7 +320,7 @@ fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
         t.task_id = agent.task_id().to_string();
         t.turns = agent.turns();
     });
-    for job in rx {
+    while let Some(job) = rx.recv().await {
         if shared.shutting_down.load(Ordering::SeqCst) {
             break;
         }
@@ -328,7 +332,9 @@ fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
             Job::Line(line) => {
                 if line.starts_with('/') && !line.contains('\n') {
                     shared.push("command", line.clone(), json!({}));
-                    match execute_command(&mut agent, &shared.catalog, &line) {
+                    match tokio::task::block_in_place(|| {
+                        execute_command(&mut agent, &shared.catalog, &line)
+                    }) {
                         Ok((Flow::Exit, _)) => {
                             shared.meta(|t| t.ended = true);
                             shared.push(
@@ -341,11 +347,13 @@ fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
                         Err(error) => shared.push("error", format!("jani: {error}"), json!({})),
                     }
                 } else {
-                    run_prompt(shared, &mut agent, line);
+                    run_prompt(shared, &mut agent, line).await;
                 }
             }
             Job::Resume { task_id, prompt } => {
-                match Agent::resume(&shared.cfg, &shared.catalog, &task_id) {
+                match tokio::task::block_in_place(|| {
+                    Agent::resume(&shared.cfg, &shared.catalog, &task_id)
+                }) {
                     Ok(mut resumed) => {
                         resumed.set_consent(shared.gate.clone());
                         agent = resumed;
@@ -355,7 +363,7 @@ fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
                             json!({}),
                         );
                         if !prompt.is_empty() {
-                            run_prompt(shared, &mut agent, prompt);
+                            run_prompt(shared, &mut agent, prompt).await;
                         }
                     }
                     Err(error) => {
@@ -378,7 +386,7 @@ fn worker(shared: &Shared, rx: mpsc::Receiver<Job>) {
     }
 }
 
-fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
+async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
     shared.push("you", line.clone(), json!({}));
     // The admission path resets cancellation before queueing, not here. A
     // cancel arriving while the worker starts must not be lost.
@@ -388,30 +396,32 @@ fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
         return;
     }
     let mut reasoning = String::new();
-    let result = agent.run_turn_events_with_cancel(
-        &line,
-        &mut |event| match event {
-            TurnEvent::Step { step, max_steps } => {
-                shared.meta(|t| t.step = format!("step {step} of {max_steps}"));
-            }
-            TurnEvent::ToolStarted { activity, .. } => {
-                shared.meta(|t| t.step = activity);
-            }
-            TurnEvent::ToolFinished {
-                name,
-                activity,
-                ok,
-                duration_ms,
-            } => shared.push(
-                "tool",
-                activity,
-                json!({"name": name, "ok": ok, "ms": duration_ms}),
-            ),
-            TurnEvent::Reasoning(text) => reasoning.push_str(&text),
-            TurnEvent::Text(_) => {}
-        },
-        &shared.cancel,
-    );
+    let result = agent
+        .run_turn_events_async(
+            &line,
+            &mut |event| match event {
+                TurnEvent::Step { step, max_steps } => {
+                    shared.meta(|t| t.step = format!("step {step} of {max_steps}"));
+                }
+                TurnEvent::ToolStarted { activity, .. } => {
+                    shared.meta(|t| t.step = activity);
+                }
+                TurnEvent::ToolFinished {
+                    name,
+                    activity,
+                    ok,
+                    duration_ms,
+                } => shared.push(
+                    "tool",
+                    activity,
+                    json!({"name": name, "ok": ok, "ms": duration_ms}),
+                ),
+                TurnEvent::Reasoning(text) => reasoning.push_str(&text),
+                TurnEvent::Text(_) => {}
+            },
+            &shared.cancel,
+        )
+        .await;
     if !reasoning.trim().is_empty() {
         shared.push("think", reasoning.trim().to_string(), json!({}));
     }
@@ -426,7 +436,7 @@ fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
             );
         }
     }
-    for request in agent.pending_approvals() {
+    for request in tokio::task::block_in_place(|| agent.pending_approvals()) {
         shared.push(
             "note",
             format!(
@@ -1400,8 +1410,8 @@ fn dispatch_job(shared: &Shared, job: Job) -> Reply {
         Err(error) => {
             state.busy = false;
             let (status, message) = match error {
-                mpsc::TrySendError::Full(_) => (503, "the session queue is full"),
-                mpsc::TrySendError::Disconnected(_) => (409, "the session is not running"),
+                mpsc::error::TrySendError::Full(_) => (503, "the session queue is full"),
+                mpsc::error::TrySendError::Closed(_) => (409, "the session is not running"),
             };
             Err((status, message.into()))
         }

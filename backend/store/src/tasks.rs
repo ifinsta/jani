@@ -365,6 +365,20 @@ impl TaskStore {
         tx.commit().map_err(|e| e.to_string())
     }
 
+    /// Require the current session generation without modifying state.
+    /// The caller must still fence writes atomically at their commit boundary.
+    pub fn require_epoch(&self, tenant: &str, task_id: &str, epoch: u64) -> Result<(), String> {
+        let matches: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_sessions WHERE tenant=?1 AND task_id=?2 AND epoch=?3)",
+            params![tenant, task_id, epoch as i64],
+            |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        if !matches {
+            return Err("stale or missing task epoch; execution refused".into());
+        }
+        Ok(())
+    }
+
     pub fn record_step(
         &mut self,
         tenant: &str,
@@ -375,10 +389,16 @@ impl TaskStore {
         payload: &Value,
     ) -> Result<(), String> {
         let json = serde_json::to_string(payload).map_err(|e| e.to_string())?;
-        self.conn
+        // Fence the step and write it in one SQLite statement; a worker that
+        // has lost ownership cannot publish new execution progress.
+        let inserted = self
+            .conn
             .execute(
                 "INSERT INTO task_steps(tenant,task_id,epoch,step_idx,kind,payload_json,created_at)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                 SELECT ?1,?2,?3,?4,?5,?6,?7
+                 WHERE EXISTS (
+                     SELECT 1 FROM task_sessions WHERE tenant=?1 AND task_id=?2 AND epoch=?3
+                 )",
                 params![
                     tenant,
                     task_id,
@@ -390,6 +410,9 @@ impl TaskStore {
                 ],
             )
             .map_err(|e| e.to_string())?;
+        if inserted != 1 {
+            return Err("stale or missing task epoch; step was not recorded".into());
+        }
         Ok(())
     }
 
@@ -822,11 +845,31 @@ mod tests {
         assert_eq!(loaded.epoch, 1);
         assert_eq!(loaded.approval_id.as_deref(), Some("apr-1"));
         assert_eq!(loaded.messages.len(), 1);
+        store
+            .record_step("t1", "task-1", 1, 0, "tool_call", &json!({}))
+            .unwrap();
+        assert!(store
+            .record_step("foreign", "task-1", 1, 0, "tool_call", &json!({}))
+            .is_err());
 
         let recovered = store.claim_checkpoint("t1", "task-1").unwrap().unwrap();
         assert_eq!(recovered.epoch, 2);
         assert_eq!(recovered.messages, loaded.messages);
         assert_eq!(recovered.approval_id, loaded.approval_id);
+        assert!(store
+            .record_step("t1", "task-1", 1, 1, "tool_call", &json!({}))
+            .is_err());
+        assert!(store
+            .record_step("t1", "task-1", 3, 1, "tool_call", &json!({}))
+            .is_err());
+        store
+            .record_step("t1", "task-1", 2, 1, "tool_call", &json!({}))
+            .unwrap();
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM task_steps", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
         assert!(store.claim_checkpoint("t1", "missing").unwrap().is_none());
         assert!(store
             .checkpoint(

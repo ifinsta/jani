@@ -122,15 +122,7 @@ mod tests {
     use super::*;
     #[test]
     fn crash_fence_and_concurrent_reservation() {
-        let dir = std::env::temp_dir().join(format!(
-            "jani-mcp-fence-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&dir).unwrap();
+        let dir = crate::test_temp_dir("jani-mcp-fence");
         let a = "a".repeat(64);
         let b = "b".repeat(64);
         let c = "c".repeat(64);

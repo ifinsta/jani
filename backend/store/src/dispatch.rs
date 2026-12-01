@@ -912,20 +912,10 @@ impl DispatchStore {
 #[cfg(test)]
 mod dashboard_tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
     struct Temp(std::path::PathBuf);
     impl Temp {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "jani-dispatch-dashboard-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir(&p).unwrap();
-            Self(p)
+            Self(crate::test_temp_dir("jani-dispatch-dashboard"))
         }
     }
     impl Drop for Temp {
