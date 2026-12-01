@@ -9,6 +9,27 @@ use jani_mcp::{Delegation, McpContract};
 use serde_json::{json, Value};
 
 fn trusted_domains(cfg: &Config) -> JResult<()> {
+    let mut verifiers = std::collections::BTreeSet::new();
+    for spec in &cfg.verifier_keys {
+        let (_, key) = jani_core::crypto::parse_key_spec(spec)?;
+        if !verifiers.insert(key.to_bytes()) {
+            return Err("MCP_COMPLETION_KEY_REUSE".into());
+        }
+    }
+    for domain in [
+        &cfg.identity_keys,
+        &cfg.policy_keys,
+        &cfg.mcp_contract_keys,
+        &cfg.mcp_delegation_keys,
+        &cfg.mcp_receipt_keys,
+    ] {
+        for spec in domain {
+            let (_, key) = jani_core::crypto::parse_key_spec(spec)?;
+            if verifiers.contains(&key.to_bytes()) {
+                return Err("MCP_COMPLETION_KEY_REUSE".into());
+            }
+        }
+    }
     let mut manager = std::collections::BTreeSet::new();
     for spec in &cfg.mcp_assignment_keys {
         let (_, key) = jani_core::crypto::parse_key_spec(spec)?;
@@ -34,7 +55,7 @@ fn trusted_domains(cfg: &Config) -> JResult<()> {
     Ok(())
 }
 
-fn read_grant(cfg: &Config) -> JResult<Option<SignedGrant>> {
+pub(crate) fn read_grant(cfg: &Config) -> JResult<Option<SignedGrant>> {
     let Some(path) = cfg.mcp_assignment_path.as_ref() else {
         return Ok(None);
     };
@@ -56,6 +77,9 @@ pub(crate) fn verify(
         .task_id
         .as_deref()
         .ok_or("MCP_ASSIGNMENT_TASK_REQUIRED")?;
+    if cfg.mcp_assignment_path.is_some() && cfg.verifier_keys.is_empty() {
+        return Err("MCP_COMPLETION_TRUST_REQUIRED".into());
+    }
     let signed = read_grant(cfg)?;
     let digest = if let Some(signed) = signed.as_ref() {
         let bundle = engine

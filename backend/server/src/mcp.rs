@@ -536,6 +536,7 @@ fn binding_digest(
     )? {
         value["managerAssignmentDigest"] = json!(assignment.digest()?);
         value["managerAssignmentKeys"] = json!(cfg.mcp_assignment_keys);
+        value["completionVerifierKeys"] = json!(cfg.verifier_keys);
     }
     Ok(sha256_hex(&jani_core::crypto::canonical_json(&value)?))
 }
@@ -843,6 +844,8 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             | "validate-response"
             | "recovery-status"
             | "work-verify"
+            | "certification-context"
+            | "certify"
     ) {
         return Err("CONTRACT_UNSUPPORTED_OPERATION".into());
     }
@@ -925,13 +928,15 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
                 | "call-agent"
                 | "recovery-status"
                 | "work-verify"
+                | "certification-context"
+                | "certify"
         ) || (matches!(sub, "discover-agent-live" | "call-agent")
             && (!cfg.mcp_agent_only || cfg.mcp_session_binding.is_none()))
         {
             return Err("MCP_WORK_RESTRICTED_SESSION_REQUIRED".into());
         }
     }
-    if sub == "work-verify" {
+    if matches!(sub, "work-verify" | "certification-context" | "certify") {
         require_live_authority(cfg, &identity, &delegation)?;
         let scope = work.as_ref().ok_or("MCP_WORK_CONTRACT_REQUIRED")?;
         let engine = PolicyEngine::load(cfg)?;
@@ -960,6 +965,22 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             if recovery_binding(cfg, &identity, &engine)? != binding {
                 return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
             }
+        }
+        if sub != "work-verify" {
+            let result = crate::mcp_certification::command(
+                cfg,
+                &identity,
+                &binding,
+                &result,
+                sub == "certify",
+            )?;
+            audit(
+                cfg,
+                "mcp.work.certification",
+                true,
+                "MCP_CERTIFICATION_EVALUATED",
+            )?;
+            return Ok(Prepared::Immediate(result));
         }
         audit(
             cfg,

@@ -1036,6 +1036,8 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
             assignment_path.to_str().unwrap(),
             "--mcp-assignment-key",
             &assignment_key,
+            "--verifier-key",
+            &key(0x77, "independent-verifier"),
         ]);
         cmd
     };

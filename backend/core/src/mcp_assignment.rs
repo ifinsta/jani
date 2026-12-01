@@ -181,6 +181,84 @@ impl SignedRevocation {
     }
 }
 
+/// Independent attestation of the exact immutable candidate and verified evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompletionContext {
+    pub tenant: String,
+    pub task_id: String,
+    pub assignment_digest: String,
+    pub binding_digest: String,
+    pub epoch: u64,
+    pub checkpoint_digest: String,
+    pub evidence_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompletionCertificate {
+    pub context: CompletionContext,
+    pub verifier: String,
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignedCompletion {
+    pub certificate: CompletionCertificate,
+    pub key_id: String,
+    pub signature: String,
+}
+impl CompletionCertificate {
+    pub fn signing_bytes(&self) -> Result<Vec<u8>, String> {
+        bytes(b"jani.mcp-completion/v1\0", self)
+    }
+}
+impl SignedCompletion {
+    pub fn verify(
+        &self,
+        expected: &CompletionContext,
+        assignment: &SignedGrant,
+        keys: &[String],
+        revoked: &[String],
+        now: u64,
+    ) -> Result<(), String> {
+        let c = &self.certificate;
+        if &c.context != expected
+            || expected.epoch == 0
+            || !valid_id(&c.verifier, 128)
+            || !valid_id(&self.key_id, 128)
+            || c.verifier == assignment.grant.manager
+            || c.verifier == assignment.grant.context.principal
+            || expected.assignment_digest != assignment.digest()?
+            || expected.tenant != assignment.grant.context.tenant
+            || expected.task_id != assignment.grant.context.task_id
+            || [
+                &expected.binding_digest,
+                &expected.checkpoint_digest,
+                &expected.evidence_digest,
+            ]
+            .iter()
+            .any(|d| !digest(d))
+            || c.issued_at < assignment.grant.issued_at
+            || c.issued_at > now
+            || c.expires_at <= now
+            || c.expires_at <= c.issued_at
+            || c.expires_at > assignment.grant.expires_at
+        {
+            return Err("MCP_COMPLETION_CONTEXT_OR_LIFETIME_DENIED".into());
+        }
+        verify_signature_with_revoked(
+            keys,
+            revoked,
+            &self.key_id,
+            &c.signing_bytes()?,
+            &self.signature,
+        )
+        .map_err(|_| "MCP_COMPLETION_SIGNATURE_DENIED".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
