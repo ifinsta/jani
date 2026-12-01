@@ -6,7 +6,7 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 
 **Start safely:** follow the [read-only quick start](#quick-start), inspect active authority with `jani doctor`, and use the interactive terminal to explore your repository before granting any write or command rights.
 
-**Current status: supervised prototype — not enterprise certified or production-validated.** Windows Job Objects are not filesystem/network confinement, macOS has no sandbox backend, executable plugins and durable model checkpoints are not implemented, and no live-provider engineering session is recorded. See [validation evidence](VALIDATION.md) and [security boundaries](SECURITY.md) before allowing untrusted command execution.
+**Current status: supervised prototype — not enterprise certified or production-validated.** Windows Job Objects are not filesystem/network confinement, macOS has no sandbox backend, only signed sidecar plugins can execute (and that path is untested in CI), a model request interrupted mid-way is not resumed, and no live-provider engineering session is recorded. See [validation evidence](VALIDATION.md) and [security boundaries](SECURITY.md) before allowing untrusted command execution.
 
 **Read-only run diagnostics:** `jani recovery status` identifies unfinished runs; `jani evidence RUN_ID` exports an audit-only receipt. Neither command resumes work or independently verifies the requested engineering outcome.
 
@@ -60,7 +60,15 @@ Regenerate every image with `python tools/ui_screenshots.py` after `cargo build 
 
 Jani is a standalone coding agent. The agent loop, tool dispatch, workspace handling, policy checks and model client are Rust. It works directly in a Git worktree and reads installed `SKILL.md` guidance on demand; any collaboration workflow is an external process invoking Jani, not part of its privilege model.
 
-Jani is **not** a hosted control plane, a multi-agent runtime, an OS sandbox on every platform, or an unattended operator. There is no identity provider integration, no distributed coordinator, no durable model checkpointing and no plugin executor. Those are stated limits, not hidden fallbacks: when a required control is unavailable, Jani refuses rather than silently downgrading.
+Jani is **not** a production hosted control plane (`cloud/` is a one-container prototype), a multi-agent runtime (coordination between agents is external to this binary), an OS sandbox on every platform, or an unattended operator for many users. What exists today, and where it stops:
+
+- **Identity:** enterprise mode verifies signed identity assertions (issuer, tenant, principal, expiry, nonce replay protection), and the `cloud/` prototype signs people in through SIWI against ifinsta accounts. There is no qualified production identity provider integration and no external entitlement (Authority) service.
+- **Coordination:** state is local SQLite. There is no distributed coordinator and no cross-host lease or fencing.
+- **Checkpoints:** a task's conversation is saved in a checkpoint, with secrets scrubbed, and a later run with the same task id resumes it. A model request interrupted mid-way is not resumed, and a task whose worker died mid-way is quarantined, not replayed.
+- **Plugins:** only signed sidecar plugins can run, brokered through bubblewrap on Linux. WASM and builtin plugin types are declared but not executable. The end-to-end test of the sidecar path is skipped in CI because it needs a bubblewrap host.
+- **Unattended work:** `jani work run --watch` keeps polling the queue and runs tasks inside their granted authority with nobody present. It is a local worker, not a managed service.
+
+These are stated limits, not hidden fallbacks. Several controls are tested to fail closed when a requirement is unavailable; this page does not claim that every control does.
 
 ## Install
 
