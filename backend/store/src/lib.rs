@@ -23,12 +23,45 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// store; the hardening preamble never does.
 pub(crate) fn harden(db: &Connection) -> Result<(), String> {
     db.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
-    db.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=FULL;
-         PRAGMA foreign_keys=ON;",
-    )
-    .map_err(|e| e.to_string())
+    // SQLite can return SQLITE_BUSY immediately while two fresh connections
+    // compete to change journal mode; its busy handler is not guaranteed to
+    // run for that transition. Retry only the idempotent connection preamble,
+    // never an invocation reservation or a remote effect.
+    let start = std::time::Instant::now();
+    loop {
+        let result = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0));
+        match result {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => break,
+            Ok(mode) if mode.eq_ignore_ascii_case("memory") => {
+                // Preserve deliberately in-memory SQLite connections, but
+                // never accept a file-backed store silently leaving WAL.
+                let file: String = db
+                    .query_row(
+                        "SELECT file FROM pragma_database_list WHERE name='main'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !file.is_empty() {
+                    return Err("SQLITE_WAL_REQUIRED".into());
+                }
+                break;
+            }
+
+            Ok(_) => return Err("SQLITE_WAL_REQUIRED".into()),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && start.elapsed() < BUSY_TIMEOUT =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -837,6 +837,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

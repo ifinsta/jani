@@ -26,6 +26,10 @@ struct Member {
     contract_keys: Vec<String>,
     delegation_keys: Vec<String>,
     receipt_keys: Vec<String>,
+    #[serde(default)]
+    tls_ca_file: Option<PathBuf>,
+    #[serde(default)]
+    tls_ca_digest: Option<String>,
 }
 pub(crate) struct Source {
     pub id: String,
@@ -113,6 +117,7 @@ pub(crate) fn load(
     }
     let mut sources = Vec::new();
     let mut bindings = Vec::new();
+    let mut tls_roots = std::collections::BTreeMap::new();
     let bundle = policy
         .effective
         .bundle
@@ -153,6 +158,15 @@ pub(crate) fn load(
                 }
             }
         }
+        let tls = match (member.tls_ca_file, member.tls_ca_digest) {
+            (None, None) => None,
+            (Some(path), Some(pin)) if path.is_absolute() && digest(&pin) => {
+                crate::mcp::pinned_tls_ca(&path, &pin)?;
+                Some((path, pin))
+            }
+            _ => return Err("MCP_FEDERATION_TLS_CA_PIN_REQUIRED".into()),
+        };
+        tls_roots.insert(member.id.clone(), tls);
         if !tokens.insert(member.token_file.clone()) {
             return Err("MCP_FEDERATION_TOKEN_REUSE".into());
         }
@@ -230,6 +244,7 @@ pub(crate) fn load(
             delegation_set_digest: delegation_set_digest.clone(),
             expires_at,
             evidence_binding: None,
+            tls_ca: tls_roots.remove(&source.id).flatten(),
         });
         if let Some(signed) = assignment.as_ref() {
             source.cfg.mcp_assignment_expected_digest = Some(signed.digest()?);
