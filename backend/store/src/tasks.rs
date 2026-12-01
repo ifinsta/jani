@@ -589,6 +589,19 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        // Legacy intake rows have no task session; retain their reconciliation
+        // path only. All agent effects require a matching durable owner.
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT epoch FROM task_sessions WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if current != Some(epoch as i64) && !(current.is_none() && tool == "intake.dispatch") {
+            return Err("stale or missing task epoch; effect claim refused".into());
+        }
         let existing: Option<(String, Option<String>, String)> = tx
             .query_row(
                 "SELECT status, result_json, payload_digest
@@ -635,6 +648,48 @@ impl TaskStore {
         Ok(EffectGate::Proceed)
     }
 
+    /// Finalize only an in-flight effect belonging to the current generation.
+    /// Ownership loss leaves the claim unresolved for reconciliation, not retry.
+    pub fn finish_effect_fenced(
+        &mut self,
+        tenant: &str,
+        task_id: &str,
+        epoch: u64,
+        idempotency_key: &str,
+        applied: bool,
+        result: Option<&Value>,
+    ) -> Result<(), String> {
+        let status = if applied { "applied" } else { "failed" };
+        let encoded = result
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE effect_intents SET status=?1, result_json=?2, updated_at=?3
+             WHERE tenant=?4 AND task_id=?5 AND idempotency_key=?6 AND epoch=?7
+               AND status='in_flight' AND EXISTS (
+                 SELECT 1 FROM task_sessions WHERE tenant=?4 AND task_id=?5 AND epoch=?7
+               )",
+                params![
+                    status,
+                    encoded,
+                    now() as i64,
+                    tenant,
+                    task_id,
+                    idempotency_key,
+                    epoch as i64
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        if updated != 1 {
+            return Err("stale, absent or finalized effect claim; reconciliation required".into());
+        }
+        Ok(())
+    }
+
+    /// Compatibility for legacy intake records, which did not have a session.
     pub fn finish_effect(
         &mut self,
         tenant: &str,
@@ -648,10 +703,13 @@ impl TaskStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| e.to_string())?;
-        self.conn
+        let updated = self
+            .conn
             .execute(
                 "UPDATE effect_intents SET status=?1, result_json=?2, updated_at=?3
-                 WHERE tenant=?4 AND task_id=?5 AND idempotency_key=?6",
+                 WHERE tenant=?4 AND task_id=?5 AND idempotency_key=?6
+                   AND tool='intake.dispatch' AND status='in_flight'
+                   AND NOT EXISTS (SELECT 1 FROM task_sessions WHERE tenant=?4 AND task_id=?5)",
                 params![
                     status,
                     result_json,
@@ -662,6 +720,9 @@ impl TaskStore {
                 ],
             )
             .map_err(|e| e.to_string())?;
+        if updated != 1 {
+            return Err("legacy effect completion refused".into());
+        }
         Ok(())
     }
 
@@ -900,7 +961,7 @@ mod tests {
         );
         let res = json!({"written": true});
         store
-            .finish_effect("t1", "task-1", "idem-1", true, Some(&res))
+            .finish_effect_fenced("t1", "task-1", 2, "idem-1", true, Some(&res))
             .unwrap();
         assert_eq!(
             store
@@ -920,6 +981,54 @@ mod tests {
             )
             .is_err());
 
+        assert!(store
+            .finish_effect_fenced("t1", "task-1", 2, "idem-1", false, None)
+            .is_err());
+        assert!(store
+            .begin_effect(
+                "t1",
+                "task-1",
+                1,
+                "stale-new",
+                "repo.write",
+                "repo:a.rs",
+                "d"
+            )
+            .is_err());
+        assert!(store
+            .begin_effect(
+                "foreign",
+                "task-1",
+                2,
+                "foreign",
+                "repo.write",
+                "repo:a.rs",
+                "d"
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .begin_effect("t1", "task-1", 2, "pending", "repo.write", "repo:a.rs", "d")
+                .unwrap(),
+            EffectGate::Proceed
+        );
+        let epoch = store.claim_resume_epoch("t1", "task-1").unwrap();
+        assert_eq!(epoch, 3);
+        assert!(store
+            .finish_effect_fenced("t1", "task-1", 2, "pending", true, None)
+            .is_err());
+        assert!(store
+            .finish_effect_fenced("t1", "task-1", 3, "pending", true, None)
+            .is_err());
+        assert!(store
+            .finish_effect("t1", "task-1", "pending", true, None)
+            .is_err());
+        assert_eq!(
+            store
+                .begin_effect("t1", "task-1", 3, "pending", "repo.write", "repo:a.rs", "d")
+                .unwrap(),
+            EffectGate::InFlight
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

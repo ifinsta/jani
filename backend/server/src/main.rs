@@ -3,6 +3,7 @@ pub use jani_core::{
     policy, process, recovery, schema, tools, types,
 };
 mod agent;
+mod async_store;
 mod attention;
 mod broker;
 mod consent;
