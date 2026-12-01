@@ -553,6 +553,150 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         .contains("MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"));
     drop(requests);
 
+    // Kill an actual CLI process after discovery and safe checkpoint, while
+    // the model request is in flight. Restart with the same signed authority.
+    let recovery_dir = root.join("recovery");
+    let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    stalled.set_nonblocking(true).unwrap();
+    let stalled_base = format!("http://{}/v1", stalled.local_addr().unwrap());
+    let cli = |command: &str, base: &str, restricted: bool| {
+        let mut cmd = support::jani();
+        if command == "status" {
+            cmd.args(["mcp", "recovery-status"]);
+        } else {
+            cmd.arg(command);
+        }
+        if command == "run" {
+            cmd.arg("Original recovery task: read public data.");
+        }
+        if restricted {
+            cmd.arg("--mcp-agent-only");
+        }
+        cmd.args([
+            "--repo",
+            root.to_str().unwrap(),
+            "--state-dir",
+            recovery_dir.to_str().unwrap(),
+            "--tenant",
+            "org-1",
+            "--principal",
+            "user-7",
+            "--task",
+            "task-1",
+            "--purpose",
+            "SOFTWARE_DEV",
+            "--identity",
+            id_path.to_str().unwrap(),
+            "--identity-key",
+            &key(0x11, "identity"),
+            "--mcp-contract",
+            contract_path.to_str().unwrap(),
+            "--mcp-delegation",
+            grant_path.to_str().unwrap(),
+            "--mcp-contract-key",
+            &key(0x22, "contract"),
+            "--mcp-delegation-key",
+            &key(0x33, "authorization"),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--policy-key",
+            &policy_key,
+            "--protocol",
+            "openai",
+        ])
+        .env("JANI_API_BASE", base)
+        .env("JANI_API_KEY", "fixture-key")
+        .env("JANI_MODEL", "fixture")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("JANI_MODE")
+        .env_remove("JANI_POLICY");
+        cmd
+    };
+    let mut child = cli("run", &stalled_base, true)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let connection = loop {
+        match stalled.accept() {
+            Ok((connection, _)) => break connection,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("restricted process did not reach inference");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    drop(connection);
+    drop(stalled);
+    let next =
+        support::provider::start(vec![support::provider::say("Recovered the original task.")]);
+    let status = cli("status", &next.base, false).output().unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["recoverable"], true);
+    assert_eq!(status["recoveryState"], "safe");
+    assert_eq!(status["epoch"], 1);
+    let ordinary = cli("resume", &next.base, false).output().unwrap();
+    assert!(!ordinary.status.success());
+    assert!(String::from_utf8_lossy(&ordinary.stderr)
+        .contains("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION"));
+    // Same signer but altered signed policy must not restore old context.
+    let original = fs::read(&policy_path).unwrap();
+    policy.metadata.revision.push_str("-changed");
+    let signature = sign_bytes(&policy.signing_bytes().unwrap(), 0x55, "policy");
+    policy.signature = Some(jani_core::policy::PolicySignature {
+        key_id: signature.key_id,
+        value: signature.value,
+    });
+    fs::write(&policy_path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let changed = cli("resume", &next.base, true).output().unwrap();
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr)
+        .contains("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION"));
+    fs::write(&policy_path, original).unwrap();
+    assert!(next.requests.lock().unwrap().is_empty());
+    let resumed = cli("resume", &next.base, true).output().unwrap();
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&resumed.stdout).contains("Recovered the original task."));
+    let reqs = next.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0]["messages"]
+        .to_string()
+        .contains("Original recovery task: read public data."));
+    assert!(reqs[0]
+        .get("tools")
+        .is_none_or(|t| t.as_array().is_some_and(|a| a.is_empty())));
+    drop(reqs);
+    let completed = cli("resume", &next.base, true).output().unwrap();
+    assert!(!completed.status.success());
+    assert_eq!(next.requests.lock().unwrap().len(), 1);
+    let status = cli("status", &next.base, false).output().unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["recoverable"], false);
+    assert_eq!(status["taskStatus"], "completed");
+    assert_eq!(status["epoch"], 2);
+
     fs::remove_dir_all(root).unwrap();
 }
 

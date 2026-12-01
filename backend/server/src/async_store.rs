@@ -94,6 +94,28 @@ impl AsyncTaskStore {
         .await
     }
 
+    pub async fn mcp_boundary(
+        &self,
+        cp: TaskCheckpoint,
+        binding: String,
+        verified_batch: bool,
+    ) -> JResult<()> {
+        self.call(move |store| store.mcp_boundary(&cp, &binding, verified_batch))
+            .await
+    }
+
+    pub async fn mcp_begin_batch(
+        &self,
+        tenant: &str,
+        task: &str,
+        epoch: u64,
+        binding: &str,
+    ) -> JResult<()> {
+        let (tenant, task, binding) = (tenant.to_owned(), task.to_owned(), binding.to_owned());
+        self.call(move |store| store.mcp_begin_batch(&tenant, &task, epoch, &binding))
+            .await
+    }
+
     pub async fn require_epoch(&self, tenant: &str, task: &str, epoch: u64) -> JResult<()> {
         let (tenant, task) = (tenant.to_owned(), task.to_owned());
         self.call(move |store| store.require_epoch(&tenant, &task, epoch))

@@ -211,6 +211,7 @@ pub struct Config {
     pub mcp_token_path: Option<PathBuf>,
     pub mcp_agent: String,
     pub mcp_agent_only: bool,
+    pub mcp_session_binding: Option<String>,
     pub mcp_contract_keys: Vec<String>,
     pub mcp_delegation_keys: Vec<String>,
     pub mcp_receipt_keys: Vec<String>,
@@ -353,7 +354,7 @@ OPTIONS:
   --mcp-delegation-key K  Trusted authorization signer's public key
   --mcp-receipt-key KEY   Trusted MCP response signer public key
   --mcp-agent ID          Delegated agent identity label (default {mcp_agent})
-  --mcp-agent-only        Run with only live governed PUBLIC read MCP tools
+  --mcp-agent-only        Run/resume with only live governed PUBLIC read MCP tools
   --mcp-arguments FILE    Tool arguments JSON (must include exact resource)
   --mcp-response FILE     MCP response JSON for offline receipt validation
   --mcp-token-file FILE   OAuth access token file for HTTP call (not shown in logs)
@@ -635,6 +636,7 @@ impl Config {
             mcp_token_path: None,
             mcp_agent: defaults::MCP_AGENT.into(),
             mcp_agent_only: false,
+            mcp_session_binding: None,
             mcp_contract_keys: Vec::new(),
             mcp_delegation_keys: Vec::new(),
             mcp_receipt_keys: Vec::new(),
@@ -1312,7 +1314,7 @@ impl Config {
             return Err("repl takes no prompt argument; submit prompts inside the session".into());
         }
         if cfg.mcp_agent_only
-            && (cfg.command != "run"
+            && (!matches!(cfg.command.as_str(), "run" | "resume")
                 || cfg.contract_path.is_some()
                 || cfg.task_id.is_none()
                 || cfg.identity_path.is_none()
@@ -1322,7 +1324,7 @@ impl Config {
                 || cfg.allow_write
                 || cfg.allow_exec)
         {
-            return Err("MCP_AGENT_ONLY requires run, explicit task, identity, policy, MCP contract and delegation; no local write/exec or work contract".into());
+            return Err("MCP_AGENT_ONLY requires run or resume, explicit task, identity, policy, MCP contract and delegation; no local write/exec or work contract".into());
         }
         for p in &cfg.write_paths {
             validate_relative(p)?;

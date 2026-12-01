@@ -46,6 +46,7 @@ struct Session {
     approvals: ApprovalStore,
     budget: BudgetLedger,
     task_epoch: u64,
+    mcp_binding: Option<String>,
     messages: Vec<Value>,
     task_id: String,
     model: ModelChoice,
@@ -367,13 +368,45 @@ impl Session {
                 .or_else(|| cfg.task_id.clone())
                 .unwrap_or_else(|| new_id("task")),
         };
-        if tasks.is_restricted_mcp(&identity.tenant, &task_id)? {
-            return Err("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION".into());
-        }
-        let loaded_checkpoint = match start {
-            SessionStart::Fresh | SessionStart::Dispatch(_) => None,
-            SessionStart::Resume(_) | SessionStart::Recover => {
-                tasks.claim_checkpoint(&identity.tenant, &task_id)?
+        let restricted = tasks.is_restricted_mcp(&identity.tenant, &task_id)?;
+        let mcp_binding = if cfg.mcp_agent_only {
+            Some(crate::mcp::recovery_binding(cfg, &identity, &policy)?)
+        } else {
+            None
+        };
+        let loaded_checkpoint = if restricted {
+            if !matches!(start, SessionStart::Resume(_)) || mcp_binding.is_none() {
+                return Err("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION".into());
+            }
+            if let Some(assertion) = assertion.as_ref() {
+                identity::consume_assertion_nonce(
+                    &cfg.state_dir,
+                    assertion,
+                    Some(&task_id),
+                    false,
+                )?;
+            }
+            Some(
+                tasks.claim_restricted_mcp(
+                    &identity.tenant,
+                    &task_id,
+                    &identity.principal,
+                    &cfg.purpose,
+                    &cfg.root.display().to_string(),
+                    mcp_binding
+                        .as_deref()
+                        .ok_or("MCP_RECOVERY_BINDING_MISSING")?,
+                )?,
+            )
+        } else {
+            if cfg.mcp_agent_only && !matches!(start, SessionStart::Fresh) {
+                return Err("MCP_RECOVERY_TASK_NOT_RESTRICTED".into());
+            }
+            match start {
+                SessionStart::Fresh | SessionStart::Dispatch(_) => None,
+                SessionStart::Resume(_) | SessionStart::Recover => {
+                    tasks.claim_checkpoint(&identity.tenant, &task_id)?
+                }
             }
         };
         if loaded_checkpoint.is_none() {
@@ -551,6 +584,7 @@ Discovered skill names: {skills}{memory}"#,
             approvals,
             budget,
             task_epoch,
+            mcp_binding,
             messages,
             task_id,
             model: ModelChoice::from_config(cfg),
@@ -647,6 +681,11 @@ Discovered skill names: {skills}{memory}"#,
             .await;
         if result.is_err() {
             self.messages = checkpoint;
+            // Do not overwrite a restricted session's last clean durable
+            // boundary, or clear its pending/blocked execution marker.
+            if cfg.mcp_agent_only {
+                return result;
+            }
             let status = if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
                 "cancelled"
             } else {
@@ -723,6 +762,7 @@ Discovered skill names: {skills}{memory}"#,
         let gateway = ModelGateway::new(cfg, &self.model, &self.governance, run_meta.authority)?;
         let mut mcp_cfg = cfg.clone();
         mcp_cfg.task_id = Some(task_id.clone());
+        mcp_cfg.mcp_session_binding = self.mcp_binding.clone();
         let catalogue = if cfg.mcp_agent_only {
             let _permit = crate::broker::admit(cancelled, run_meta.authority).await?;
             self.budget =
@@ -744,6 +784,15 @@ Discovered skill names: {skills}{memory}"#,
         } else {
             None
         };
+        if let Some(binding) = self.mcp_binding.as_ref() {
+            tasks
+                .mcp_boundary(
+                    self.durable_checkpoint(cfg, "running", Some(&run_id), None),
+                    binding.clone(),
+                    true,
+                )
+                .await?;
+        }
         let tool_defs = catalogue.as_ref().map_or_else(specs, |c| c.specs());
 
         // The step allowance is a safety backstop, not the way a task is meant to
@@ -858,6 +907,7 @@ Discovered skill names: {skills}{memory}"#,
                 })?;
                 return Ok(inspected);
             }
+            let mut batch_verified = true;
             let mut batch = if let Some(registry) = &catalogue {
                 let source_calls = registry.batch_cost(&calls)?;
                 self.budget = crate::async_store::run_blocking(
@@ -873,6 +923,16 @@ Discovered skill names: {skills}{memory}"#,
                         step,
                         "mcp_batch_admitted",
                         json!({"digest":batch_digest,"calls":calls.len(),"sourceCallsReserved":source_calls}),
+                    )
+                    .await?;
+                tasks
+                    .mcp_begin_batch(
+                        &self.identity.tenant,
+                        &task_id,
+                        self.task_epoch,
+                        self.mcp_binding
+                            .as_deref()
+                            .ok_or("MCP_RECOVERY_BINDING_MISSING")?,
                     )
                     .await?;
                 let started = std::time::Instant::now();
@@ -908,6 +968,7 @@ Discovered skill names: {skills}{memory}"#,
                         }
                     })
                     .sum::<usize>();
+                batch_verified = verified == source_calls as usize;
                 let skipped = results
                     .iter()
                     .filter_map(|r| r["skipped"].as_u64())
@@ -1107,18 +1168,23 @@ Discovered skill names: {skills}{memory}"#,
                     )
                     .await?;
             }
-            tasks
-                .checkpoint(self.durable_checkpoint(
-                    cfg,
-                    if pending_approval_id.is_some() {
-                        "waiting_approval"
-                    } else {
-                        "running"
-                    },
-                    Some(&run_id),
-                    pending_approval_id.as_deref(),
-                ))
-                .await?;
+            let cp = self.durable_checkpoint(
+                cfg,
+                if pending_approval_id.is_some() {
+                    "waiting_approval"
+                } else {
+                    "running"
+                },
+                Some(&run_id),
+                pending_approval_id.as_deref(),
+            );
+            if let Some(binding) = self.mcp_binding.as_ref() {
+                tasks
+                    .mcp_boundary(cp, binding.clone(), batch_verified)
+                    .await?;
+            } else {
+                tasks.checkpoint(cp).await?;
+            }
             // The agent asked something nobody could answer yet. That ends the turn: the
             // question is its result, and the work picks up when someone answers.
             if let Some(question) = self.asked.as_ref() {
