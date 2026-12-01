@@ -194,7 +194,7 @@ pub(crate) fn evaluate(
     let safe = status["recoveryState"] == "safe"
         && matches!(
             status["taskStatus"].as_str(),
-            Some("running" | "paused" | "completed")
+            Some("running" | "paused" | "completed" | "awaiting_certification")
         );
     let ledger = jani_store::mcp_ledger::Ledger::open(&cfg.state_dir)?;
     let records = ledger.work_evidence(binding)?;
@@ -205,6 +205,7 @@ pub(crate) fn evaluate(
         cfg.purpose.clone(),
     );
     let mut observed = Vec::new();
+    let mut receipt_digests = Vec::new();
     for record in records {
         let call: AuthorizedCall =
             serde_json::from_value(record.call).map_err(|_| "MCP_WORK_EVIDENCE_INVALID")?;
@@ -279,6 +280,7 @@ pub(crate) fn evaluate(
         if result["classification"] != json!(Classification::Public) {
             return Err("MCP_WORK_EVIDENCE_NOT_PUBLIC".into());
         }
+        receipt_digests.push(sha256_hex(&jani_core::crypto::canonical_json(&json!({"requestDigest":record.request_digest,"verifiedAt":record.verified_at,"response":record.response}))?));
         observed.push((action, resource, call.request_digest));
     }
     let after = jani_store::tasks::TaskStore::open(&cfg.state_dir)?
@@ -298,7 +300,7 @@ pub(crate) fn evaluate(
         json!({"id":check.id,"kind":check.kind,"passed":matched.is_some(),"requestDigest":matched.map(|(_,_,digest)|digest)})
     }).collect::<Vec<_>>();
     Ok(
-        json!({"workContractDigest":scope.digest,"taskId":scope.contract.metadata.task_id,"passed":safe && checks.iter().all(|c|c["passed"]==true),"taskStatus":status["taskStatus"],"recoveryState":status["recoveryState"],"checks":checks,"verifiedReads":observed.len(),"networkInvoked":false}),
+        json!({"workContractDigest":scope.digest,"taskId":scope.contract.metadata.task_id,"passed":safe && checks.iter().all(|c|c["passed"]==true),"taskStatus":status["taskStatus"],"recoveryState":status["recoveryState"],"checks":checks,"verifiedReads":observed.len(),"receiptDigests":receipt_digests,"networkInvoked":false}),
     )
 }
 
@@ -346,6 +348,30 @@ mod tests {
             verified: true,
             expires_at: Some(now + 240),
         };
+        let mut assertion = crate::identity::IdentityAssertion {
+            api_version: "jani.dev/v1alpha1".into(),
+            kind: "IdentityAssertion".into(),
+            principal: who.principal.clone(),
+            tenant: who.tenant.clone(),
+            subject_type: who.subject_type.clone(),
+            issuer: who.issuer.clone(),
+            roles: who.roles.clone(),
+            groups: who.groups.clone(),
+            approval_scopes: who.approval_scopes.clone(),
+            issued_at: now - 1,
+            expires_at: now + 240,
+            nonce: "identity-fixture".into(),
+            signature: None,
+        };
+        let sig = sign(1, "identity", &assertion.signing_bytes().unwrap());
+        assertion.signature = Some(crate::identity::IdentitySignature {
+            key_id: sig.key_id,
+            value: sig.value,
+        });
+        let id_path = root.join("identity.json");
+        fs::write(&id_path, serde_json::to_vec(&assertion).unwrap()).unwrap();
+        cfg.identity_path = Some(id_path);
+        cfg.identity_keys = vec![key(1, "identity")];
         let work:WorkContract=serde_json::from_value(json!({
             "apiVersion":"jani.dev/v1alpha1","kind":"WorkContract",
             "metadata":{"taskId":"task","tenant":"org","principal":"human","workspace":root},
@@ -397,6 +423,39 @@ mod tests {
         cfg.policy_path = Some(pp);
         cfg.policy_keys = vec![key(5, "policy")];
         let engine = crate::policy::PolicyEngine::load(&cfg).unwrap();
+        use jani_core::mcp_assignment::{
+            CompletionCertificate, CompletionContext, Context, Grant, SignedCompletion, SignedGrant,
+        };
+        let assignment = Grant {
+            context: Context {
+                tenant: "org".into(),
+                principal: "human".into(),
+                task_id: "task".into(),
+                workspace: root.display().to_string(),
+                purpose: cfg.purpose.clone(),
+                agent: cfg.mcp_agent.clone(),
+                work_contract_digest: scope.digest.clone(),
+                policy_digest: sha256_hex(&policy.signing_bytes().unwrap()),
+                mcp_contract_digest: contract.digest().unwrap(),
+                delegation_digest: grant.digest().unwrap(),
+            },
+            manager: "manager".into(),
+            nonce: "assignment-nonce".into(),
+            prompt_digest: sha256_hex(b"read news"),
+            issued_at: now - 1,
+            expires_at: now + 180,
+        };
+        let sig = sign(6, "manager", &assignment.signing_bytes().unwrap());
+        let signed = SignedGrant {
+            grant: assignment,
+            key_id: sig.key_id,
+            signature: sig.value,
+        };
+        let assignment_path = root.join("assignment.json");
+        fs::write(&assignment_path, serde_json::to_vec(&signed).unwrap()).unwrap();
+        cfg.mcp_assignment_path = Some(assignment_path);
+        cfg.mcp_assignment_keys = vec![key(6, "manager")];
+        cfg.verifier_keys = vec![key(7, "verifier")];
         let binding = crate::mcp::recovery_binding(&cfg, &who, &engine).unwrap();
         let checkpoint = TaskCheckpoint {
             tenant: "org".into(),
@@ -415,7 +474,12 @@ mod tests {
             updated_at: 0,
         };
         let mut tasks = TaskStore::open(&cfg.state_dir).unwrap();
-        tasks.start_restricted_mcp(&checkpoint).unwrap();
+        tasks
+            .start_restricted_mcp_assigned(
+                &checkpoint,
+                Some((&signed.digest().unwrap(), &signed.grant.nonce)),
+            )
+            .unwrap();
         tasks
             .checkpoint(
                 "org",
@@ -495,6 +559,165 @@ mod tests {
             check(&cfg).unwrap()["checks"][0]["requestDigest"],
             call.request_digest
         );
+        let evidence = check(&cfg).unwrap();
+        assert!(crate::mcp_certification::command(&cfg, &who, &binding, &evidence, false).is_err());
+        assert!(tasks
+            .checkpoint(
+                "org",
+                "task",
+                1,
+                "completed",
+                Some("run"),
+                None,
+                "human",
+                &cfg.purpose,
+                &root.display().to_string(),
+                &checkpoint.messages
+            )
+            .is_err());
+        tasks
+            .checkpoint(
+                "org",
+                "task",
+                1,
+                "awaiting_certification",
+                Some("run"),
+                None,
+                "human",
+                &cfg.purpose,
+                &root.display().to_string(),
+                &checkpoint.messages,
+            )
+            .unwrap();
+        assert!(tasks
+            .checkpoint(
+                "org",
+                "task",
+                1,
+                "running",
+                Some("run"),
+                None,
+                "human",
+                &cfg.purpose,
+                &root.display().to_string(),
+                &checkpoint.messages
+            )
+            .is_err());
+        assert!(tasks
+            .claim_restricted_mcp(
+                "org",
+                "task",
+                "human",
+                &cfg.purpose,
+                &root.display().to_string(),
+                &binding
+            )
+            .is_err());
+        let evidence = check(&cfg).unwrap();
+        assert_eq!(evidence["taskStatus"], "awaiting_certification");
+        let context =
+            crate::mcp_certification::command(&cfg, &who, &binding, &evidence, false).unwrap();
+        let mut verify_cfg = cfg.clone();
+        verify_cfg.command = "mcp".into();
+        verify_cfg.sub = Some("certification-context".into());
+        assert_eq!(
+            crate::mcp::command(&verify_cfg).unwrap()["context"],
+            context["context"]
+        );
+        let context: CompletionContext =
+            serde_json::from_value(context["context"].clone()).unwrap();
+        let certificate = CompletionCertificate {
+            context,
+            verifier: "independent-reviewer".into(),
+            issued_at: now_unix(),
+            expires_at: now + 120,
+        };
+        let sig = sign(7, "verifier", &certificate.signing_bytes().unwrap());
+        let valid = SignedCompletion {
+            certificate,
+            key_id: sig.key_id,
+            signature: sig.value,
+        };
+        let cert_path = root.join("completion.json");
+        cfg.mcp_completion_path = Some(cert_path.clone());
+        let write = |cert: &SignedCompletion| {
+            fs::write(&cert_path, serde_json::to_vec(cert).unwrap()).unwrap()
+        };
+        for field in [
+            "checkpointDigest",
+            "evidenceDigest",
+            "assignmentDigest",
+            "bindingDigest",
+            "taskId",
+            "tenant",
+            "epoch",
+        ] {
+            let mut data = serde_json::to_value(&valid).unwrap();
+            data["certificate"]["context"][field] = if field == "epoch" {
+                json!(2)
+            } else {
+                json!("e".repeat(64))
+            };
+            let mut wrong: SignedCompletion = serde_json::from_value(data).unwrap();
+            wrong.signature =
+                sign(7, "verifier", &wrong.certificate.signing_bytes().unwrap()).value;
+            write(&wrong);
+            assert!(
+                crate::mcp_certification::command(&cfg, &who, &binding, &evidence, true).is_err(),
+                "{field}"
+            );
+        }
+        for verifier in ["manager", "human"] {
+            let mut wrong = valid.clone();
+            wrong.certificate.verifier = verifier.into();
+            wrong.signature =
+                sign(7, "verifier", &wrong.certificate.signing_bytes().unwrap()).value;
+            write(&wrong);
+            assert!(
+                crate::mcp_certification::command(&cfg, &who, &binding, &evidence, true).is_err()
+            );
+        }
+        let mut wrong = valid.clone();
+        wrong.key_id = "manager".into();
+        wrong.signature = sign(6, "manager", &wrong.certificate.signing_bytes().unwrap()).value;
+        write(&wrong);
+        assert!(crate::mcp_certification::command(&cfg, &who, &binding, &evidence, true).is_err());
+        write(&valid);
+        let mut revoked_verifier = cfg.clone();
+        revoked_verifier.revoked_keys.push("verifier".into());
+        assert!(crate::mcp_certification::command(
+            &revoked_verifier,
+            &who,
+            &binding,
+            &evidence,
+            true
+        )
+        .is_err());
+        assert_eq!(
+            tasks.load("org", "task").unwrap().unwrap().status,
+            "awaiting_certification"
+        );
+        verify_cfg.sub = Some("certify".into());
+        verify_cfg.mcp_completion_path = cfg.mcp_completion_path.clone();
+        let result = crate::mcp::command(&verify_cfg).unwrap();
+        assert_eq!(result["newlyCertified"], true);
+        assert_eq!(
+            tasks.load("org", "task").unwrap().unwrap().status,
+            "completed"
+        );
+        let evidence = check(&cfg).unwrap();
+        assert_eq!(
+            crate::mcp_certification::command(&cfg, &who, &binding, &evidence, true).unwrap()
+                ["newlyCertified"],
+            false
+        );
+        let mut changed = valid.clone();
+        changed.certificate.verifier = "other-reviewer".into();
+        changed.signature =
+            sign(7, "verifier", &changed.certificate.signing_bytes().unwrap()).value;
+        write(&changed);
+        assert!(crate::mcp_certification::command(&cfg, &who, &binding, &evidence, true).is_err());
+        write(&valid);
         let mut revoked = cfg.clone();
         revoked.revoked_keys.push("receipt".into());
         assert!(check(&revoked).is_err());
@@ -514,6 +737,10 @@ mod tests {
             )
             .unwrap();
         assert!(check(&cfg).is_err());
+        tasks
+            .revoke_mcp_assignment("org", "task", &signed.digest().unwrap())
+            .unwrap();
+        assert!(crate::mcp_certification::command(&cfg, &who, &binding, &evidence, true).is_err());
         drop(ledger);
         drop(tasks);
         fs::remove_dir_all(root).unwrap();

@@ -1096,6 +1096,7 @@ Discovered skill names: {skills}{memory}"#,
                 };
                 let (cp_status, cp_approval) = match pending_approval_id.as_deref() {
                     Some(aid) => ("waiting_approval", Some(aid)),
+                    None if cfg.mcp_assignment_path.is_some() => ("awaiting_certification", None),
                     None => ("completed", None),
                 };
                 tasks
@@ -1120,6 +1121,9 @@ Discovered skill names: {skills}{memory}"#,
                         cancelled,
                     )
                     .await?;
+                }
+                if cfg.mcp_assignment_path.is_some() {
+                    return Ok(format!("Awaiting independent certification: source acceptance passed. No completion certificate has been accepted.\n\n{}",work_acceptance.ok_or("MCP_WORK_ACCEPTANCE_MISSING")?));
                 }
                 return Ok(if let Some(result) = work_acceptance {
                     format!("{inspected}\n\nVerified MCP acceptance evidence: {result}")

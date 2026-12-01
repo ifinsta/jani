@@ -153,6 +153,10 @@ impl TaskStore {
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL, digest TEXT NOT NULL, nonce TEXT NOT NULL,
                 PRIMARY KEY(tenant,task_id), UNIQUE(tenant,nonce)
             );
+            CREATE TABLE IF NOT EXISTS mcp_completion_certificates (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, certificate_json TEXT NOT NULL,
+                PRIMARY KEY(tenant,task_id)
+            );
             CREATE TABLE IF NOT EXISTS mcp_manager_revocations (
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL, digest TEXT NOT NULL, revoked_at INTEGER NOT NULL,
                 PRIMARY KEY(tenant,task_id)
@@ -524,6 +528,95 @@ impl TaskStore {
         let inserted=tx.execute("INSERT OR IGNORE INTO mcp_manager_revocations(tenant,task_id,digest,revoked_at) VALUES(?1,?2,?3,?4)",params![tenant,task,digest,now()]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(inserted == 1)
+    }
+
+    fn candidate_digest(cp: &TaskCheckpoint) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let value = serde_json::json!({"tenant":cp.tenant,"taskId":cp.task_id,"epoch":cp.epoch,"principal":cp.principal,"purpose":cp.purpose,"workspace":cp.workspace,"runId":cp.run_id,"messages":cp.messages});
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&value).map_err(|e| e.to_string())?)
+        ))
+    }
+
+    fn candidate(
+        conn: &Connection,
+        tenant: &str,
+        task: &str,
+        assignment: &str,
+        binding: &str,
+    ) -> Result<(TaskCheckpoint, String), String> {
+        Self::check_assignment(conn, tenant, task, Some(assignment))?;
+        let cp = Self::load_checkpoint(conn, tenant, task)?.ok_or("MCP_COMPLETION_TASK_MISSING")?;
+        let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM mcp_manager_assignments a JOIN restricted_mcp_recovery r ON a.tenant=r.tenant AND a.task_id=r.task_id WHERE a.tenant=?1 AND a.task_id=?2 AND a.digest=?3 AND r.binding=?4 AND r.state='safe')",params![tenant,task,assignment,binding],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !valid
+            || !matches!(cp.status.as_str(), "awaiting_certification" | "completed")
+            || !Self::complete_mcp_history(&cp)
+            || Self::load_graph(conn, tenant, task)?.is_some()
+        {
+            return Err("MCP_COMPLETION_CANDIDATE_NOT_FROZEN".into());
+        }
+        let digest = Self::candidate_digest(&cp)?;
+        Ok((cp, digest))
+    }
+
+    pub fn mcp_completion_candidate(
+        &self,
+        tenant: &str,
+        task: &str,
+        assignment: &str,
+        binding: &str,
+    ) -> Result<(u64, String), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let (cp, digest) = Self::candidate(&tx, tenant, task, assignment, binding)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((cp.epoch, digest))
+    }
+
+    /// Signature and evidence are validated by the independent verifier layer.
+    /// Freeze and epoch checks are repeated in the write transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn certify_mcp_completion(
+        &mut self,
+        tenant: &str,
+        task: &str,
+        assignment: &str,
+        binding: &str,
+        epoch: u64,
+        checkpoint_digest: &str,
+        certificate: &Value,
+        expires_at: u64,
+    ) -> Result<bool, String> {
+        let encoded = serde_json::to_string(certificate).map_err(|e| e.to_string())?;
+        if encoded.len() > 64 * 1024 || expires_at <= now() {
+            return Err("MCP_COMPLETION_EXPIRED_OR_TOO_LARGE".into());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let (cp, digest) = Self::candidate(&tx, tenant, task, assignment, binding)?;
+        if cp.epoch != epoch || digest != checkpoint_digest {
+            return Err("MCP_COMPLETION_CANDIDATE_CHANGED".into());
+        }
+        if cp.status == "completed" {
+            let prior:Option<String>=tx.query_row("SELECT certificate_json FROM mcp_completion_certificates WHERE tenant=?1 AND task_id=?2",params![tenant,task],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+            if prior.as_deref() != Some(encoded.as_str()) {
+                return Err("MCP_COMPLETION_ALREADY_FINALIZED".into());
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        if expires_at <= now() {
+            return Err("MCP_COMPLETION_EXPIRED".into());
+        }
+        tx.execute("INSERT INTO mcp_completion_certificates(tenant,task_id,certificate_json) VALUES(?1,?2,?3)",params![tenant,task,encoded]).map_err(|e|e.to_string())?;
+        tx.execute("UPDATE task_sessions SET status='completed',updated_at=?3 WHERE tenant=?1 AND task_id=?2",params![tenant,task,now()]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     fn complete_mcp_history(cp: &TaskCheckpoint) -> bool {
@@ -1034,6 +1127,25 @@ impl TaskStore {
             .map_err(|e| e.to_string())?;
         if !matches!(status, "failed" | "cancelled") {
             Self::require_not_revoked(&tx, tenant, task_id)?;
+        }
+        let assigned:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM mcp_manager_assignments WHERE tenant=?1 AND task_id=?2)",params![tenant,task_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if assigned {
+            if status == "completed" {
+                return Err("MCP_COMPLETION_CERTIFICATE_REQUIRED".into());
+            }
+            if Self::load_checkpoint(&tx, tenant, task_id)?.is_some_and(|cp| {
+                matches!(cp.status.as_str(), "awaiting_certification" | "completed")
+            }) {
+                return Err("MCP_COMPLETION_CANDIDATE_FROZEN".into());
+            }
+            if status == "awaiting_certification" {
+                let safe:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND state='safe')",params![tenant,task_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+                if !safe {
+                    return Err("MCP_COMPLETION_RECOVERY_UNSAFE".into());
+                }
+            }
+        } else if status == "awaiting_certification" {
+            return Err("MCP_COMPLETION_ASSIGNMENT_REQUIRED".into());
         }
         let current_epoch: Option<i64> = tx
             .query_row(

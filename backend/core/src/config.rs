@@ -206,6 +206,7 @@ pub struct Config {
     pub mcp_contract_digest: Option<String>,
     pub mcp_work_contract_digest: Option<String>,
     pub mcp_assignment_path: Option<PathBuf>,
+    pub mcp_completion_path: Option<PathBuf>,
     pub mcp_assignment_expected_digest: Option<String>,
     pub mcp_assignment_keys: Vec<String>,
     pub mcp_assignment_revocation_path: Option<PathBuf>,
@@ -319,7 +320,7 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify [OPTIONS]
+  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|certification-context|certify [OPTIONS]
   jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
@@ -353,6 +354,7 @@ OPTIONS:
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
   --mcp-contract FILE     Signed MCP governance contract
+  --mcp-completion-certificate FILE  Independent signed completion certificate
   --mcp-assignment FILE         Signed manager MCP assignment
   --mcp-assignment-key ID:HEX   Trusted manager assignment public key
   --mcp-assignment-revocation FILE  Signed revocation for mcp assignment-revoke
@@ -642,6 +644,7 @@ impl Config {
             mcp_contract_digest: None,
             mcp_work_contract_digest: None,
             mcp_assignment_path: None,
+            mcp_completion_path: None,
             mcp_assignment_expected_digest: None,
             mcp_assignment_keys: Vec::new(),
             mcp_assignment_revocation_path: None,
@@ -1142,6 +1145,9 @@ impl Config {
                 "--mcp-contract" => {
                     cfg.mcp_contract_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
+                "--mcp-completion-certificate" => {
+                    cfg.mcp_completion_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
                 "--mcp-assignment" => {
                     cfg.mcp_assignment_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
@@ -1357,6 +1363,15 @@ impl Config {
         }
         let revoke_assignment =
             cfg.command == "mcp" && cfg.sub.as_deref() == Some("assignment-revoke");
+        let certify = cfg.command == "mcp" && cfg.sub.as_deref() == Some("certify");
+        let certification_context =
+            cfg.command == "mcp" && cfg.sub.as_deref() == Some("certification-context");
+        if cfg.mcp_completion_path.is_some() != certify
+            || ((certify || certification_context)
+                && (cfg.mcp_assignment_path.is_none() || cfg.verifier_keys.is_empty()))
+        {
+            return Err("MCP_COMPLETION_PROFILE_INVALID".into());
+        }
         let has_assignment_options = cfg.mcp_assignment_path.is_some()
             || !cfg.mcp_assignment_keys.is_empty()
             || cfg.mcp_assignment_revocation_path.is_some()
@@ -1370,7 +1385,13 @@ impl Config {
                         || (cfg.command == "mcp"
                             && matches!(
                                 cfg.sub.as_deref(),
-                                Some("discover-agent" | "recovery-status" | "work-verify")
+                                Some(
+                                    "discover-agent"
+                                        | "recovery-status"
+                                        | "work-verify"
+                                        | "certification-context"
+                                        | "certify"
+                                )
                             )))));
         if has_assignment_options && assignment_profile_invalid {
             return Err("MCP_ASSIGNMENT_PROFILE_INVALID".into());
@@ -1386,7 +1407,13 @@ impl Config {
                 || (cfg.command == "mcp"
                     && matches!(
                         cfg.sub.as_deref(),
-                        Some("discover-agent" | "recovery-status" | "work-verify")
+                        Some(
+                            "discover-agent"
+                                | "recovery-status"
+                                | "work-verify"
+                                | "certification-context"
+                                | "certify"
+                        )
                     )))
         {
             return Err("MCP_WORK_CONTRACT_REQUIRES_RESTRICTED_PROFILE".into());
