@@ -175,6 +175,17 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     };
     let run_with =
         |op: &str, resource: &str, extra: &[&str]| run_command("authorize", op, resource, extra);
+    let missing_token = run_command("discover-live", "unused", "unused", &[]);
+    assert!(!missing_token.status.success());
+    assert!(String::from_utf8_lossy(&missing_token.stderr).contains("MCP_OAUTH_TOKEN_REQUIRED"));
+    let revoked_live = run_command(
+        "discover-live",
+        "unused",
+        "unused",
+        &["--revoked-key", "contract"],
+    );
+    assert!(!revoked_live.status.success());
+    assert!(String::from_utf8_lossy(&revoked_live.stderr).contains("revoked"));
     let discovery = run_command("discover", "unused", "unused", &[]);
     assert!(
         discovery.status.success(),
@@ -292,6 +303,19 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("DELEGATION_SERVER_BINDING_MISMATCH"));
 
+    let mut commit_only = grant.clone();
+    commit_only.operations = vec!["records.update".into()];
+    resign_delegation(&mut commit_only);
+    write_grant(&commit_only);
+    let empty = run_command("discover-live", "unused", "unused", &[]);
+    assert!(
+        empty.status.success(),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+    let empty: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(empty["networkInvoked"], false);
+    assert_eq!(empty["capabilities"], json!([]));
     write_grant(&grant);
     let mut narrow_operation = contract.clone();
     narrow_operation

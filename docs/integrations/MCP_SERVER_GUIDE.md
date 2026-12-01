@@ -13,12 +13,18 @@ tests: []
 # MCP source-server integration
 
 ## Interoperability profile
-- Jani currently supports a constrained HTTPS MCP tools/call exchange using signed governance contracts, delegations and receipts. The offline signed-contract catalogue is supported; it is not a full remote MCP discovery or credential-management client.
+- Jani currently supports a constrained HTTPS MCP tools/call exchange using signed governance contracts, delegations and receipts. The signed-contract catalogue supports offline discovery and a bounded remote tools/list availability intersection. It is not a general stateful MCP or credential-management client.
 ## Discover and pin capabilities
 
 Use `jani mcp discover` with the same trusted identity, task, purpose, signed contract, delegation and trust-root options used by `jani mcp authorize`. The catalogue does not require a bearer token or an argument file and performs no network calls. It excludes user-only commit operations and filters candidate resources through the delegation and organizational policy. The returned input schema restricts the resource to the discovered exact scope. It does not authorize future requests.
 
 For subsequent authorize, call or validate-response commands, pass the returned contractDigest and delegationDigest as `--mcp-contract-digest` and `--mcp-delegation-digest` respectively to reject a changed signed contract or grant. On a mismatch, rediscover and re-evaluate the intended operation rather than automatically rebinding. Full argument validation, source-side access checks, response attestation and human-only commit restrictions remain mandatory.
+
+## Live availability discovery
+
+Use `jani mcp discover-live` with the same signed identity, contract, delegation, policy and trust-root options as offline discovery, plus `--mcp-token-file`. For signed organizational policies, permit the read action `mcp.tools.list` on `mcp:<server-id>:catalogue`; individual operations still require their own permissions. A missing local candidate set causes no network request. The server must support the existing stateless HTTPS profile with JSON-RPC tools/list, including cursor pagination where needed, and independently filter its response under the bearer token and signed delegation.
+
+Jani intersects the remote names with locally permitted signed operations and requires exact signed input schema equality for candidates. Unknown names and remote descriptions never become capabilities. Duplicate names, schema drift, repeated cursors, malformed response and exceeded limits fail closed. Limits: eight pages, 512 names, 1 MiB per response, 1,024-byte cursors, 30-second overall deadline. A successful listing is advisory availability, not execution authority. The client does not yet negotiate stateful MCP sessions or automatically expose remote tools to the model.
 
 ## Server implementer checklist
 1. Expose a fixed tools/call operation approved in the signed governance contract, with closed input schema and explicit read or prepare mode.
