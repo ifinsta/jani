@@ -521,9 +521,21 @@ fn binding_digest(
         "identityKeys":cfg.identity_keys,"policyKeys":cfg.policy_keys,"contractKeys":cfg.mcp_contract_keys,
         "delegationKeys":cfg.mcp_delegation_keys,"receiptKeys":cfg.mcp_receipt_keys,"revoked":cfg.revoked_keys,
     });
-    if let Some(scope) = crate::mcp_work::Scope::load(cfg, who)? {
+    let work = crate::mcp_work::Scope::load(cfg, who)?;
+    if let Some(scope) = work.as_ref() {
         scope.validate_source(contract, grant)?;
         value["workContractDigest"] = json!(scope.digest);
+    }
+    if let Some(assignment) = crate::mcp_manager::verify(
+        cfg,
+        who,
+        policy,
+        contract,
+        grant,
+        work.as_ref().map(|s| s.digest.as_str()),
+    )? {
+        value["managerAssignmentDigest"] = json!(assignment.digest()?);
+        value["managerAssignmentKeys"] = json!(cfg.mcp_assignment_keys);
     }
     Ok(sha256_hex(&jani_core::crypto::canonical_json(&value)?))
 }
@@ -620,6 +632,22 @@ impl LiveContext {
             let scope = crate::mcp_work::Scope::load(&self.cfg, &self.identity)?
                 .ok_or("MCP_WORK_CONTRACT_REQUIRED")?;
             scope.validate_source(&self.contract, &self.delegation)?;
+        }
+        if self.cfg.mcp_assignment_path.is_some() {
+            let engine = PolicyEngine::load(&self.cfg)?;
+            let binding = recovery_binding(&self.cfg, &self.identity, &engine)?;
+            if self.cfg.mcp_session_binding.as_deref() != Some(binding.as_str()) {
+                return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+            }
+        } else {
+            jani_store::tasks::TaskStore::open(&self.cfg.state_dir)?.check_mcp_assignment(
+                &self.identity.tenant,
+                self.cfg
+                    .task_id
+                    .as_deref()
+                    .ok_or("MCP_ASSIGNMENT_TASK_REQUIRED")?,
+                None,
+            )?;
         }
         self.policy_authority
             .require_current()
@@ -794,6 +822,11 @@ async fn command_inner<F: Future<Output = JResult<()>>>(
 
 fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     let sub = cfg.sub.as_deref().ok_or("MCP subcommand required")?;
+    if sub == "assignment-revoke" {
+        let result = crate::mcp_manager::revoke(cfg)?;
+        audit(cfg, "mcp.assignment.revoke", true, "MCP_ASSIGNMENT_REVOKED")?;
+        return Ok(Prepared::Immediate(result));
+    }
     if matches!(sub, "review-verify" | "review-accept") {
         return verify_review_clearance(cfg, sub == "review-accept").map(Prepared::Immediate);
     }
@@ -866,6 +899,23 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
     }
 
     let work = crate::mcp_work::Scope::load(cfg, &identity)?;
+    if cfg.mcp_assignment_path.is_some() {
+        let engine = PolicyEngine::load(cfg)?;
+        crate::mcp_manager::verify(
+            cfg,
+            &identity,
+            &engine,
+            &contract,
+            &delegation,
+            work.as_ref().map(|s| s.digest.as_str()),
+        )?;
+    } else {
+        jani_store::tasks::TaskStore::open(&cfg.state_dir)?.check_mcp_assignment(
+            &identity.tenant,
+            task_id,
+            None,
+        )?;
+    }
     if let Some(scope) = work.as_ref() {
         scope.validate_source(&contract, &delegation)?;
         if !matches!(
@@ -905,6 +955,12 @@ fn prepare(cfg: &Config, inline_args: Option<Value>) -> JResult<Prepared> {
             .authority_window(Some(&identity))
             .require_current()
             .map_err(|e| e.to_string())?;
+        if cfg.mcp_assignment_path.is_some() {
+            let engine = PolicyEngine::load(cfg)?;
+            if recovery_binding(cfg, &identity, &engine)? != binding {
+                return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+            }
+        }
         audit(
             cfg,
             "mcp.work.verify",

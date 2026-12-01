@@ -205,6 +205,10 @@ pub struct Config {
     pub mcp_contract_path: Option<PathBuf>,
     pub mcp_contract_digest: Option<String>,
     pub mcp_work_contract_digest: Option<String>,
+    pub mcp_assignment_path: Option<PathBuf>,
+    pub mcp_assignment_expected_digest: Option<String>,
+    pub mcp_assignment_keys: Vec<String>,
+    pub mcp_assignment_revocation_path: Option<PathBuf>,
     pub mcp_delegation_digest: Option<String>,
     pub mcp_delegation_path: Option<PathBuf>,
     pub mcp_input_path: Option<PathBuf>,
@@ -349,6 +353,9 @@ OPTIONS:
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
   --mcp-contract FILE     Signed MCP governance contract
+  --mcp-assignment FILE         Signed manager MCP assignment
+  --mcp-assignment-key ID:HEX   Trusted manager assignment public key
+  --mcp-assignment-revocation FILE  Signed revocation for mcp assignment-revoke
   --mcp-work-contract-digest SHA256  Pin the enterprise restricted work contract
   --mcp-contract-digest SHA256   Pin the discovered signed contract
   --mcp-delegation-digest SHA256 Pin the discovered signed delegation
@@ -634,6 +641,10 @@ impl Config {
             mcp_contract_path: None,
             mcp_contract_digest: None,
             mcp_work_contract_digest: None,
+            mcp_assignment_path: None,
+            mcp_assignment_expected_digest: None,
+            mcp_assignment_keys: Vec::new(),
+            mcp_assignment_revocation_path: None,
             mcp_delegation_digest: None,
             mcp_delegation_path: None,
             mcp_input_path: None,
@@ -1131,6 +1142,16 @@ impl Config {
                 "--mcp-contract" => {
                     cfg.mcp_contract_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
+                "--mcp-assignment" => {
+                    cfg.mcp_assignment_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-assignment-key" => {
+                    cfg.mcp_assignment_keys.push(take_value(args, &mut i, a)?)
+                }
+                "--mcp-assignment-revocation" => {
+                    cfg.mcp_assignment_revocation_path =
+                        Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
                 "--mcp-work-contract-digest" => {
                     cfg.mcp_work_contract_digest = Some(take_value(args, &mut i, a)?)
                 }
@@ -1333,6 +1354,32 @@ impl Config {
             return Err(
                 "MCP_SUPERVISOR_REQUIRES_RESTRICTED_RUN_OR_RESUME_WITH_EXPLICIT_TASK".into(),
             );
+        }
+        let revoke_assignment =
+            cfg.command == "mcp" && cfg.sub.as_deref() == Some("assignment-revoke");
+        let has_assignment_options = cfg.mcp_assignment_path.is_some()
+            || !cfg.mcp_assignment_keys.is_empty()
+            || cfg.mcp_assignment_revocation_path.is_some()
+            || revoke_assignment;
+        let assignment_profile_invalid = cfg.mcp_assignment_path.is_none()
+            || cfg.mcp_assignment_keys.is_empty()
+            || cfg.mcp_assignment_revocation_path.is_some() != revoke_assignment
+            || (!revoke_assignment
+                && (cfg.mcp_work_contract_digest.is_none()
+                    || !(cfg.mcp_agent_only
+                        || (cfg.command == "mcp"
+                            && matches!(
+                                cfg.sub.as_deref(),
+                                Some("discover-agent" | "recovery-status" | "work-verify")
+                            )))));
+        if has_assignment_options && assignment_profile_invalid {
+            return Err("MCP_ASSIGNMENT_PROFILE_INVALID".into());
+        }
+        if cfg.mcp_assignment_path.is_some()
+            && cfg.command == "resume"
+            && (cfg.prompt.is_some() || !cfg.positional.is_empty())
+        {
+            return Err("MCP_ASSIGNMENT_RESUME_PROMPT_DENIED".into());
         }
         if cfg.mcp_work_contract_digest.is_some()
             && !(cfg.mcp_agent_only

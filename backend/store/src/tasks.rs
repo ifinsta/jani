@@ -149,6 +149,14 @@ impl TaskStore {
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL,
                 PRIMARY KEY (tenant, task_id)
             );
+            CREATE TABLE IF NOT EXISTS mcp_manager_assignments (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, digest TEXT NOT NULL, nonce TEXT NOT NULL,
+                PRIMARY KEY(tenant,task_id), UNIQUE(tenant,nonce)
+            );
+            CREATE TABLE IF NOT EXISTS mcp_manager_revocations (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, digest TEXT NOT NULL, revoked_at INTEGER NOT NULL,
+                PRIMARY KEY(tenant,task_id)
+            );
             CREATE TABLE IF NOT EXISTS restricted_mcp_recovery (
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL,
                 binding TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('safe','pending','blocked')),
@@ -394,6 +402,16 @@ impl TaskStore {
     /// Atomically establish a fresh restricted task and a durable mode fence.
     /// A crash cannot turn a restricted session into an ordinary coding task.
     pub fn start_restricted_mcp(&mut self, cp: &TaskCheckpoint) -> Result<(), String> {
+        self.start_restricted_mcp_assigned(cp, None)
+    }
+
+    /// The caller has verified the manager signature. Admit nonce and mode
+    /// fence in the same transaction; revocation is a permanent task fence.
+    pub fn start_restricted_mcp_assigned(
+        &mut self,
+        cp: &TaskCheckpoint,
+        assignment: Option<(&str, &str)>,
+    ) -> Result<(), String> {
         let encoded = serde_json::to_string(&cp.messages).map_err(|e| e.to_string())?;
         let tx = self
             .conn
@@ -405,6 +423,15 @@ impl TaskStore {
         {
             return Err("MCP_RESTRICTED_TASK_ALREADY_EXISTS: reconciliation required".into());
         }
+        Self::check_assignment(
+            &tx,
+            &cp.tenant,
+            &cp.task_id,
+            assignment.map(|(digest, _)| digest),
+        )?;
+        if let Some((digest, nonce)) = assignment {
+            tx.execute("INSERT INTO mcp_manager_assignments(tenant,task_id,digest,nonce) VALUES(?1,?2,?3,?4)",params![cp.tenant,cp.task_id,digest,nonce]).map_err(|_|"MCP_ASSIGNMENT_NONCE_REPLAY")?;
+        }
         tx.execute(
             "INSERT INTO restricted_mcp_sessions(tenant,task_id) VALUES(?1,?2)",
             params![cp.tenant, cp.task_id],
@@ -414,6 +441,89 @@ impl TaskStore {
             VALUES(?1,?2,1,'ready',?3,?4,?5,?6,?7)",
             params![cp.tenant,cp.task_id,cp.principal,cp.purpose,cp.workspace,encoded,now() as i64]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    fn require_not_revoked(conn: &Connection, tenant: &str, task: &str) -> Result<(), String> {
+        let revoked:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM mcp_manager_revocations WHERE tenant=?1 AND task_id=?2)",params![tenant,task],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if revoked {
+            return Err("MCP_ASSIGNMENT_REVOKED".into());
+        }
+        Ok(())
+    }
+
+    fn check_assignment(
+        conn: &Connection,
+        tenant: &str,
+        task: &str,
+        digest: Option<&str>,
+    ) -> Result<(), String> {
+        Self::require_not_revoked(conn, tenant, task)?;
+        let admitted: Option<String> = conn
+            .query_row(
+                "SELECT digest FROM mcp_manager_assignments WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if admitted.as_deref().is_some_and(|pin| Some(pin) != digest) {
+            return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+        }
+        Ok(())
+    }
+
+    pub fn check_mcp_assignment(
+        &self,
+        tenant: &str,
+        task: &str,
+        digest: Option<&str>,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        Self::check_assignment(&tx, tenant, task, digest)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn revoke_mcp_assignment(
+        &mut self,
+        tenant: &str,
+        task: &str,
+        digest: &str,
+    ) -> Result<bool, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let admitted: Option<String> = tx
+            .query_row(
+                "SELECT digest FROM mcp_manager_assignments WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if admitted.as_deref().is_some_and(|pin| pin != digest) {
+            return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+        }
+        if admitted.is_none() && Self::load_checkpoint(&tx, tenant, task)?.is_some() {
+            return Err("MCP_ASSIGNMENT_NOT_ADMITTED".into());
+        }
+        let prior: Option<String> = tx
+            .query_row(
+                "SELECT digest FROM mcp_manager_revocations WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if prior.as_deref().is_some_and(|pin| pin != digest) {
+            return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+        }
+        let inserted=tx.execute("INSERT OR IGNORE INTO mcp_manager_revocations(tenant,task_id,digest,revoked_at) VALUES(?1,?2,?3,?4)",params![tenant,task,digest,now()]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(inserted == 1)
     }
 
     fn complete_mcp_history(cp: &TaskCheckpoint) -> bool {
@@ -523,6 +633,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_not_revoked(&tx, &cp.tenant, &cp.task_id)?;
         let old = Self::load_checkpoint(&tx, &cp.tenant, &cp.task_id)?
             .ok_or("MCP_RECOVERY_TASK_MISSING")?;
         if old.epoch != cp.epoch
@@ -562,6 +673,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_not_revoked(&tx, tenant, task)?;
         let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_sessions t JOIN restricted_mcp_recovery r ON t.tenant=r.tenant AND t.task_id=r.task_id WHERE t.tenant=?1 AND t.task_id=?2 AND t.epoch=?3 AND t.status='running' AND r.state='pending')",params![tenant,task,epoch as i64],|r|r.get(0)).map_err(|e|e.to_string())?;
         if !valid {
             return Err("MCP_GRAPH_STALE_EPOCH".into());
@@ -617,6 +729,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_not_revoked(&tx, &cp.tenant, &cp.task_id)?;
         let old = Self::load_checkpoint(&tx, &cp.tenant, &cp.task_id)?
             .ok_or("MCP_RECOVERY_TASK_MISSING")?;
         if old.epoch != cp.epoch
@@ -693,6 +806,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_not_revoked(&tx, tenant, task)?;
         let changed=tx.execute("UPDATE restricted_mcp_recovery SET state=CASE WHEN state='blocked' THEN 'blocked' ELSE 'pending' END
             WHERE tenant=?1 AND task_id=?2 AND binding=?3 AND state IN ('safe','blocked')
             AND EXISTS(SELECT 1 FROM task_sessions WHERE tenant=?1 AND task_id=?2 AND epoch=?4 AND status='running')",
@@ -787,6 +901,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_not_revoked(&tx, tenant, task)?;
         let cp = Self::load_checkpoint(&tx, tenant, task)?.ok_or("MCP_RECOVERY_TASK_MISSING")?;
         let state:Option<String>=tx.query_row("SELECT state FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3",params![tenant,task,binding],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         let safe = state.as_deref() == Some("safe")
@@ -848,6 +963,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_not_revoked(&tx, tenant, task)?;
         let mut cp =
             Self::load_checkpoint(&tx, tenant, task)?.ok_or("MCP_RECOVERY_TASK_MISSING")?;
         if expected_epoch.is_some_and(|e| e != cp.epoch) {
@@ -916,6 +1032,9 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        if !matches!(status, "failed" | "cancelled") {
+            Self::require_not_revoked(&tx, tenant, task_id)?;
+        }
         let current_epoch: Option<i64> = tx
             .query_row(
                 "SELECT epoch FROM task_sessions WHERE tenant=?1 AND task_id=?2",
@@ -977,6 +1096,7 @@ impl TaskStore {
     /// Require the current session generation without modifying state.
     /// The caller must still fence writes atomically at their commit boundary.
     pub fn require_epoch(&self, tenant: &str, task_id: &str, epoch: u64) -> Result<(), String> {
+        Self::require_not_revoked(&self.conn, tenant, task_id)?;
         let matches: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM task_sessions WHERE tenant=?1 AND task_id=?2 AND epoch=?3)",
             params![tenant, task_id, epoch as i64],
@@ -1390,6 +1510,114 @@ mod tests {
             )
             .unwrap();
         store.mcp_boundary(cp, "binding", true).unwrap();
+    }
+
+    #[test]
+    fn signed_assignment_admission_nonce_and_revocation_are_durable() {
+        let dir = crate::test_temp_dir("jani-manager-assignment");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let mut cp = recovery_checkpoint("assigned");
+        let digest = "a".repeat(64);
+        store
+            .start_restricted_mcp_assigned(&cp, Some((&digest, "nonce")))
+            .unwrap();
+        assert!(store
+            .check_mcp_assignment("tenant", "assigned", None)
+            .is_err());
+        assert!(store
+            .check_mcp_assignment("tenant", "assigned", Some("wrong"))
+            .is_err());
+        assert!(store
+            .check_mcp_assignment("tenant", "assigned", Some(&digest))
+            .is_ok());
+        let other = recovery_checkpoint("other");
+        assert!(store
+            .start_restricted_mcp_assigned(&other, Some((&digest, "nonce")))
+            .is_err());
+        assert!(store.load("tenant", "other").unwrap().is_none());
+        cp.status = "running".into();
+        store
+            .checkpoint(
+                "tenant",
+                "assigned",
+                1,
+                "running",
+                Some("run"),
+                None,
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                &cp.messages,
+            )
+            .unwrap();
+        store.mcp_boundary(&cp, "binding", true).unwrap();
+        assert!(store
+            .revoke_mcp_assignment("tenant", "assigned", "wrong")
+            .is_err());
+        assert!(store
+            .revoke_mcp_assignment("tenant", "assigned", &digest)
+            .unwrap());
+        assert!(!store
+            .revoke_mcp_assignment("tenant", "assigned", &digest)
+            .unwrap());
+        drop(store);
+        let mut store = TaskStore::open(&dir).unwrap();
+        assert!(store
+            .check_mcp_assignment("tenant", "assigned", Some(&digest))
+            .is_err());
+        assert!(store.require_epoch("tenant", "assigned", 1).is_err());
+        assert!(store
+            .claim_restricted_mcp(
+                "tenant",
+                "assigned",
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                "binding"
+            )
+            .is_err());
+        assert!(store
+            .reserve_mcp_restart("tenant", "assigned", 1, "binding", 9)
+            .is_err());
+        assert!(store
+            .mcp_begin_batch("tenant", "assigned", 1, "binding")
+            .is_err());
+        assert!(store
+            .checkpoint(
+                "tenant",
+                "assigned",
+                1,
+                "completed",
+                None,
+                None,
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                &cp.messages
+            )
+            .is_err());
+        let ordinary = recovery_checkpoint("unassigned");
+        store.start_restricted_mcp(&ordinary).unwrap();
+        assert!(store
+            .revoke_mcp_assignment("tenant", "unassigned", &digest)
+            .is_err());
+        assert!(store
+            .revoke_mcp_assignment("tenant", "unstarted", &digest)
+            .unwrap());
+        assert!(store
+            .revoke_mcp_assignment("tenant", "unstarted", "wrong")
+            .is_err());
+        assert!(store
+            .start_restricted_mcp_assigned(
+                &recovery_checkpoint("unstarted"),
+                Some((&digest, "fresh"))
+            )
+            .is_err());
+        assert!(store
+            .check_mcp_assignment("another", "assigned", None)
+            .is_ok());
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
