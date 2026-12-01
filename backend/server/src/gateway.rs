@@ -1,9 +1,12 @@
 use crate::budget::BudgetLedger;
 use crate::config::{Config, JResult, ModelChoice};
 use crate::data::{Governance, ModelSink};
-use crate::model::{ChatModel, ModelDelta};
+use crate::model::{ChatModel, ModelDelta, ModelReply};
+use crate::provider::{Fallback, Provider};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
 const PREVIEW_TEXT: &str = "assistant-stream";
 const PREVIEW_REASONING: &str = "assistant-reasoning";
@@ -100,10 +103,17 @@ fn pem_hold_start(text: &str) -> Option<usize> {
 /// The only component allowed to see provider credentials and to transmit model
 /// context. Every request is redacted and authorized by the data governance kernel
 /// before it leaves the process.
-pub struct ModelGateway<'a> {
+struct Route {
     model: ChatModel,
-    governance: &'a Governance,
     sink: ModelSink,
+    provider: Arc<Provider>,
+    fallback_price: Option<(f64, f64)>,
+}
+
+pub struct ModelGateway<'a> {
+    routes: Vec<Route>,
+    managed: bool,
+    governance: &'a Governance,
     authority: jani_core::authority::AuthorityWindow,
 }
 
@@ -123,22 +133,111 @@ impl<'a> ModelGateway<'a> {
         governance: &'a Governance,
         authority: jani_core::authority::AuthorityWindow,
     ) -> JResult<Self> {
-        let model = ChatModel::new(choice, authority)?;
-        let sink = ModelSink {
-            provider: provider_from_base(&choice.api_base),
-            model: choice.model.clone(),
-            provider_class: cfg.provider_class.clone(),
-            region: cfg.provider_region.clone(),
-        };
-        Ok(Self {
-            model,
+        Self::with_fallbacks(
+            cfg,
+            choice,
             governance,
-            sink,
+            authority,
+            crate::provider::fallbacks()?,
+        )
+    }
+
+    fn with_fallbacks(
+        cfg: &Config,
+        choice: &ModelChoice,
+        governance: &'a Governance,
+        authority: jani_core::authority::AuthorityWindow,
+        fallbacks: Vec<Fallback>,
+    ) -> JResult<Self> {
+        let managed = !fallbacks.is_empty();
+        let make_route = |choice: &ModelChoice, region: &str, class: &str| -> JResult<Route> {
+            crate::config::validate_api_base(&choice.api_base)?;
+            let model = ChatModel::new(choice, authority)?;
+            Ok(Route {
+                model: if managed {
+                    model.strict_attempt()
+                } else {
+                    model
+                },
+                sink: ModelSink {
+                    provider: provider_from_base(&choice.api_base),
+                    model: choice.model.clone(),
+                    provider_class: class.to_owned(),
+                    region: region.to_owned(),
+                },
+                provider: Provider::for_choice(choice)?,
+                fallback_price: None,
+            })
+        };
+        let mut routes = vec![make_route(
+            choice,
+            &cfg.provider_region,
+            &cfg.provider_class,
+        )?];
+        let mut seen = std::collections::HashSet::new();
+        for fallback in fallbacks {
+            if !seen.insert(fallback.profile.clone()) {
+                return Err("duplicate fallback profile".into());
+            }
+            if fallback.region != cfg.provider_region
+                || fallback.provider_class != cfg.provider_class
+            {
+                return Err("fallback must match the selected provider region and class".into());
+            }
+            let candidate = cfg
+                .model_choices
+                .iter()
+                .find(|c| c.label == fallback.profile)
+                .ok_or_else(|| format!("unknown fallback model profile '{}'", fallback.profile))?;
+            // An operator may switch the primary to one of the configured fallbacks.
+            if candidate.label == choice.label {
+                continue;
+            }
+            if candidate.protocol != choice.protocol
+                || candidate.max_output_tokens > choice.max_output_tokens
+            {
+                return Err(
+                    "fallback must use the same protocol and no greater output limit".into(),
+                );
+            }
+            let mut route = make_route(candidate, &fallback.region, &fallback.provider_class)?;
+            route.fallback_price = Some((fallback.usd_per_1k_input, fallback.usd_per_1k_output));
+            if routes
+                .iter()
+                .any(|r| Arc::ptr_eq(&r.provider, &route.provider))
+            {
+                return Err(
+                    "fallback must use distinct provider capacity (endpoint or credential)".into(),
+                );
+            }
+            routes.push(route);
+        }
+        Ok(Self {
+            routes,
+            managed,
+            governance,
             authority,
         })
     }
 
-    pub fn complete(
+    async fn finish_reply(&self, reply: ModelReply, budget: &mut BudgetLedger) -> JResult<Value> {
+        let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
+        *budget = crate::async_store::run_blocking(
+            budget.worker_job(move |ledger| ledger.record_usage(input, output)),
+        )
+        .await?;
+        self.authority
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        let mut message = reply.message;
+        self.inspect_reply_message(&mut message)?;
+        self.authority
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        Ok(message)
+    }
+
+    pub async fn complete(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -146,11 +245,12 @@ impl<'a> ModelGateway<'a> {
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
         self.complete_choosing(messages, tools, "auto", budget, cancelled)
+            .await
     }
 
     /// The closing handoff of a turn: same governance, budget and egress checks,
     /// but the model may not call tools.
-    pub fn complete_without_tools(
+    pub async fn complete_without_tools(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -158,6 +258,7 @@ impl<'a> ModelGateway<'a> {
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
         self.complete_choosing(messages, tools, "none", budget, cancelled)
+            .await
     }
 
     fn inspect_reply_message(&self, message: &mut Value) -> JResult<()> {
@@ -197,7 +298,7 @@ impl<'a> ModelGateway<'a> {
         Ok(())
     }
 
-    fn complete_choosing(
+    async fn complete_choosing(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -208,105 +309,168 @@ impl<'a> ModelGateway<'a> {
         if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
             return Err("MODEL_CANCELLED".into());
         }
-        budget.check_model_budget()?;
         let (redacted, envelopes) = self.governance.prepare_model_request(messages)?;
-        self.governance
-            .authorize_model_egress(&envelopes, &self.sink)?;
-        let reply = self
-            .model
-            .complete_with(&redacted, tools, tool_choice, cancelled)?;
-        budget.record_usage(reply.prompt_tokens, reply.completion_tokens)?;
-        self.authority
-            .require_current()
-            .map_err(|e| e.to_string())?;
-        let mut message = reply.message;
-        self.inspect_reply_message(&mut message)?;
-        self.authority
-            .require_current()
-            .map_err(|e| e.to_string())?;
-        Ok(message)
+        for route in &self.routes {
+            self.governance
+                .authorize_model_egress(&envelopes, &route.sink)?;
+            if self.managed && route.provider.cooling()? {
+                continue;
+            }
+            let _permit = route.provider.admit(cancelled, self.authority).await?;
+            // A different request may have received a rate limit while we waited.
+            if self.managed && route.provider.cooling()? {
+                continue;
+            }
+            let price = route.fallback_price;
+            *budget = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
+                ledger.refresh_model_budget()?;
+                if let Some((input, output)) = price {
+                    ledger.check_provider_price(input, output)?;
+                }
+                Ok(())
+            }))
+            .await?;
+            self.authority
+                .require_current()
+                .map_err(|e| e.to_string())?;
+            if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
+                return Err("MODEL_CANCELLED".into());
+            }
+            let started = Instant::now();
+            let outcome = route
+                .model
+                .complete_with_async(&redacted, tools, tool_choice, cancelled)
+                .await;
+            let _ = route.provider.observe(&outcome, started.elapsed());
+            match outcome {
+                Ok(reply) => return self.finish_reply(reply, budget).await,
+                Err(error) if self.managed && error == crate::model::RATE_LIMITED => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err("all configured provider routes are rate-limited or cooling down".into())
     }
 
     /// Streams inspected previews of the answer and reasoning while the model
     /// works. Only complete lines are released after output inspection, so a
     /// partial secret is never displayed; the final message is inspected whole.
-    pub fn complete_streaming(
+    pub async fn complete_streaming(
         &self,
         messages: &[Value],
         tools: &[Value],
         budget: &mut BudgetLedger,
-        on_delta: &mut dyn FnMut(ModelDelta) -> JResult<()>,
+        on_delta: &mut (dyn FnMut(ModelDelta) -> JResult<()> + Send),
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
         if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
             return Err("MODEL_CANCELLED".into());
         }
-        budget.check_model_budget()?;
         let (redacted, envelopes) = self.governance.prepare_model_request(messages)?;
-        self.governance
-            .authorize_model_egress(&envelopes, &self.sink)?;
-        let mut text = Preview::default();
-        let mut reasoning = Preview::default();
-        let mut publish = |delta| -> JResult<()> {
-            if self.authority.require_current().is_ok() {
-                on_delta(delta)?;
+        for route in &self.routes {
+            self.governance
+                .authorize_model_egress(&envelopes, &route.sink)?;
+            if self.managed && route.provider.cooling()? {
+                continue;
             }
-            Ok(())
-        };
-        let reply = self.model.complete_streaming(
-            &redacted,
-            tools,
-            &mut |delta| {
-                // Wait for the provider's usage trailer while withholding late output.
-                if self.authority.require_current().is_err() {
-                    return Ok(());
-                }
-                match delta {
-                    ModelDelta::Text(chunk) => {
-                        text.push(&chunk);
-                        if let Some(released) = text.release(
-                            |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
-                            false,
-                        )? {
-                            publish(ModelDelta::Text(released))?;
-                        }
-                    }
-                    ModelDelta::Reasoning(chunk) => {
-                        reasoning.push(&chunk);
-                        if let Some(released) = reasoning.release(
-                            |raw| self.governance.inspect_model_output(raw, PREVIEW_REASONING),
-                            false,
-                        )? {
-                            publish(ModelDelta::Reasoning(released))?;
-                        }
-                    }
+            let _permit = route.provider.admit(cancelled, self.authority).await?;
+            if self.managed && route.provider.cooling()? {
+                continue;
+            }
+            let price = route.fallback_price;
+            *budget = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
+                ledger.refresh_model_budget()?;
+                if let Some((input, output)) = price {
+                    ledger.check_provider_price(input, output)?;
                 }
                 Ok(())
-            },
-            cancelled,
-        )?;
-        budget.record_usage(reply.prompt_tokens, reply.completion_tokens)?;
-        self.authority
-            .require_current()
-            .map_err(|e| e.to_string())?;
-        if let Some(released) = text.release(
-            |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
-            true,
-        )? {
-            publish(ModelDelta::Text(released))?;
+            }))
+            .await?;
+            self.authority
+                .require_current()
+                .map_err(|e| e.to_string())?;
+            if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
+                return Err("MODEL_CANCELLED".into());
+            }
+            let started = Instant::now();
+            let mut text = Preview::default();
+            let mut reasoning = Preview::default();
+            let mut publish = |delta| -> JResult<()> {
+                if self.authority.require_current().is_ok() {
+                    on_delta(delta)?;
+                }
+                Ok(())
+            };
+            let outcome = route
+                .model
+                .complete_streaming_async(
+                    &redacted,
+                    tools,
+                    &mut |delta| {
+                        // Wait for the provider's usage trailer while withholding late output.
+                        if self.authority.require_current().is_err() {
+                            return Ok(());
+                        }
+                        match delta {
+                            ModelDelta::Text(chunk) => {
+                                text.push(&chunk);
+                                if let Some(released) = text.release(
+                                    |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
+                                    false,
+                                )? {
+                                    publish(ModelDelta::Text(released))?;
+                                }
+                            }
+                            ModelDelta::Reasoning(chunk) => {
+                                reasoning.push(&chunk);
+                                if let Some(released) = reasoning.release(
+                                    |raw| {
+                                        self.governance.inspect_model_output(raw, PREVIEW_REASONING)
+                                    },
+                                    false,
+                                )? {
+                                    publish(ModelDelta::Reasoning(released))?;
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                    cancelled,
+                )
+                .await;
+            let _ = route.provider.observe(&outcome, started.elapsed());
+            let reply = match outcome {
+                Ok(reply) => reply,
+                Err(error) if self.managed && error == crate::model::RATE_LIMITED => continue,
+                Err(error) => return Err(error),
+            };
+            let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
+            *budget = crate::async_store::run_blocking(
+                budget.worker_job(move |ledger| ledger.record_usage(input, output)),
+            )
+            .await?;
+            self.authority
+                .require_current()
+                .map_err(|e| e.to_string())?;
+            if let Some(released) = text.release(
+                |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
+                true,
+            )? {
+                publish(ModelDelta::Text(released))?;
+            }
+            if let Some(released) = reasoning.release(
+                |raw| self.governance.inspect_model_output(raw, PREVIEW_REASONING),
+                true,
+            )? {
+                publish(ModelDelta::Reasoning(released))?;
+            }
+            let mut message = reply.message;
+            self.inspect_reply_message(&mut message)?;
+            self.authority
+                .require_current()
+                .map_err(|e| e.to_string())?;
+            return Ok(message);
         }
-        if let Some(released) = reasoning.release(
-            |raw| self.governance.inspect_model_output(raw, PREVIEW_REASONING),
-            true,
-        )? {
-            publish(ModelDelta::Reasoning(released))?;
-        }
-        let mut message = reply.message;
-        self.inspect_reply_message(&mut message)?;
-        self.authority
-            .require_current()
-            .map_err(|e| e.to_string())?;
-        Ok(message)
+        Err("all configured provider routes are rate-limited or cooling down".into())
     }
 }
 
@@ -407,18 +571,17 @@ mod tests {
         )
         .unwrap();
         let mut previews = Vec::new();
-        let error = gateway
-            .complete_streaming(
-                &[],
-                &[],
-                &mut ledger,
-                &mut |delta| {
-                    previews.push(delta);
-                    Ok(())
-                },
-                None,
-            )
-            .unwrap_err();
+        let error = crate::http::legacy_block_on(gateway.complete_streaming(
+            &[],
+            &[],
+            &mut ledger,
+            &mut |delta| {
+                previews.push(delta);
+                Ok(())
+            },
+            None,
+        ))
+        .unwrap_err();
         server.join().unwrap();
         assert!(error.contains("identity assertion has expired"));
         assert!(matches!(previews.as_slice(), [ModelDelta::Text(line)] if line == "early line\n"));
@@ -651,5 +814,318 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("changed after release"), "{error}");
         }
+    }
+    // These fixtures exercise the actual HTTP path, not an injected router mock.
+    fn respond_once(
+        listener: std::net::TcpListener,
+        status: &str,
+        content_type: &str,
+        body: String,
+    ) -> std::thread::JoinHandle<()> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::time::{Duration, Instant};
+        let status = status.to_owned();
+        let content_type = content_type.to_owned();
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "expected provider request");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        })
+    }
+
+    fn route_fixture(
+        primary: &std::net::TcpListener,
+        secondary: &std::net::TcpListener,
+    ) -> (Config, Vec<Fallback>) {
+        let mut cfg = Config::baseline();
+        cfg.api_base = format!("http://{}/v1", primary.local_addr().unwrap());
+        cfg.api_key = Some("fixture-primary".into());
+        cfg.model = "primary-fixture".into();
+        let mut secondary_cfg = cfg.clone();
+        secondary_cfg.api_base = format!("http://{}/v1", secondary.local_addr().unwrap());
+        secondary_cfg.api_key = Some("fixture-secondary".into());
+        secondary_cfg.model = "secondary-fixture".into();
+        cfg.model_choices
+            .push(ModelChoice::from_config(&secondary_cfg));
+        let fallback = Fallback {
+            profile: "secondary-fixture".into(),
+            region: cfg.provider_region.clone(),
+            provider_class: cfg.provider_class.clone(),
+            usd_per_1k_input: 0.0,
+            usd_per_1k_output: 0.0,
+        };
+        (cfg, vec![fallback])
+    }
+
+    #[test]
+    fn rate_limit_routes_to_authorized_fallback_and_opens_cooldown() {
+        use std::net::TcpListener;
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secondary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (cfg, routes) = route_fixture(&primary, &secondary);
+        let primary_watch = primary.try_clone().unwrap();
+        let secondary_again = secondary.try_clone().unwrap();
+        let first = respond_once(
+            primary,
+            "429 Too Many Requests",
+            "application/json",
+            "{}".into(),
+        );
+        let body = serde_json::json!({"choices":[{"message":{"role":"assistant","content":"fallback-ok"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}).to_string();
+        let second = respond_once(secondary, "200 OK", "application/json", body.clone());
+        let governance = Governance::new(
+            jani_core::policy::DataPolicySpec {
+                allowed_providers: vec!["*".into()],
+                allowed_regions: vec!["*".into()],
+                ..Default::default()
+            },
+            "tenant-a",
+            "human-1",
+            "SOFTWARE_DEV",
+        );
+        let gateway = ModelGateway::with_fallbacks(
+            &cfg,
+            &ModelChoice::from_config(&cfg),
+            &governance,
+            Default::default(),
+            routes,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(crate::types::new_id("jani-fallback"));
+        let mut budget = BudgetLedger::new(&dir, "route", &Default::default()).unwrap();
+        let reply =
+            crate::http::legacy_block_on(gateway.complete(&[], &[], &mut budget, None)).unwrap();
+        assert_eq!(reply["content"], "fallback-ok");
+        first.join().unwrap();
+        second.join().unwrap();
+        assert!(gateway.routes[0].provider.cooling().unwrap());
+        assert_eq!(
+            gateway.routes[0].provider.snapshot().unwrap()["rateLimits"],
+            1
+        );
+        // The next call skips the cooling primary without issuing another HTTP request.
+        let third = respond_once(secondary_again, "200 OK", "application/json", body);
+        let reply =
+            crate::http::legacy_block_on(gateway.complete(&[], &[], &mut budget, None)).unwrap();
+        assert_eq!(reply["content"], "fallback-ok");
+        third.join().unwrap();
+        primary_watch.set_nonblocking(true).unwrap();
+        assert!(
+            matches!(primary_watch.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        let used: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("budgets/route.json")).unwrap())
+                .unwrap();
+        assert_eq!(used["inputTokens"], 6);
+        assert_eq!(used["outputTokens"], 4);
+        drop(budget);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fallback_requires_its_own_egress_authorization() {
+        use std::net::TcpListener;
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secondary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (cfg, routes) = route_fixture(&primary, &secondary);
+        let first = respond_once(
+            primary,
+            "429 Too Many Requests",
+            "application/json",
+            "{}".into(),
+        );
+        let policy = jani_core::policy::DataPolicySpec {
+            allowed_providers: vec![provider_from_base(&cfg.api_base)],
+            allowed_regions: vec![cfg.provider_region.clone()],
+            ..Default::default()
+        };
+        let governance = Governance::new(policy, "tenant-a", "human-1", "SOFTWARE_DEV");
+        let gateway = ModelGateway::with_fallbacks(
+            &cfg,
+            &ModelChoice::from_config(&cfg),
+            &governance,
+            Default::default(),
+            routes,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(crate::types::new_id("jani-denied-fallback"));
+        let mut budget = BudgetLedger::new(&dir, "route", &Default::default()).unwrap();
+        let error = crate::http::legacy_block_on(gateway.complete(&[], &[], &mut budget, None))
+            .unwrap_err();
+        first.join().unwrap();
+        assert!(error.contains("not an approved sink"), "{error}");
+        secondary.set_nonblocking(true).unwrap();
+        assert!(matches!(secondary.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        drop(budget);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fallback_price_cannot_exceed_accounting_rates() {
+        use std::net::TcpListener;
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secondary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (cfg, mut routes) = route_fixture(&primary, &secondary);
+        routes[0].usd_per_1k_input = 1.0;
+        let first = respond_once(
+            primary,
+            "429 Too Many Requests",
+            "application/json",
+            "{}".into(),
+        );
+        let policy = jani_core::policy::DataPolicySpec {
+            allowed_providers: vec!["*".into()],
+            allowed_regions: vec![cfg.provider_region.clone()],
+            ..Default::default()
+        };
+        let governance = Governance::new(policy, "tenant-a", "human-1", "SOFTWARE_DEV");
+        let gateway = ModelGateway::with_fallbacks(
+            &cfg,
+            &ModelChoice::from_config(&cfg),
+            &governance,
+            Default::default(),
+            routes,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(crate::types::new_id("jani-price-fallback"));
+        let mut budget = BudgetLedger::new(&dir, "route", &Default::default()).unwrap();
+        let error = crate::http::legacy_block_on(gateway.complete(&[], &[], &mut budget, None))
+            .unwrap_err();
+        first.join().unwrap();
+        assert!(error.contains("fallback price exceeds"), "{error}");
+        secondary.set_nonblocking(true).unwrap();
+        assert!(matches!(secondary.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        drop(budget);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ambiguous_server_failure_never_routes_to_another_provider() {
+        use std::net::TcpListener;
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secondary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (cfg, routes) = route_fixture(&primary, &secondary);
+        let first = respond_once(
+            primary,
+            "503 Service Unavailable",
+            "application/json",
+            "{}".into(),
+        );
+        let governance = Governance::new(
+            jani_core::policy::DataPolicySpec {
+                allowed_providers: vec!["*".into()],
+                allowed_regions: vec!["*".into()],
+                ..Default::default()
+            },
+            "tenant-a",
+            "human-1",
+            "SOFTWARE_DEV",
+        );
+        let gateway = ModelGateway::with_fallbacks(
+            &cfg,
+            &ModelChoice::from_config(&cfg),
+            &governance,
+            Default::default(),
+            routes,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(crate::types::new_id("jani-ambiguous-fallback"));
+        let mut budget = BudgetLedger::new(&dir, "route", &Default::default()).unwrap();
+        let error = crate::http::legacy_block_on(gateway.complete(&[], &[], &mut budget, None))
+            .unwrap_err();
+        first.join().unwrap();
+        assert!(error.contains("HTTP 503"), "{error}");
+        secondary.set_nonblocking(true).unwrap();
+        assert!(matches!(secondary.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        drop(budget);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn streaming_rate_limit_falls_back_without_duplicate_preview() {
+        use std::net::TcpListener;
+        let primary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secondary = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (cfg, routes) = route_fixture(&primary, &secondary);
+        let first = respond_once(
+            primary,
+            "429 Too Many Requests",
+            "application/json",
+            "{}".into(),
+        );
+        let event = serde_json::json!({"choices":[{"delta":{"content":"fallback stream\n"}}]});
+        let usage =
+            serde_json::json!({"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}});
+        let body = format!("data: {event}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+        let second = respond_once(secondary, "200 OK", "text/event-stream", body);
+        let governance = Governance::new(
+            jani_core::policy::DataPolicySpec {
+                allowed_providers: vec!["*".into()],
+                allowed_regions: vec!["*".into()],
+                ..Default::default()
+            },
+            "tenant-a",
+            "human-1",
+            "SOFTWARE_DEV",
+        );
+        let gateway = ModelGateway::with_fallbacks(
+            &cfg,
+            &ModelChoice::from_config(&cfg),
+            &governance,
+            Default::default(),
+            routes,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(crate::types::new_id("jani-stream-fallback"));
+        let mut budget = BudgetLedger::new(&dir, "route", &Default::default()).unwrap();
+        let mut text = String::new();
+        let reply = crate::http::legacy_block_on(gateway.complete_streaming(
+            &[],
+            &[],
+            &mut budget,
+            &mut |delta| {
+                if let ModelDelta::Text(chunk) = delta {
+                    text.push_str(&chunk);
+                }
+                Ok(())
+            },
+            None,
+        ))
+        .unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(reply["content"], "fallback stream\n");
+        assert_eq!(text, "fallback stream\n");
+        drop(budget);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

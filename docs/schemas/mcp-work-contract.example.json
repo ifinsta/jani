@@ -1,0 +1,30 @@
+{
+  "apiVersion": "jani.dev/v1alpha1",
+  "kind": "WorkContract",
+  "metadata": {
+    "taskId": "public-news-assignment",
+    "tenant": "example-org",
+    "principal": "example-employee",
+    "workspace": "/absolute/operator-controlled/workspace"
+  },
+  "spec": {
+    "purpose": "SOFTWARE_DEV",
+    "dataClassification": "PUBLIC",
+    "capabilities": [
+      "mcp.tools.list:mcp:example-source:catalogue",
+      "mcp.news.read:mcp:example-source:news"
+    ],
+    "budget": {
+      "maxToolCalls": 8,
+      "deadlineSeconds": 120
+    },
+    "acceptanceChecks": [
+      {
+        "id": "read-news",
+        "kind": "mcp_verified_read",
+        "pattern": "mcp.news.read",
+        "path": "mcp:example-source:news"
+      }
+    ]
+  }
+}

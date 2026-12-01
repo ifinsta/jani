@@ -15,6 +15,7 @@ pub mod evidence;
 pub mod identity;
 pub mod journal;
 pub mod kill;
+pub mod mcp_assignment;
 pub mod net;
 pub mod permissions;
 pub mod policy;

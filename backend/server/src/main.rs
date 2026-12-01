@@ -3,6 +3,7 @@ pub use jani_core::{
     policy, process, recovery, schema, tools, types,
 };
 mod agent;
+mod async_store;
 mod attention;
 mod broker;
 mod consent;
@@ -15,11 +16,19 @@ mod gateway;
 mod http;
 mod lab;
 mod mcp;
+mod mcp_certification;
+mod mcp_dispatch;
+mod mcp_federation;
+mod mcp_manager;
+mod mcp_read_approval;
+mod mcp_supervisor;
+mod mcp_work;
 mod memory;
 mod mirror;
 mod model;
 mod native;
 mod plugins;
+mod provider;
 mod repl;
 mod sandbox;
 mod skills;
@@ -71,8 +80,16 @@ fn run() -> JResult<()> {
     if cfg.command == "lab" {
         return print_json(&lab::command(&cfg)?);
     }
+    if cfg.command == "mcp" && cfg.mcp_dispatch_dir.is_some() {
+        return mcp_dispatch::run(&cfg);
+    }
     if cfg.command == "mcp" {
-        return print_json(&mcp::command(&cfg)?);
+        let result = mcp::command(&cfg)?;
+        print_json(&result)?;
+        if cfg.sub.as_deref() == Some("work-verify") && result["passed"] != true {
+            return Err("MCP_WORK_ACCEPTANCE_INCOMPLETE".into());
+        }
+        return Ok(());
     }
     if cfg.command == "native" {
         return print_json(&native::command(&cfg)?);
@@ -113,6 +130,14 @@ fn run() -> JResult<()> {
     if cfg.command == "dispatch" {
         return dispatch::run(&cfg);
     }
+    if cfg.mcp_supervise {
+        return mcp_supervisor::run(&cfg);
+    }
+    let _restricted_lock = if cfg.mcp_agent_only {
+        mcp_supervisor::worker_lock(&cfg)?
+    } else {
+        None
+    };
     let catalog = Catalog::load(&cfg)?;
     match cfg.command.as_str() {
         "skills" => {

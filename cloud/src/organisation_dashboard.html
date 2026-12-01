@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jani organisation management</title><link rel="stylesheet" href="/cloud.css">
+<script src="/cloud/organisation/dashboard.js" defer></script></head>
+<body><main><h1>Organisation management</h1>
+<p>Scoped management. Agent execution is disabled in this profile.</p>
+<p id="status" role="status">Checking access…</p>
+<section id="scope" hidden><h2>Authorised scope</h2><p id="identity"></p>
+<h2>Assignments</h2><p id="tasks-status" role="status"></p>
+<table><thead><tr><th>Task</th><th>State</th><th>Agent</th><th>Epoch</th><th>Expiry (Unix)</th></tr></thead><tbody id="tasks"></tbody></table>
+<button id="tasks-next" type="button" hidden>Next assignments</button>
+<section id="directory" hidden><h2>Active departmental members</h2><p id="members-status" role="status"></p>
+<table><thead><tr><th>Principal reference</th><th>Role</th></tr></thead><tbody id="members"></tbody></table>
+<button id="members-next" type="button" hidden>Next members</button></section>
+<section id="audit" hidden><h2>Dispatch history</h2><p>Metadata only; not a consolidated journal or legal-hold export.</p><form id="audit-filter"><label>Exact task <input name="task" maxlength="128"></label>
+<label>Exact action <input name="action" maxlength="128"></label>
+<button type="submit">Search</button></form>
+<button id="audit-export" type="button">Export current filtered page (unsigned JSON)</button>
+<p id="events-status" role="status"></p>
+<table><thead><tr><th>Sequence</th><th>Task</th><th>Actor</th><th>Action</th><th>Epoch</th><th>Time (Unix)</th></tr></thead><tbody id="events"></tbody></table>
+<button id="events-next" type="button" hidden>Next events</button></section>
+<h2>Published mission references</h2><p>Publication is not an execution grant. Contract verification and invocation remain separate.</p><p id="missions-status" role="status"></p>
+<table><thead><tr><th>Mission</th><th>Revision</th><th>Contract digest</th><th>State</th></tr></thead><tbody id="missions"></tbody></table>
+<button id="missions-next" type="button" hidden>Next missions</button>
+<section id="mission-admin" hidden><h2>Mission administration</h2>
+<p>Register an exact contract digest or review a revision. This does not verify a contract or permit execution.</p>
+<p id="missionAdmin-status" role="status"></p>
+<table><thead><tr><th>Mission</th><th>Revision</th><th>Digest</th><th>State</th></tr></thead><tbody id="missionAdmin"></tbody></table>
+<button id="missionAdmin-next" type="button" hidden>Next revisions</button>
+<form id="mission-form"><label>Mission identifier <input name="mission" maxlength="128" required></label>
+<label>Revision <input name="revision" type="number" min="1" max="4294967295" required></label>
+<label>Exact contract SHA-256 <input name="contractDigest" pattern="[0-9a-f]{64}" required></label>
+<label>Action <select name="action" id="mission-action"></select></label>
+<button type="submit">Confirm mission change</button></form><p id="mission-change-status" role="status"></p>
+</section>
+<section id="mission-audit" hidden><h2>Mission lifecycle history</h2><p id="missionHistory-status" role="status"></p>
+<table><thead><tr><th>Sequence</th><th>Mission</th><th>Revision</th><th>Digest</th><th>Actor</th><th>Action</th><th>Time (Unix)</th></tr></thead><tbody id="missionHistory"></tbody></table>
+<button id="missionHistory-next" type="button" hidden>Next mission events</button></section>
+<h2>Other enterprise capabilities</h2><p>Mission invocation, shared budgets, distributed fleet, domain policy administration and verified residency are not available in this management profile.</p>
+</section></main></body></html>
