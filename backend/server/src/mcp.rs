@@ -14,6 +14,7 @@ use jani_mcp::{
     authorize, discover, discover_public_read_agent, verify_response, Context, Delegation,
     DiscoveredCapability, McpContract, Mode, MCP_VERSION, PROTOCOL,
 };
+use jani_store::tasks::{GraphCheckpoint, GraphNodeState};
 use reqwest::header;
 use serde_json::{json, Value};
 use std::{
@@ -1176,6 +1177,29 @@ struct PlanNode {
     depends_on: Vec<String>,
 }
 
+pub(crate) struct GraphProgress<'a> {
+    pub tasks: &'a crate::async_store::AsyncTaskStore,
+    pub tenant: &'a str,
+    pub task: &'a str,
+    pub epoch: u64,
+    pub checkpoint: &'a GraphCheckpoint,
+}
+
+impl GraphProgress<'_> {
+    async fn transition(&self, index: usize, next: GraphNodeState) -> JResult<()> {
+        self.tasks
+            .mcp_graph_node(
+                self.tenant,
+                self.task,
+                self.epoch,
+                &self.checkpoint.digest,
+                index,
+                next,
+            )
+            .await
+    }
+}
+
 struct ValidatedPlan {
     nodes: Vec<PlanNode>,
     dependencies: Vec<Vec<usize>>,
@@ -1253,12 +1277,54 @@ impl ValidatedPlan {
     async fn execute<F, Fut, G, GF>(&self, run: F, guard: G) -> JResult<Vec<Value>>
     where
         F: Fn(BatchJob) -> Fut,
-        Fut: std::future::Future<Output = JResult<Value>>,
+        Fut: Future<Output = JResult<Value>>,
+        G: Fn() -> GF,
+        GF: Future<Output = JResult<()>>,
+    {
+        self.execute_with_progress(run, guard, None).await
+    }
+
+    async fn execute_with_progress<F, Fut, G, GF>(
+        &self,
+        run: F,
+        guard: G,
+        progress: Option<&GraphProgress<'_>>,
+    ) -> JResult<Vec<Value>>
+    where
+        F: Fn(BatchJob) -> Fut,
+        Fut: Future<Output = JResult<Value>>,
         G: Fn() -> GF,
         GF: Future<Output = JResult<()>>,
     {
         let mut results: Vec<Option<Value>> = vec![None; self.nodes.len()];
-        let mut remaining = self.nodes.len();
+        if let Some(progress) = progress {
+            if progress.checkpoint.nodes.len() != self.nodes.len() {
+                return Err("MCP_GRAPH_NODE_COUNT_MISMATCH".into());
+            }
+            for (i, state) in progress.checkpoint.nodes.iter().enumerate() {
+                results[i] = match state {
+                    GraphNodeState::Ready => None,
+                    GraphNodeState::Started => {
+                        return Err("MCP_GRAPH_UNCLAIMED_STARTED_NODE".into())
+                    }
+                    GraphNodeState::Uncertain => Some(
+                        json!({"id":self.nodes[i].id,"status":"uncertain","reason":"MCP_GRAPH_INTERRUPTED_INVOCATION_NOT_REPLAYED"}),
+                    ),
+                    GraphNodeState::Finished { result } => {
+                        if result["id"] != self.nodes[i].id
+                            || !matches!(
+                                result["status"].as_str(),
+                                Some("ok" | "denied" | "skipped")
+                            )
+                        {
+                            return Err("MCP_GRAPH_RESULT_INVALID".into());
+                        }
+                        Some(result.clone())
+                    }
+                };
+            }
+        }
+        let mut remaining = results.iter().filter(|r| r.is_none()).count();
         while remaining > 0 {
             guard().await?;
             let mut wave = Vec::new();
@@ -1275,9 +1341,17 @@ impl ValidatedPlan {
                         .as_ref()
                         .is_none_or(|r| r["status"] != crate::types::tool_status::OK)
                 }) {
-                    results[i] = Some(
-                        json!({"id":node.id,"status":"skipped","reason":"MCP_PLAN_DEPENDENCY_NOT_VERIFIED"}),
-                    );
+                    let result = json!({"id":node.id,"status":"skipped","reason":"MCP_PLAN_DEPENDENCY_NOT_VERIFIED"});
+                    if let Some(p) = progress {
+                        p.transition(
+                            i,
+                            GraphNodeState::Finished {
+                                result: result.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                    results[i] = Some(result);
                     skipped += 1;
                     continue;
                 }
@@ -1302,39 +1376,63 @@ impl ValidatedPlan {
             }
             let count = wave.len();
             let run = &run;
-            let outcomes = execute_wave(wave, |job| async move {
-                let index = job.index;
-                (index, run(job).await)
-            })
-            .await;
-            guard().await?;
-            for (index, result) in outcomes {
-                let id = &self.nodes[index].id;
-                results[index] = Some(match result {
-                    Ok(data) => {
-                        // Keep the entire plan response below the existing model
-                        // output boundary. Large verified payloads are omitted,
-                        // with a digest rather than a truncated JSON fragment.
-                        let raw =
-                            serde_json::to_vec(&data).map_err(|_| "MCP_PLAN_RESULT_INVALID")?;
-                        if raw.len() > MAX_PLAN_NODE_RESULT_BYTES {
-                            json!({"id":id,"status":crate::types::tool_status::OK,"dataOmitted":true,"sha256":sha256_hex(&raw)})
-                        } else {
-                            json!({"id":id,"status":crate::types::tool_status::OK,"data":data})
+            let guard = &guard;
+            let outcomes=execute_wave(wave,|job|async move{
+                let i=job.index;
+                let result=async{
+                    if let Some(p)=progress{
+                        guard().await?;
+                        p.transition(i,GraphNodeState::Started).await?;
+                        guard().await?;
+                    }
+                    let result=match run(job).await {
+                        Ok(data)=>{
+                            let raw=serde_json::to_vec(&data).map_err(|_|"MCP_PLAN_RESULT_INVALID")?;
+                            if raw.len()>MAX_PLAN_NODE_RESULT_BYTES{
+                                json!({"id":self.nodes[i].id,"status":crate::types::tool_status::OK,"dataOmitted":true,"sha256":sha256_hex(&raw)})
+                            }else{json!({"id":self.nodes[i].id,"status":crate::types::tool_status::OK,"data":data})}
                         }
+                        Err(_)=>json!({"id":self.nodes[i].id,"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"}),
+                    };
+                    if let Some(p)=progress{
+                        guard().await?;
+                        // Gateway output is PUBLIC and independently scanned.
+                        // Never persist data that changes under checkpoint redaction.
+                        if crate::data::redact_checkpoint_messages(std::slice::from_ref(&result))!=vec![result.clone()]{
+                            return Err("MCP_GRAPH_RESULT_NOT_PERSISTABLE".into());
+                        }
+                        p.transition(i,GraphNodeState::Finished{result:result.clone()}).await?;
                     }
-                    Err(_) => {
-                        json!({"id":id,"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"})
-                    }
-                });
+                    Ok::<Value,String>(result)
+                }.await;
+                (i,result)
+            }).await;
+            guard().await?;
+            for (i, result) in outcomes {
+                results[i] = Some(result?);
             }
             remaining -= count;
         }
+        guard().await?;
         results
             .into_iter()
             .map(|r| r.ok_or("MCP_PLAN_RESULT_MISSING".into()))
             .collect()
     }
+}
+
+fn graph_result(results: Vec<Value>) -> Value {
+    let verified = results
+        .iter()
+        .filter(|r| r["status"] == crate::types::tool_status::OK)
+        .count();
+    let skipped = results.iter().filter(|r| r["status"] == "skipped").count();
+    let uncertain = results
+        .iter()
+        .filter(|r| r["status"] == "uncertain")
+        .count();
+    json!({"status":if verified==results.len(){crate::types::tool_status::OK}else if verified==0{"denied"}else{"partial"},
+        "graph":true,"nodes":results,"verified":verified,"skipped":skipped,"uncertain":uncertain})
 }
 
 struct BatchJob {
@@ -1510,6 +1608,114 @@ impl AgentCatalogue {
         Ok(Some(ValidatedPlan::parse(raw, self)?))
     }
 
+    pub(crate) fn graph_checkpoint(
+        &self,
+        calls: &[Value],
+        governance: &Governance,
+    ) -> JResult<Option<GraphCheckpoint>> {
+        self.validate_batch(calls)?;
+        let Some(plan) = self.plan_for_batch(calls)? else {
+            return Ok(None);
+        };
+        let call_id = calls[0]["id"].as_str().ok_or("MCP_GRAPH_CALL_ID_INVALID")?;
+        if !call_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || calls[0]
+                != json!({"id":call_id,"type":"function","function":{"name":PLAN_TOOL,"arguments":calls[0]["function"]["arguments"]}})
+        {
+            return Err("MCP_GRAPH_CALL_METADATA_INVALID".into());
+        }
+        // Only persist original model arguments if they are demonstrably public,
+        // and unchanged by the same secret scrubber as conversation checkpoints.
+        if crate::data::redact_checkpoint_messages(calls) != calls {
+            return Err("MCP_GRAPH_ARGUMENTS_NOT_PERSISTABLE".into());
+        }
+        // Node labels and dependency IDs are also untrusted model data.
+        // Scan the complete call for obvious sensitive content before storing it.
+        let mut public_policy = governance.policy.clone();
+        public_policy.source_default = Classification::Public;
+        public_policy.redact_secrets = false;
+        let inspector = Governance::new(
+            public_policy,
+            governance.tenant_id.clone(),
+            governance.principal_id.clone(),
+            governance.purpose.clone(),
+        );
+        let classification = inspector.classify(
+            &Provenance {
+                kind: "mcp-input".into(),
+                resource: "mcp-graph".into(),
+                revision: None,
+            },
+            &json_strings(&calls[0]),
+        );
+        if classification.original > Classification::Public || classification.secrets_found > 0 {
+            return Err("MCP_GRAPH_PUBLIC_METADATA_REQUIRED".into());
+        }
+        for node in &plan.nodes {
+            let resource = node.arguments["resource"]
+                .as_str()
+                .ok_or("MCP_PLAN_RESOURCE_REQUIRED")?;
+            let raw = serde_json::to_string(&node.arguments).map_err(|_| "MCP_PLAN_INVALID")?;
+            let class = governance.classify(
+                &Provenance {
+                    kind: "mcp-input".into(),
+                    resource: resource.into(),
+                    revision: None,
+                },
+                &raw,
+            );
+            if class.effective != Classification::Public || class.secrets_found > 0 {
+                return Err("MCP_GRAPH_PUBLIC_ARGUMENTS_REQUIRED".into());
+            }
+        }
+        Ok(Some(GraphCheckpoint {
+            call: calls[0].clone(),
+            digest: sha256_hex(&jani_core::crypto::canonical_json(&json!(calls))?),
+            nodes: vec![GraphNodeState::Ready; plan.nodes.len()],
+        }))
+    }
+
+    pub(crate) async fn invoke_durable_graph<F: Future<Output = JResult<()>>>(
+        &self,
+        cfg: &Config,
+        progress: &GraphProgress<'_>,
+        governance: &Governance,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+        authority: jani_core::authority::AuthorityWindow,
+        guard: impl Fn() -> F,
+    ) -> JResult<Value> {
+        let calls = std::slice::from_ref(&progress.checkpoint.call);
+        let fresh = self
+            .graph_checkpoint(calls, governance)?
+            .ok_or("MCP_GRAPH_CHECKPOINT_INVALID")?;
+        if fresh.digest != progress.checkpoint.digest
+            || fresh.nodes.len() != progress.checkpoint.nodes.len()
+        {
+            return Err("MCP_GRAPH_DIGEST_MISMATCH".into());
+        }
+        let plan = self
+            .plan_for_batch(calls)?
+            .ok_or("MCP_GRAPH_CHECKPOINT_INVALID")?;
+        let guard = &guard;
+        let results = plan
+            .execute_with_progress(
+                |job| async move {
+                    let _permit = crate::broker::admit(cancelled, authority).await?;
+                    guard().await?;
+                    self.invoke(cfg, &job.name, job.args, guard).await
+                },
+                || async {
+                    guard().await?;
+                    self.require_current()
+                },
+                Some(progress),
+            )
+            .await?;
+        Ok(graph_result(results))
+    }
+
     pub(crate) fn batch_cost(&self, calls: &[Value]) -> JResult<u32> {
         self.validate_batch(calls)?;
         Ok(self
@@ -1579,15 +1785,7 @@ impl AgentCatalogue {
                     },
                 )
                 .await?;
-            let verified = results
-                .iter()
-                .filter(|r| r["status"] == crate::types::tool_status::OK)
-                .count();
-            let skipped = results.iter().filter(|r| r["status"] == "skipped").count();
-            return Ok(vec![
-                json!({"status":if verified == results.len() {crate::types::tool_status::OK} else if verified == 0 {"denied"} else {"partial"},
-                "graph":true,"nodes":results,"verified":verified,"skipped":skipped}),
-            ]);
+            return Ok(vec![graph_result(results)]);
         }
         let denied =
             || json!({"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"});
@@ -2109,6 +2307,208 @@ mod tests {
 
     fn graph_call(nodes: Vec<Value>) -> Value {
         json!({"id":"plan-call","type":"function","function":{"name":PLAN_TOOL,"arguments":json!({"nodes":nodes}).to_string()}})
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn durable_graph_recovers_verified_nodes_skips_uncertain_dependencies_and_executes_only_ready(
+    ) {
+        use jani_store::tasks::{TaskCheckpoint, TaskStore};
+        let dir = std::env::temp_dir().join(new_id("jani-graph-recovery"));
+        fs::create_dir(&dir).unwrap();
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        let governance = Governance::new(
+            jani_core::policy::DataPolicySpec {
+                source_default: Classification::Public,
+                ..Default::default()
+            },
+            "tenant",
+            "human",
+            "SOFTWARE_DEV",
+        );
+        let calls = vec![graph_call(vec![
+            graph_node("verified", tool, "a", &[]),
+            graph_node("interrupted", tool, "b", &[]),
+            graph_node("blocked", tool, "c", &["interrupted"]),
+            graph_node("independent", tool, "d", &[]),
+            graph_node("dependent", tool, "e", &["verified"]),
+            graph_node("transitive", tool, "f", &["blocked"]),
+        ])];
+        let graph = registry
+            .graph_checkpoint(&calls, &governance)
+            .unwrap()
+            .unwrap();
+        let mut cp = TaskCheckpoint {
+            tenant: "tenant".into(),
+            task_id: "task".into(),
+            epoch: 1,
+            status: "running".into(),
+            run_id: Some("run".into()),
+            approval_id: None,
+            principal: "human".into(),
+            purpose: "SOFTWARE_DEV".into(),
+            workspace: ".".into(),
+            messages: vec![
+                json!({"role":"system","content":"You are Jani in restricted public MCP mode."}),
+                json!({"role":"user","content":"Original task"}),
+            ],
+            updated_at: 0,
+        };
+        let mut store = TaskStore::open(&dir).unwrap();
+        store.start_restricted_mcp(&cp).unwrap();
+        store
+            .checkpoint(
+                "tenant",
+                "task",
+                1,
+                "running",
+                Some("run"),
+                None,
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                &cp.messages,
+            )
+            .unwrap();
+        store.mcp_boundary(&cp, "binding", true).unwrap();
+        store.mcp_begin_graph(&cp, "binding", &graph).unwrap();
+        let plan = registry.plan_for_batch(&calls).unwrap().unwrap();
+        drop(store);
+        let tasks = crate::async_store::AsyncTaskStore::open(&dir)
+            .await
+            .unwrap();
+        let progress = GraphProgress {
+            tasks: &tasks,
+            tenant: "tenant",
+            task: "task",
+            epoch: 1,
+            checkpoint: &graph,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            plan.execute_with_progress(
+                |job| async move {
+                    match job.index {
+                        0 => Ok(json!({"public":"original verified result"})),
+                        _ => std::future::pending::<JResult<Value>>().await,
+                    }
+                },
+                || async { Ok(()) },
+                Some(&progress),
+            ),
+        )
+        .await;
+        assert!(result.is_err());
+        drop(tasks);
+        // Reopen from disk as a different worker. Started nodes cannot replay.
+        let mut store = TaskStore::open(&dir).unwrap();
+        let before = store.mcp_graph("tenant", "task", 1).unwrap().unwrap();
+        assert!(
+            matches!(&before.nodes[0],GraphNodeState::Finished{result} if result["data"]["public"]=="original verified result")
+        );
+        assert_eq!(before.nodes[1], GraphNodeState::Started);
+        // Independent node 3 was also admitted in the first wave. It remains
+        // uncertain, not ready. Node 4 is eligible only after its dependency.
+        assert_eq!(before.nodes[3], GraphNodeState::Started);
+        assert!(store
+            .claim_restricted_mcp("tenant", "task", "human", "SOFTWARE_DEV", ".", "changed")
+            .is_err());
+        assert_eq!(
+            store
+                .reserve_mcp_restart("tenant", "task", 1, "binding", 9)
+                .unwrap(),
+            1
+        );
+        cp = store
+            .claim_restricted_mcp_expected(
+                "tenant",
+                "task",
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                "binding",
+                Some(1),
+            )
+            .unwrap();
+        assert_eq!(cp.epoch, 2);
+        assert!(store
+            .mcp_graph_node(
+                "tenant",
+                "task",
+                1,
+                &graph.digest,
+                4,
+                GraphNodeState::Started
+            )
+            .is_err());
+        let saved = store.mcp_graph("tenant", "task", 2).unwrap().unwrap();
+        assert_eq!(saved.nodes[1], GraphNodeState::Uncertain);
+        assert_eq!(saved.nodes[3], GraphNodeState::Uncertain);
+        drop(store);
+        let tasks = crate::async_store::AsyncTaskStore::open(&dir)
+            .await
+            .unwrap();
+        let progress = GraphProgress {
+            tasks: &tasks,
+            tenant: "tenant",
+            task: "task",
+            epoch: 2,
+            checkpoint: &saved,
+        };
+        let ran = std::sync::Mutex::new(Vec::new());
+        let result = plan
+            .execute_with_progress(
+                |job| {
+                    let ran = &ran;
+                    async move {
+                        ran.lock().unwrap().push(job.index);
+                        Ok(json!({"resource":job.resource}))
+                    }
+                },
+                || async { Ok(()) },
+                Some(&progress),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*ran.lock().unwrap(), vec![4]);
+        assert_eq!(result[0]["data"]["public"], "original verified result");
+        assert_eq!(result[1]["status"], "uncertain");
+        assert_eq!(result[2]["status"], "skipped");
+        assert_eq!(result[3]["status"], "uncertain");
+        assert_eq!(result[4]["status"], "ok");
+        assert_eq!(result[5]["status"], "skipped");
+        let final_result = graph_result(result);
+        assert_eq!(final_result["verified"], 2);
+        assert_eq!(final_result["uncertain"], 2);
+        cp.messages
+            .push(json!({"role":"assistant","content":null,"tool_calls":[saved.call]}));
+        cp.messages.push(
+            json!({"role":"tool","tool_call_id":"plan-call","content":final_result.to_string()}),
+        );
+        tasks
+            .mcp_boundary(cp.clone(), "binding".into(), false)
+            .await
+            .unwrap();
+        drop(tasks);
+        let mut store = TaskStore::open(&dir).unwrap();
+        assert!(store.mcp_graph("tenant", "task", 2).unwrap().is_none());
+        let status = store
+            .restricted_mcp_recovery_status(
+                "tenant",
+                "task",
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                "binding",
+            )
+            .unwrap();
+        assert_eq!(status["recoveryState"], "blocked");
+        assert_eq!(status["recoverable"], false);
+        assert!(store
+            .claim_restricted_mcp("tenant", "task", "human", "SOFTWARE_DEV", ".", "binding")
+            .is_err());
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

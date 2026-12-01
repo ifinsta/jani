@@ -734,17 +734,27 @@ Discovered skill names: {skills}{memory}"#,
             prompt,
         };
 
-        self.messages
-            .push(json!({"role": "user", "content": prompt}));
+        let tasks = AsyncTaskStore::open(&cfg.state_dir).await?;
+        let recovering_graph = if cfg.mcp_agent_only {
+            tasks
+                .mcp_graph(&self.identity.tenant, &task_id, self.task_epoch)
+                .await?
+        } else {
+            None
+        };
+        if recovering_graph.is_none() {
+            self.messages.push(json!({"role":"user","content":prompt}));
+        }
         trim_messages(&mut self.messages, MAX_HISTORY_BYTES);
 
         tokio::task::block_in_place(|| {
             run_meta.record(&mut self.journal, decision::STARTED, reason::RUN_STARTED)
         })?;
-        let tasks = AsyncTaskStore::open(&cfg.state_dir).await?;
-        tasks
-            .checkpoint(self.durable_checkpoint(cfg, "running", Some(&run_id), None))
-            .await?;
+        if recovering_graph.is_none() {
+            tasks
+                .checkpoint(self.durable_checkpoint(cfg, "running", Some(&run_id), None))
+                .await?;
+        }
         tasks
             .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
             .await?;
@@ -788,13 +798,89 @@ Discovered skill names: {skills}{memory}"#,
             None
         };
         if let Some(binding) = self.mcp_binding.as_ref() {
-            tasks
-                .mcp_boundary(
-                    self.durable_checkpoint(cfg, "running", Some(&run_id), None),
-                    binding.clone(),
-                    true,
-                )
-                .await?;
+            if let Some(graph) = recovering_graph.as_ref() {
+                let registry = catalogue.as_ref().ok_or("MCP_GRAPH_CATALOGUE_REQUIRED")?;
+                let progress = crate::mcp::GraphProgress {
+                    tasks: &tasks,
+                    tenant: &self.identity.tenant,
+                    task: &task_id,
+                    epoch: self.task_epoch,
+                    checkpoint: graph,
+                };
+                let result = registry
+                    .invoke_durable_graph(
+                        &mcp_cfg,
+                        &progress,
+                        &self.governance,
+                        cancelled,
+                        run_meta.authority,
+                        || async {
+                            mcp_task_guard(
+                                cfg,
+                                &tasks,
+                                &run_meta,
+                                self.task_epoch,
+                                &self.budget,
+                                cancelled,
+                            )
+                            .await
+                        },
+                    )
+                    .await?;
+                let verified = result["status"] == crate::types::tool_status::OK;
+                let call_id = graph.call["id"]
+                    .as_str()
+                    .ok_or("MCP_GRAPH_CALL_ID_INVALID")?;
+                tasks.record_step(&self.identity.tenant,&task_id,self.task_epoch,0,"mcp_graph_recovered",
+                    json!({"digest":graph.digest,"verified":result["verified"],"skipped":result["skipped"],"uncertain":result["uncertain"],
+                        "nodeStatuses":result["nodes"].as_array().ok_or("MCP_GRAPH_RESULT_MISSING")?.iter().enumerate().map(|(i,n)|json!({"index":i,"status":n["status"]})).collect::<Vec<_>>()})).await?;
+                self.messages.push(
+                    json!({"role":"assistant","content":null,"tool_calls":[graph.call.clone()]}),
+                );
+                self.messages
+                    .push(json!({"role":"tool","tool_call_id":call_id,"content":clipped(result)}));
+                tasks
+                    .mcp_boundary(
+                        self.durable_checkpoint(cfg, "running", Some(&run_id), None),
+                        binding.clone(),
+                        verified,
+                    )
+                    .await?;
+                if !verified {
+                    // A recovered uncertain branch must not be retried by a
+                    // new model-generated plan. Finish with observed evidence,
+                    // not an unverified model completion claim.
+                    tasks
+                        .checkpoint(self.durable_checkpoint(cfg, "paused", Some(&run_id), None))
+                        .await?;
+                    tokio::task::block_in_place(|| {
+                        run_meta.record(&mut self.journal, decision::COMPLETED, reason::CHECKPOINT)
+                    })?;
+                    tasks
+                        .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                        .await?;
+                    tokio::task::block_in_place(|| {
+                        ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                    })?;
+                    let evidence = self
+                        .messages
+                        .last()
+                        .and_then(|m| m["content"].as_str())
+                        .ok_or("MCP_GRAPH_RESULT_MISSING")?;
+                    return Ok(format!("Paused: recovered eligible graph nodes; denied, skipped or uncertain nodes require reconciliation.\n\n{evidence}"));
+                }
+                // Preserve the original plan and its matching tool response
+                // before introducing the supervisor's continuation prompt.
+                self.messages.push(json!({"role":"user","content":prompt}));
+            } else {
+                tasks
+                    .mcp_boundary(
+                        self.durable_checkpoint(cfg, "running", Some(&run_id), None),
+                        binding.clone(),
+                        true,
+                    )
+                    .await?;
+            }
         }
         let tool_defs = catalogue.as_ref().map_or_else(specs, |c| c.specs());
 
@@ -928,16 +1014,27 @@ Discovered skill names: {skills}{memory}"#,
                         json!({"digest":batch_digest,"calls":calls.len(),"sourceCallsReserved":source_calls}),
                     )
                     .await?;
-                tasks
-                    .mcp_begin_batch(
-                        &self.identity.tenant,
-                        &task_id,
-                        self.task_epoch,
-                        self.mcp_binding
-                            .as_deref()
-                            .ok_or("MCP_RECOVERY_BINDING_MISSING")?,
-                    )
-                    .await?;
+                let binding = self
+                    .mcp_binding
+                    .as_deref()
+                    .ok_or("MCP_RECOVERY_BINDING_MISSING")?;
+                let graph = registry.graph_checkpoint(&calls, &self.governance)?;
+                if let Some(graph) = graph.as_ref() {
+                    let mut cp = self.durable_checkpoint(cfg, "running", Some(&run_id), None);
+                    // The assistant plan is persisted separately. The task
+                    // checkpoint itself must not have dangling tool calls.
+                    if cp.messages.last().and_then(|m| m.get("tool_calls")) != Some(&json!(calls)) {
+                        return Err("MCP_GRAPH_HISTORY_NOT_PERSISTABLE".into());
+                    }
+                    cp.messages.pop();
+                    tasks
+                        .mcp_begin_graph(cp, binding.to_owned(), graph.clone())
+                        .await?;
+                } else {
+                    tasks
+                        .mcp_begin_batch(&self.identity.tenant, &task_id, self.task_epoch, binding)
+                        .await?;
+                }
                 let started = std::time::Instant::now();
                 if let Some(sink) = events.as_mut() {
                     for call in &calls {
@@ -948,19 +1045,42 @@ Discovered skill names: {skills}{memory}"#,
                         });
                     }
                 }
-                let results = registry
-                    .invoke_batch(&mcp_cfg, &calls, cancelled, run_meta.authority, || async {
-                        mcp_task_guard(
-                            cfg,
-                            &tasks,
-                            &run_meta,
-                            self.task_epoch,
-                            &self.budget,
-                            cancelled,
-                        )
-                        .await
-                    })
-                    .await?;
+                let guard = || async {
+                    mcp_task_guard(
+                        cfg,
+                        &tasks,
+                        &run_meta,
+                        self.task_epoch,
+                        &self.budget,
+                        cancelled,
+                    )
+                    .await
+                };
+                let results = if let Some(graph) = graph.as_ref() {
+                    let progress = crate::mcp::GraphProgress {
+                        tasks: &tasks,
+                        tenant: &self.identity.tenant,
+                        task: &task_id,
+                        epoch: self.task_epoch,
+                        checkpoint: graph,
+                    };
+                    vec![
+                        registry
+                            .invoke_durable_graph(
+                                &mcp_cfg,
+                                &progress,
+                                &self.governance,
+                                cancelled,
+                                run_meta.authority,
+                                guard,
+                            )
+                            .await?,
+                    ]
+                } else {
+                    registry
+                        .invoke_batch(&mcp_cfg, &calls, cancelled, run_meta.authority, guard)
+                        .await?
+                };
                 let verified = results
                     .iter()
                     .map(|r| {

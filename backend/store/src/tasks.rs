@@ -64,6 +64,53 @@ pub enum DispatchClaim {
     Completed { turn_status: String },
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphNodeState {
+    Ready,
+    Started,
+    Finished { result: Value },
+    Uncertain,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphCheckpoint {
+    pub call: Value,
+    pub digest: String,
+    pub nodes: Vec<GraphNodeState>,
+}
+impl GraphCheckpoint {
+    fn validate(&self) -> Result<(), String> {
+        if self.nodes.is_empty()
+            || self.nodes.len() > 32
+            || self.digest.len() != 64
+            || !self
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || self.call["function"]["name"] != "mcp_read_plan"
+            || self.call["id"].as_str().is_none_or(str::is_empty)
+        {
+            return Err("MCP_GRAPH_CHECKPOINT_INVALID".into());
+        }
+        Ok(())
+    }
+    fn terminal(&self) -> bool {
+        self.nodes.iter().all(|n| {
+            matches!(
+                n,
+                GraphNodeState::Finished { .. } | GraphNodeState::Uncertain
+            )
+        })
+    }
+    fn verified(&self) -> bool {
+        self.nodes
+            .iter()
+            .all(|n| matches!(n,GraphNodeState::Finished{result} if result["status"]=="ok"))
+    }
+}
+
 pub struct TaskStore {
     conn: Connection,
 }
@@ -106,6 +153,10 @@ impl TaskStore {
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL,
                 binding TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('safe','pending','blocked')),
                 PRIMARY KEY (tenant, task_id)
+            );
+            CREATE TABLE IF NOT EXISTS restricted_mcp_graph (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, graph_json TEXT NOT NULL,
+                PRIMARY KEY(tenant,task_id)
             );
             CREATE TABLE IF NOT EXISTS restricted_mcp_restarts (
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL, attempt INTEGER NOT NULL,
@@ -404,6 +455,152 @@ impl TaskStore {
         outstanding.is_empty()
     }
 
+    fn load_graph(
+        conn: &Connection,
+        tenant: &str,
+        task: &str,
+    ) -> Result<Option<GraphCheckpoint>, String> {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT graph_json FROM restricted_mcp_graph WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        raw.map(|raw| {
+            if raw.len() > 512 * 1024 {
+                return Err("MCP_GRAPH_CHECKPOINT_TOO_LARGE".into());
+            }
+            let graph: GraphCheckpoint =
+                serde_json::from_str(&raw).map_err(|_| "MCP_GRAPH_CHECKPOINT_INVALID")?;
+            graph.validate()?;
+            Ok(graph)
+        })
+        .transpose()
+    }
+
+    pub fn mcp_graph(
+        &self,
+        tenant: &str,
+        task: &str,
+        epoch: u64,
+    ) -> Result<Option<GraphCheckpoint>, String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_sessions WHERE tenant=?1 AND task_id=?2 AND epoch=?3 AND status IN ('running','ready','paused'))",params![tenant,task,epoch as i64],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !valid {
+            return Err("MCP_GRAPH_STALE_EPOCH".into());
+        }
+        let graph = Self::load_graph(&tx, tenant, task)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(graph)
+    }
+
+    /// Persist the plan, prior complete conversation and pending marker atomically.
+    /// The caller has already durably reserved the full graph budget.
+    pub fn mcp_begin_graph(
+        &mut self,
+        cp: &TaskCheckpoint,
+        binding: &str,
+        graph: &GraphCheckpoint,
+    ) -> Result<(), String> {
+        graph.validate()?;
+        if cp.status != "running"
+            || !Self::complete_mcp_history(cp)
+            || graph.nodes.iter().any(|n| *n != GraphNodeState::Ready)
+        {
+            return Err("MCP_GRAPH_CHECKPOINT_INVALID".into());
+        }
+        let encoded = serde_json::to_string(&cp.messages).map_err(|e| e.to_string())?;
+        let raw = serde_json::to_string(graph).map_err(|e| e.to_string())?;
+        if raw.len() > 512 * 1024 {
+            return Err("MCP_GRAPH_CHECKPOINT_TOO_LARGE".into());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let old = Self::load_checkpoint(&tx, &cp.tenant, &cp.task_id)?
+            .ok_or("MCP_RECOVERY_TASK_MISSING")?;
+        if old.epoch != cp.epoch
+            || old.status != "running"
+            || old.principal != cp.principal
+            || old.purpose != cp.purpose
+            || old.workspace != cp.workspace
+            || !Self::restricted_marker(&tx, &cp.tenant, &cp.task_id)?
+        {
+            return Err("MCP_GRAPH_STALE_EPOCH".into());
+        }
+        let changed=tx.execute("UPDATE restricted_mcp_recovery SET state='pending' WHERE tenant=?1 AND task_id=?2 AND binding=?3 AND state='safe'",params![cp.tenant,cp.task_id,binding]).map_err(|e|e.to_string())?;
+        if changed != 1 {
+            return Err("MCP_GRAPH_RECOVERY_FENCE_DENIED".into());
+        }
+        tx.execute(
+            "INSERT INTO restricted_mcp_graph(tenant,task_id,graph_json) VALUES(?1,?2,?3)",
+            params![cp.tenant, cp.task_id, raw],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("UPDATE task_sessions SET messages_json=?1,updated_at=?2 WHERE tenant=?3 AND task_id=?4 AND epoch=?5",params![encoded,now() as i64,cp.tenant,cp.task_id,cp.epoch as i64]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// A node can move Ready -> Started -> Finished or Ready -> Skipped.
+    /// Started is persisted before invocation; a crash never replays it.
+    pub fn mcp_graph_node(
+        &mut self,
+        tenant: &str,
+        task: &str,
+        epoch: u64,
+        digest: &str,
+        index: usize,
+        next: GraphNodeState,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_sessions t JOIN restricted_mcp_recovery r ON t.tenant=r.tenant AND t.task_id=r.task_id WHERE t.tenant=?1 AND t.task_id=?2 AND t.epoch=?3 AND t.status='running' AND r.state='pending')",params![tenant,task,epoch as i64],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if !valid {
+            return Err("MCP_GRAPH_STALE_EPOCH".into());
+        }
+        let mut graph =
+            Self::load_graph(&tx, tenant, task)?.ok_or("MCP_GRAPH_CHECKPOINT_MISSING")?;
+        if graph.digest != digest {
+            return Err("MCP_GRAPH_DIGEST_MISMATCH".into());
+        }
+        let old = graph
+            .nodes
+            .get_mut(index)
+            .ok_or("MCP_GRAPH_NODE_INDEX_INVALID")?;
+        let allowed = match (&*old, &next) {
+            (GraphNodeState::Ready, GraphNodeState::Started) => true,
+            (GraphNodeState::Started, GraphNodeState::Finished { result }) => {
+                matches!(result["status"].as_str(), Some("ok" | "denied"))
+            }
+            (GraphNodeState::Ready, GraphNodeState::Finished { result }) => {
+                result["status"] == "skipped"
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err("MCP_GRAPH_NODE_TRANSITION_DENIED".into());
+        }
+        *old = next;
+        let raw = serde_json::to_string(&graph).map_err(|e| e.to_string())?;
+        if raw.len() > 512 * 1024 {
+            return Err("MCP_GRAPH_CHECKPOINT_TOO_LARGE".into());
+        }
+        tx.execute(
+            "UPDATE restricted_mcp_graph SET graph_json=?1 WHERE tenant=?2 AND task_id=?3",
+            params![raw, tenant, task],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     /// Commit a complete conversation and a recoverable boundary in one transaction.
     /// A blocked or ambiguous batch can never be made safe by a later checkpoint.
     pub fn mcp_boundary(
@@ -439,6 +636,27 @@ impl TaskStore {
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        if let Some(graph) = Self::load_graph(&tx, &cp.tenant, &cp.task_id)? {
+            let last = cp.messages.last().ok_or("MCP_GRAPH_HISTORY_INVALID")?;
+            let assistant = cp
+                .messages
+                .get(cp.messages.len().saturating_sub(2))
+                .ok_or("MCP_GRAPH_HISTORY_INVALID")?;
+            if !graph.terminal()
+                || graph.verified() != verified_batch
+                || assistant["role"] != "assistant"
+                || assistant["tool_calls"] != serde_json::json!([graph.call])
+                || last["role"] != "tool"
+                || last["tool_call_id"] != graph.call["id"]
+            {
+                return Err("MCP_GRAPH_NOT_FINALIZED".into());
+            }
+            tx.execute(
+                "DELETE FROM restricted_mcp_graph WHERE tenant=?1 AND task_id=?2",
+                params![cp.tenant, cp.task_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         let state = match current {
             None if verified_batch => "safe",
             Some((pin, state)) if pin == binding => {
@@ -520,7 +738,8 @@ impl TaskStore {
             Some(_) => return Err("MCP_RECOVERY_BINDING_MISMATCH".into()),
             None => "legacy_or_uninitialized".into(),
         };
-        let recoverable = state == "safe"
+        let graph = Self::load_graph(&tx, tenant, task)?;
+        let recoverable = (state == "safe" || (state == "pending" && graph.is_some()))
             && matches!(cp.status.as_str(), "running" | "paused")
             && Self::complete_mcp_history(&cp)
             && Self::restricted_marker(&tx, tenant, task)?
@@ -532,7 +751,20 @@ impl TaskStore {
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        let value = serde_json::json!({"restartAttempts":attempts,"restartLimit":MAX_MCP_RESTARTS,"supervisorRestartAvailable":recoverable && attempts<MAX_MCP_RESTARTS,"taskId":task,"epoch":cp.epoch,"taskStatus":cp.status,
+        let node_states = graph.as_ref().map(|g| {
+            g.nodes
+                .iter()
+                .map(|n| match n {
+                    GraphNodeState::Ready => "ready",
+                    GraphNodeState::Started => "started",
+                    GraphNodeState::Uncertain => "uncertain",
+                    GraphNodeState::Finished { result } => {
+                        result["status"].as_str().unwrap_or("invalid")
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        let value = serde_json::json!({"graphNodeStates":node_states,"restartAttempts":attempts,"restartLimit":MAX_MCP_RESTARTS,"supervisorRestartAvailable":recoverable && attempts<MAX_MCP_RESTARTS,"taskId":task,"epoch":cp.epoch,"taskStatus":cp.status,
             "recoveryState":state,"recoverable":recoverable,"networkInvoked":false});
         tx.commit().map_err(|e| e.to_string())?;
         Ok(value)
@@ -556,7 +788,10 @@ impl TaskStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         let cp = Self::load_checkpoint(&tx, tenant, task)?.ok_or("MCP_RECOVERY_TASK_MISSING")?;
-        let safe:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3 AND state='safe')",params![tenant,task,binding],|r|r.get(0)).map_err(|e|e.to_string())?;
+        let state:Option<String>=tx.query_row("SELECT state FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3",params![tenant,task,binding],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        let safe = state.as_deref() == Some("safe")
+            || (state.as_deref() == Some("pending")
+                && Self::load_graph(&tx, tenant, task)?.is_some());
         if !safe
             || cp.epoch != epoch
             || !matches!(cp.status.as_str(), "running" | "paused")
@@ -618,8 +853,10 @@ impl TaskStore {
         if expected_epoch.is_some_and(|e| e != cp.epoch) {
             return Err("MCP_SUPERVISOR_EPOCH_CHANGED".into());
         }
-        let safe:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3 AND state='safe')",
-            params![tenant,task,binding],|r|r.get(0)).map_err(|e|e.to_string())?;
+        let state:Option<String>=tx.query_row("SELECT state FROM restricted_mcp_recovery WHERE tenant=?1 AND task_id=?2 AND binding=?3",params![tenant,task,binding],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        let safe = state.as_deref() == Some("safe")
+            || (state.as_deref() == Some("pending")
+                && Self::load_graph(&tx, tenant, task)?.is_some());
         if !safe
             || !Self::restricted_marker(&tx, tenant, task)?
             || !Self::complete_mcp_history(&cp)
@@ -630,6 +867,19 @@ impl TaskStore {
             || Self::dispatch_owns_task(&tx, tenant, task, false)?
         {
             return Err("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION".into());
+        }
+        if let Some(mut graph) = Self::load_graph(&tx, tenant, task)? {
+            for node in &mut graph.nodes {
+                if *node == GraphNodeState::Started {
+                    *node = GraphNodeState::Uncertain;
+                }
+            }
+            let raw = serde_json::to_string(&graph).map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE restricted_mcp_graph SET graph_json=?1 WHERE tenant=?2 AND task_id=?3",
+                params![raw, tenant, task],
+            )
+            .map_err(|e| e.to_string())?;
         }
         let next = i64::try_from(cp.epoch)
             .ok()
@@ -678,6 +928,9 @@ impl TaskStore {
             if (epoch as i64) < cur {
                 return Err(format!("stale worker epoch {epoch} < persisted {cur}"));
             }
+        }
+        if Self::load_graph(&tx, tenant, task_id)?.is_some() {
+            return Err("MCP_GRAPH_CHECKPOINT_REQUIRES_ATOMIC_FINALIZATION".into());
         }
         if status == "ready"
             && (Self::restricted_marker(&tx, tenant, task_id)?
@@ -1137,6 +1390,131 @@ mod tests {
             )
             .unwrap();
         store.mcp_boundary(cp, "binding", true).unwrap();
+    }
+
+    #[test]
+    fn graph_checkpoint_is_atomic_and_never_reopens_terminal_nodes() {
+        let dir = crate::test_temp_dir("jani-graph-store");
+        let mut store = TaskStore::open(&dir).unwrap();
+        let mut cp = recovery_checkpoint("task");
+        start_recovery(&mut store, &cp);
+        let graph = GraphCheckpoint {
+            call: json!({"id":"graph","type":"function","function":{"name":"mcp_read_plan","arguments":"{}"}}),
+            digest: "a".repeat(64),
+            nodes: vec![GraphNodeState::Ready; 2],
+        };
+        store.mcp_begin_graph(&cp, "binding", &graph).unwrap();
+        assert!(store.mcp_begin_graph(&cp, "binding", &graph).is_err());
+        assert!(store.mcp_boundary(&cp, "binding", true).is_err());
+        assert!(store
+            .checkpoint(
+                "tenant",
+                "task",
+                1,
+                "completed",
+                None,
+                None,
+                "human",
+                "SOFTWARE_DEV",
+                ".",
+                &cp.messages
+            )
+            .is_err());
+        assert!(store
+            .mcp_graph_node(
+                "tenant",
+                "task",
+                1,
+                &graph.digest,
+                0,
+                GraphNodeState::Finished {
+                    result: json!({"status":"ok"})
+                }
+            )
+            .is_err());
+        assert!(store
+            .mcp_graph_node(
+                "tenant",
+                "task",
+                1,
+                &"b".repeat(64),
+                0,
+                GraphNodeState::Started
+            )
+            .is_err());
+        assert!(store
+            .mcp_graph_node(
+                "tenant",
+                "task",
+                1,
+                &graph.digest,
+                2,
+                GraphNodeState::Started
+            )
+            .is_err());
+        for i in 0..2 {
+            store
+                .mcp_graph_node(
+                    "tenant",
+                    "task",
+                    1,
+                    &graph.digest,
+                    i,
+                    GraphNodeState::Started,
+                )
+                .unwrap();
+            assert!(store
+                .mcp_graph_node(
+                    "tenant",
+                    "task",
+                    1,
+                    &graph.digest,
+                    i,
+                    GraphNodeState::Started
+                )
+                .is_err());
+            store
+                .mcp_graph_node(
+                    "tenant",
+                    "task",
+                    1,
+                    &graph.digest,
+                    i,
+                    GraphNodeState::Finished {
+                        result: json!({"status":"ok"}),
+                    },
+                )
+                .unwrap();
+            assert!(store
+                .mcp_graph_node(
+                    "tenant",
+                    "task",
+                    1,
+                    &graph.digest,
+                    i,
+                    GraphNodeState::Started
+                )
+                .is_err());
+        }
+        drop(store);
+        let mut store = TaskStore::open(&dir).unwrap();
+        cp = store
+            .claim_restricted_mcp("tenant", "task", "human", "SOFTWARE_DEV", ".", "binding")
+            .unwrap();
+        assert_eq!(cp.epoch, 2);
+        assert!(store.mcp_boundary(&cp, "binding", true).is_err());
+        cp.messages
+            .push(json!({"role":"assistant","tool_calls":[graph.call]}));
+        cp.messages
+            .push(json!({"role":"tool","tool_call_id":"graph","content":"verified results"}));
+        assert!(store.mcp_boundary(&cp, "binding", false).is_err());
+        store.mcp_boundary(&cp, "binding", true).unwrap();
+        assert!(store.mcp_graph("tenant", "task", 2).unwrap().is_none());
+        assert!(store
+            .claim_restricted_mcp("tenant", "task", "human", "SOFTWARE_DEV", ".", "binding")
+            .is_ok());
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
