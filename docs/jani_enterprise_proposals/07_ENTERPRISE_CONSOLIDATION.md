@@ -39,3 +39,9 @@ Accounts/SIWI owns identity federation and directory lifecycle; Authority owns e
 - Keep credentials and sensitive audit payloads out of previews, telemetry and model context.
 - Every phase records exact commit, commands, outcomes, unresolved failures and deployment scope. Historical tests do not certify new changes.
 - No production readiness claim without independent verification of real multi-organisation journeys and failure cases.
+
+## Increment E2/E7/E8 — scoped read-only management
+
+Source implementation: live signed-in dashboard backed by existing organisation and assignment endpoints; manager-only active membership listing and auditor-only dispatch-event metadata with bounded keyset pagination. Store queries recheck exact scope and role in the same transaction. The management profile continues to refuse every legacy execution and mutation route. The browser uses same-origin reads, verifies response scope, renders text without HTML interpolation, and clears displayed data if an API read fails.
+
+This is not an IdP/SCIM integration, group administration, global audit search, legal hold, export or production certification. The other delivery gates remain open. New scoped store and real cloud browser regression tests are included but must be executed before certification.

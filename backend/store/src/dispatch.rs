@@ -107,6 +107,24 @@ impl Role {
         }
     }
 }
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMember {
+    pub principal: String,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedEvent {
+    pub sequence: u64,
+    pub task: String,
+    pub epoch: u64,
+    pub actor: String,
+    pub action: String,
+    pub at: u64,
+}
+
 pub struct DispatchStore {
     db: Connection,
 }
@@ -254,6 +272,90 @@ impl DispatchStore {
             .optional()
             .map_err(sql)?;
         role.as_deref().map(Role::parse).transpose()
+    }
+
+    /// Manager-only directory projection; stable RP references, never email or tokens.
+    /// The role and data are checked in the same read transaction.
+    pub fn scope_members(
+        &mut self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+        after: &str,
+        limit: u32,
+    ) -> Result<Option<Vec<ScopedMember>>> {
+        if !digest(principal) || !id(tenant) || !id(department)
+            || (!after.is_empty() && !digest(after)) || !(1..=100).contains(&limit)
+        {
+            return Err("invalid directory query".into());
+        }
+        let tx = self.db.transaction().map_err(sql)?;
+        let role: Option<String> = tx.query_row(
+            "SELECT role FROM member WHERE tenant=?1 AND department=?2 AND principal=?3 AND enabled=1",
+            params![tenant, department, principal], |r| r.get(0),
+        ).optional().map_err(sql)?;
+        if role.as_deref() != Some(Role::Manager.name()) {
+            return Ok(None);
+        }
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT principal,role FROM member WHERE tenant=?1 AND department=?2
+                 AND enabled=1 AND principal>?3 ORDER BY principal LIMIT ?4",
+            ).map_err(sql)?;
+            let mapped = stmt.query_map(params![tenant, department, after, limit], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }).map_err(sql)?;
+            let mut rows = Vec::new();
+            for row in mapped {
+                let (principal, role) = row.map_err(sql)?;
+                rows.push(ScopedMember { principal, role: Role::parse(&role)? });
+            }
+            rows
+        };
+        tx.commit().map_err(sql)?;
+        Ok(Some(rows))
+    }
+
+    /// Auditor-only dispatch history. This is not a global journal or legal-hold export.
+    /// Current lease department is invariant across all reoffers of a task.
+    pub fn scope_events(
+        &mut self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<Vec<ScopedEvent>>> {
+        if !digest(principal) || !id(tenant) || !id(department)
+            || after > i64::MAX as u64 || !(1..=100).contains(&limit)
+        {
+            return Err("invalid audit query".into());
+        }
+        let tx = self.db.transaction().map_err(sql)?;
+        let role: Option<String> = tx.query_row(
+            "SELECT role FROM member WHERE tenant=?1 AND department=?2 AND principal=?3 AND enabled=1",
+            params![tenant, department, principal], |r| r.get(0),
+        ).optional().map_err(sql)?;
+        if role.as_deref() != Some(Role::Auditor.name()) {
+            return Ok(None);
+        }
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT e.seq,e.task,e.epoch,e.actor,e.action,e.at FROM event e
+                 JOIN lease l ON l.tenant=e.tenant AND l.task=e.task
+                 WHERE e.tenant=?1 AND json_extract(l.body,'$.department')=?2
+                 AND e.seq>?3 ORDER BY e.seq LIMIT ?4",
+            ).map_err(sql)?;
+            let mapped = stmt.query_map(params![tenant, department, after, limit], |r| {
+                Ok(ScopedEvent {
+                    sequence: r.get(0)?, task: r.get(1)?, epoch: r.get(2)?,
+                    actor: r.get(3)?, action: r.get(4)?, at: r.get(5)?,
+                })
+            }).map_err(sql)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?
+        };
+        tx.commit().map_err(sql)?;
+        Ok(Some(rows))
     }
 
     /// Read-only redacted dashboard. Membership and records are evaluated in
@@ -1028,6 +1130,35 @@ mod dashboard_tests {
         assert!(db
             .enroll_identity("bank-b", "new", identity, Role::Manager)
             .is_ok());
+    }
+
+    #[test]
+    fn directory_and_audit_projections_are_role_and_scope_bound() {
+        let mut db = DispatchStore::open(Path::new(":memory:")).unwrap();
+        let manager = enroll(&mut db, "bank-a", "risk", "m", Role::Manager);
+        let auditor = enroll(&mut db, "bank-a", "risk", "a", Role::Auditor);
+        let operator = enroll(&mut db, "bank-a", "risk", "o", Role::Operator);
+        let foreign_manager = enroll(&mut db, "bank-a", "sales", "foreign", Role::Manager);
+        let foreign_operator = enroll(&mut db, "bank-a", "sales", "foreign-o", Role::Operator);
+        db.propose(&manager, &offer("bank-a", "risk", "A", &operator), 100).unwrap();
+        db.propose(&foreign_manager, &offer("bank-a", "sales", "B", &foreign_operator), 100).unwrap();
+        let first = db.scope_members(&manager, "bank-a", "risk", "", 1).unwrap().unwrap();
+        let remaining = db.scope_members(&manager, "bank-a", "risk", &first[0].principal, 100).unwrap().unwrap();
+        assert_eq!(first.len() + remaining.len(), 3);
+        assert!(!remaining.iter().chain(first.iter()).any(|row| row.principal == foreign_operator));
+        assert!(db.scope_members(&operator, "bank-a", "risk", "", 100).unwrap().is_none());
+        assert!(db.scope_members(&manager, "bank-a", "sales", "", 100).unwrap().is_none());
+        let events = db.scope_events(&auditor, "bank-a", "risk", 0, 100).unwrap().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].task, "A");
+        assert!(db.scope_events(&auditor, "bank-a", "risk", events[0].sequence, 100).unwrap().unwrap().is_empty());
+        assert!(db.scope_events(&manager, "bank-a", "risk", 0, 100).unwrap().is_none());
+        assert!(db.scope_events(&auditor, "bank-a", "sales", 0, 100).unwrap().is_none());
+        assert!(db.scope_events(&auditor, "bank-a", "risk", u64::MAX, 100).is_err());
+        db.disable("bank-a", "risk", &auditor).unwrap();
+        assert!(db.scope_events(&auditor, "bank-a", "risk", 0, 100).unwrap().is_none());
+        db.disable("bank-a", "risk", &manager).unwrap();
+        assert!(db.scope_members(&manager, "bank-a", "risk", "", 100).unwrap().is_none());
     }
 
     #[test]
