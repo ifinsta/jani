@@ -175,6 +175,115 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     };
     let run_with =
         |op: &str, resource: &str, extra: &[&str]| run_command("authorize", op, resource, extra);
+    for sub in ["discover-agent", "discover-agent-live"] {
+        let result = run_command(sub, "unused", "unused", &[]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(value["networkInvoked"], false);
+        assert_eq!(value["capabilities"], json!([]));
+    }
+    for op in ["organization.news.read", "records.update"] {
+        let result = run_command("call-agent", op, "organization:news", &[]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("MCP_AGENT_PUBLIC_READ_REQUIRED"));
+    }
+    // A signed public contract is still not enough: pins and a public
+    // organization source floor are required before accessing the token.
+    let mut public_contract = contract.clone();
+    let spec = public_contract
+        .operations
+        .get_mut("organization.news.read")
+        .unwrap();
+    spec.max_request_classification = Classification::Public;
+    spec.max_response_classification = Classification::Public;
+    resign_contract(&mut public_contract);
+    fs::write(
+        &contract_path,
+        serde_json::to_vec(&public_contract).unwrap(),
+    )
+    .unwrap();
+    let missing_pins = run_command(
+        "call-agent",
+        "organization.news.read",
+        "organization:news",
+        &[],
+    );
+    assert!(!missing_pins.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing_pins.stderr).contains("MCP_AGENT_VERSION_PINS_REQUIRED")
+    );
+    let contract_digest = public_contract.digest().unwrap();
+    let grant_digest = grant.digest().unwrap();
+    let pins = [
+        "--mcp-contract-digest",
+        &contract_digest,
+        "--mcp-delegation-digest",
+        &grant_digest,
+    ];
+    let floor = run_command(
+        "call-agent",
+        "organization.news.read",
+        "organization:news",
+        &pins,
+    );
+    assert!(!floor.status.success());
+    assert!(String::from_utf8_lossy(&floor.stderr).contains("MCP_AGENT_PUBLIC_ARGUMENTS_REQUIRED"));
+
+    let mut policy: jani_core::policy::PolicyBundle = serde_json::from_value(json!({
+        "apiVersion":"jani.dev/v1alpha1","kind":"OrganizationPolicy",
+        "metadata":{"organization":"org-1","revision":"public-agent-test","tenant":"org-1",
+            "issuer":"fixture","issuedAt":now-5,"expiresAt":now+300},
+        "spec":{"data":{"sourceDefault":"PUBLIC"},
+            "rules":[{"action":"mcp.organization.news.read","resource":"mcp:org-data:organization:news","effect":"read"},
+                {"action":"mcp.tools.list","resource":"mcp:org-data:catalogue","effect":"read"}]}
+    })).unwrap();
+    let signature = sign_bytes(&policy.signing_bytes().unwrap(), 0x55, "policy");
+    policy.signature = Some(jani_core::policy::PolicySignature {
+        key_id: signature.key_id,
+        value: signature.value,
+    });
+    let policy_path = root.join("public-policy.json");
+    fs::write(&policy_path, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let policy_key = key(0x55, "policy");
+    let policy_args = [
+        "--policy",
+        policy_path.to_str().unwrap(),
+        "--policy-key",
+        &policy_key,
+    ];
+    let public_discovery = run_command("discover-agent", "unused", "unused", &policy_args);
+    assert!(
+        public_discovery.status.success(),
+        "{}",
+        String::from_utf8_lossy(&public_discovery.stderr)
+    );
+    let public_catalogue: Value = serde_json::from_slice(&public_discovery.stdout).unwrap();
+    assert_eq!(
+        public_catalogue["capabilities"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        public_catalogue["capabilities"][0]["operation"],
+        "organization.news.read"
+    );
+    let public_live = run_command("discover-agent-live", "unused", "unused", &policy_args);
+    assert!(!public_live.status.success());
+    assert!(String::from_utf8_lossy(&public_live.stderr).contains("MCP_OAUTH_TOKEN_REQUIRED"));
+    let all_args = [pins.as_slice(), policy_args.as_slice()].concat();
+    let public_call = run_command(
+        "call-agent",
+        "organization.news.read",
+        "organization:news",
+        &all_args,
+    );
+    assert!(!public_call.status.success());
+    assert!(String::from_utf8_lossy(&public_call.stderr).contains("MCP_OAUTH_TOKEN_REQUIRED"));
+    fs::write(&contract_path, serde_json::to_vec(&contract).unwrap()).unwrap();
+
     let missing_token = run_command("discover-live", "unused", "unused", &[]);
     assert!(!missing_token.status.success());
     assert!(String::from_utf8_lossy(&missing_token.stderr).contains("MCP_OAUTH_TOKEN_REQUIRED"));

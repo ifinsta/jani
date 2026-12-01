@@ -10,8 +10,8 @@ use crate::types::{
     RiskTier,
 };
 use jani_mcp::{
-    authorize, discover, verify_response, Context, Delegation, DiscoveredCapability, McpContract,
-    Mode, MCP_VERSION, PROTOCOL,
+    authorize, discover, discover_public_read_agent, verify_response, Context, Delegation,
+    DiscoveredCapability, McpContract, Mode, MCP_VERSION, PROTOCOL,
 };
 use reqwest::header;
 use serde_json::{json, Value};
@@ -502,7 +502,15 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
     }
     if !matches!(
         sub,
-        "verify" | "discover" | "discover-live" | "authorize" | "call" | "validate-response"
+        "verify"
+            | "discover"
+            | "discover-live"
+            | "discover-agent"
+            | "discover-agent-live"
+            | "authorize"
+            | "call"
+            | "call-agent"
+            | "validate-response"
     ) {
         return Err("CONTRACT_UNSUPPORTED_OPERATION".into());
     }
@@ -565,7 +573,10 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
             "purpose":ctx.purpose,"protocol":PROTOCOL
         }));
     }
-    if matches!(sub, "discover" | "discover-live") {
+    if matches!(
+        sub,
+        "discover" | "discover-live" | "discover-agent" | "discover-agent-live"
+    ) {
         require_live_authority(cfg, &identity, &delegation)?;
         let engine = PolicyEngine::load(cfg)?;
         engine
@@ -580,7 +591,7 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         {
             return Err("DATA_PURPOSE_DENIED".into());
         }
-        let mut capabilities = discover(&contract, &delegation, &ctx, |name, mode, resource| {
+        let permits = |name: &str, mode: Mode, resource: &str| {
             let Some(spec) = contract.operations.get(name) else {
                 return false;
             };
@@ -617,13 +628,18 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
                 .evaluate_with_identity(cfg, Some(&identity), &request)
                 .decision
                 == Decision::Permit
-        })?;
+        };
+        let mut capabilities = if matches!(sub, "discover-agent" | "discover-agent-live") {
+            discover_public_read_agent(&contract, &delegation, &ctx, permits)?
+        } else {
+            discover(&contract, &delegation, &ctx, permits)?
+        };
         require_live_authority(cfg, &identity, &delegation)?;
         engine
             .authority_window(Some(&identity))
             .require_current()
             .map_err(|e| e.to_string())?;
-        let live = sub == "discover-live";
+        let live = matches!(sub, "discover-live" | "discover-agent-live");
         // Require explicit permission for the catalogue transport in addition
         // to the per-operation policy decisions used to build candidates.
         if live && !capabilities.is_empty() {
@@ -712,6 +728,14 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         .operations
         .get(op)
         .ok_or("CONTRACT_UNSUPPORTED_OPERATION")?;
+    if sub == "call-agent" {
+        if !spec.is_public_read() {
+            return Err("MCP_AGENT_PUBLIC_READ_REQUIRED".into());
+        }
+        if cfg.mcp_contract_digest.is_none() || cfg.mcp_delegation_digest.is_none() {
+            return Err("MCP_AGENT_VERSION_PINS_REQUIRED".into());
+        }
+    }
     if spec.mode == Mode::UserCommit {
         return Err("USER_COMMIT_REQUIRED: final submission cannot be performed by Jani".into());
     }
@@ -782,6 +806,9 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         },
         &raw,
     );
+    if sub == "call-agent" && class.effective != Classification::Public {
+        return Err("MCP_AGENT_PUBLIC_ARGUMENTS_REQUIRED".into());
+    }
     if class.secrets_found > 0 {
         return Err("DATA_CLASSIFICATION_DENIED: request arguments contain secrets".into());
     }
@@ -853,6 +880,9 @@ fn command_inner(cfg: &Config) -> JResult<Value> {
         &response,
         &cfg.mcp_receipt_keys,
     )?;
+    if sub == "call-agent" && result["classification"] != json!(Classification::Public) {
+        return Err("MCP_AGENT_PUBLIC_RESPONSE_REQUIRED".into());
+    }
     audit(cfg, &action, true, "MCP_RESPONSE_VERIFIED")?;
     ledger.verified(&effect_key, &call.request_digest)?;
     Ok(result)
