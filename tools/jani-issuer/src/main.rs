@@ -1,4 +1,5 @@
 //! Offline Ed25519 issuer CLI for Jani policies, identities, plugins, and assignment grants.
+mod audit_page;
 use ed25519_dalek::{Signer, SigningKey};
 use jani_core::assignment::{AssignmentGrant, SignedAssignment};
 use jani_core::identity::{IdentityAssertion, IdentitySignature};
@@ -10,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn usage() -> &'static str {
-    "jani-issuer <keygen|sign-identity|sign-policy|sign-plugin|sign-assignment> [OPTIONS]"
+    "jani-issuer <keygen|sign-identity|sign-policy|sign-plugin|sign-assignment|sign-audit-page|verify-audit-page> [OPTIONS]"
 }
 
 fn take_arg(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -153,6 +154,9 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
     let sub = args.first().map(String::as_str).ok_or_else(usage)?;
     if matches!(sub, "--help" | "-h" | "help") {
         return Ok(json!({"usage": usage()}));
+    }
+    if sub == "sign-audit-page" || sub == "verify-audit-page" {
+        return audit_page::run(sub, &args[1..]);
     }
     let (mut input, mut key, mut key_id, mut out) = (None, None, None, None);
     let mut i = 1;

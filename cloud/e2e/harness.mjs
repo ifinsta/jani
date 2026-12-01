@@ -137,9 +137,26 @@ export async function startStack({ gatewayEnv = {}, files = {} } = {}) {
       ...gatewayEnv,
     };
     for (const [k, v] of Object.entries(gatewayEnvFull)) if (typeof v === "string") gatewayEnvFull[k] = v.replaceAll("{PROVIDER}", String(providerPort)).replaceAll("{APP}", String(appPort)).replaceAll("{DIR}", dir);
-    const gateway = spawnLogged("gateway", GATEWAY_BIN, [], gatewayEnvFull);
+    let gateway = spawnLogged("gateway", GATEWAY_BIN, [], gatewayEnvFull);
     await waitFor(`${APP}/health`, gateway);
-    return { dir, data, logs, ACCOUNTS, APP, ISSUER, isRoot, janiBin: JANI_BIN, registration, gateway, sandbox, uidIsolation, providerPort, appPort, stop };
+    const stopGateway = async () => {
+      if (gateway.exitCode !== null || gateway.signalCode !== null) return;
+      await new Promise((ok) => {
+        const timeout = setTimeout(() => gateway.kill("SIGKILL"), 3000);
+        gateway.once("exit", () => { clearTimeout(timeout); ok(); });
+        gateway.kill("SIGTERM");
+      });
+    };
+    const startGateway = async () => {
+      if (gateway.exitCode === null && gateway.signalCode === null) throw new Error("gateway still running");
+      gateway = spawnLogged("gateway", GATEWAY_BIN, [], gatewayEnvFull);
+      await waitFor(`${APP}/health`, gateway);
+    };
+    const orgAdmin = (operation, request) => JSON.parse(execFileSync(GATEWAY_BIN, ["org-admin", operation], {
+      env: gatewayEnvFull, encoding: "utf8", input: JSON.stringify(request),
+      stdio: ["pipe", "pipe", "pipe"],
+    }));
+    return { dir, data, logs, ACCOUNTS, APP, ISSUER, isRoot, janiBin: JANI_BIN, registration, gateway, sandbox, uidIsolation, providerPort, appPort, stop, stopGateway, startGateway, orgAdmin };
   } catch (error) {
     await stop();
     error.message += `\n--- gateway log ---\n${logs.gateway.replace(/\x1b\[[0-9;]*m/g, "").slice(0, 900)}`;

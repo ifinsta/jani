@@ -1,7 +1,9 @@
 //! Transactional single-host SQLite state and transition outbox.
 //! No network service or coordinator is required.
 //! External side effects are never claimed atomic with a SQLite commit.
+pub mod cloud_intake;
 pub mod dispatch;
+pub mod mcp_ledger;
 pub mod mirror;
 pub mod tasks;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -21,12 +23,45 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// store; the hardening preamble never does.
 pub(crate) fn harden(db: &Connection) -> Result<(), String> {
     db.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
-    db.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=FULL;
-         PRAGMA foreign_keys=ON;",
-    )
-    .map_err(|e| e.to_string())
+    // SQLite can return SQLITE_BUSY immediately while two fresh connections
+    // compete to change journal mode; its busy handler is not guaranteed to
+    // run for that transition. Retry only the idempotent connection preamble,
+    // never an invocation reservation or a remote effect.
+    let start = std::time::Instant::now();
+    loop {
+        let result = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0));
+        match result {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => break,
+            Ok(mode) if mode.eq_ignore_ascii_case("memory") => {
+                // Preserve deliberately in-memory SQLite connections, but
+                // never accept a file-backed store silently leaving WAL.
+                let file: String = db
+                    .query_row(
+                        "SELECT file FROM pragma_database_list WHERE name='main'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !file.is_empty() {
+                    return Err("SQLITE_WAL_REQUIRED".into());
+                }
+                break;
+            }
+
+            Ok(_) => return Err("SQLITE_WAL_REQUIRED".into()),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && start.elapsed() < BUSY_TIMEOUT =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,6 +276,34 @@ impl Store {
 }
 
 #[cfg(test)]
+pub(crate) fn test_temp_dir(prefix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    loop {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
+        match builder.create(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("could not create {}: {error}", path.display()),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -250,16 +313,7 @@ mod tests {
     }
 
     fn temp() -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "jani-store-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&p).unwrap();
-        p
+        crate::test_temp_dir("jani-store")
     }
 
     fn event() -> TransitionEvent {

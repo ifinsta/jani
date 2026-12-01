@@ -2,7 +2,7 @@ use super::credential_broker::CredentialBroker;
 use super::RegisteredPlugin;
 use crate::config::Config;
 use crate::data::{redact_json, redact_text, Governance};
-use crate::sandbox::{SandboxManager, SandboxPlan};
+use crate::sandbox::{Backend, SandboxManager, SandboxPlan};
 use crate::types::{CapabilityDescriptor, SandboxReceipt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,10 @@ struct PrivateWorkspace {
 impl PrivateWorkspace {
     fn new(python: bool) -> Result<Self, String> {
         // Keep the filesystem socket address within the Unix path length limit.
-        let path = Path::new("/tmp").join(crate::types::new_id("jani-sidecar"));
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .map_err(|error| format!("invalid sidecar temporary directory: {error}"))?;
+        let path = base.join(crate::types::new_id("jani-sidecar"));
         DirBuilder::new()
             .mode(0o700)
             .create(&path)
@@ -86,6 +89,14 @@ pub(super) fn invoke(
     governance: &Governance,
     control: crate::process::ProcessGate<'_>,
 ) -> Result<(Value, SandboxReceipt), String> {
+    if !matches!(&plan.backend, Backend::Bubblewrap(_))
+        || !plan.enforced
+        || !plan.filesystem_confined
+        || !plan.network_confined
+        || !plan.attested
+    {
+        return Err("sidecar requires attested filesystem and network confinement".into());
+    }
     let cancelled = control.cancelled;
     let source = plugin
         .artifact_path
@@ -109,7 +120,26 @@ pub(super) fn invoke(
     invocation_cfg.write_paths.clear();
     let program = workspace.executable.to_string_lossy().into_owned();
     let argv = if python {
-        vec!["python3".into(), program]
+        // Python is taken only from the read-only system runtime mount, not PATH.
+        let python = Path::new("/usr/bin/python3");
+        let resolved = python
+            .canonicalize()
+            .map_err(|error| format!("system Python interpreter unavailable: {error}"))?;
+        use std::os::unix::fs::MetadataExt;
+        if !resolved.starts_with("/usr/bin")
+            || !resolved.is_file()
+            || !resolved.ancestors().all(|path| {
+                path.metadata()
+                    .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0)
+            })
+        {
+            return Err("untrusted system Python interpreter".into());
+        }
+        vec![
+            resolved.to_string_lossy().into_owned(),
+            "-I".into(),
+            program,
+        ]
     } else {
         vec![program]
     };

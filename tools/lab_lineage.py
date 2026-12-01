@@ -143,6 +143,14 @@ def evidence_from(db, c, state, eid, key_pin, primary):
     if not row or row[2] != "completed":
         raise LineageError("completed experiment required")
     pin, raw, _, bundle, sig, key = row
+    # New research decisions must use evidence from the external import path.
+    # Legacy signed rows remain historical observations, not new baselines.
+    try:
+        reservation = db.execute("SELECT plan_pin FROM external_reservation WHERE experiment=?", (eid,)).fetchone()
+    except sqlite3.OperationalError as error:
+        raise LineageError("external evidence registry required") from error
+    if reservation != (pin,):
+        raise LineageError("completed external reservation required")
     p = protocol.plan_from(raw, pin)
     if p["experimentId"] != eid or p["baselineSha256"] != state["baseline"] or p["verifierKeySha256"] != key_pin or p["objective"] != "performance" or p["thresholdBps"] != c["thresholdBps"] or p["pairs"] < c["minPairs"] or p["familySize"] < 2*c["maxCycles"]:
         raise LineageError("experiment does not match campaign baseline, key or threshold")
@@ -198,7 +206,7 @@ def record(db, c, pin, key, raw, sig, expected_head, experiments=None):
 
 
 def status(state):
-    return {"head": state["head"], "researchBaseline": state["baseline"], "reviewedLineage": state["stack"], "cycles": state["cycles"], "recordedPairs": state["pairs"], "events": state["events"], "authority": "none", "autoApplied": False, "next": "operator_review_new_experiment_from_research_baseline"}
+    return {"promotionAuthorized": False, "artifactEvidenceVerified": False, "head": state["head"], "researchBaseline": state["baseline"], "reviewedLineage": state["stack"], "cycles": state["cycles"], "recordedPairs": state["pairs"], "events": state["events"], "authority": "none", "autoApplied": False, "next": "operator_review_new_experiment_from_research_baseline"}
 
 
 def main():

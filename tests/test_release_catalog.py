@@ -3,8 +3,6 @@ import importlib.util
 import hashlib
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,11 +21,12 @@ INSTALLER_SPEC.loader.exec_module(installer)
 def signed_fixture(root):
     folder, name = fixture(root)
     private_key = root / 'release-private.pem'
-    subprocess.run(
-        ['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(private_key)],
-        check=True,
-        capture_output=True,
-    )
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    private_key.write_bytes(Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
     path = folder / 'manifest.json'
     manifest = json.loads(path.read_text())
     manifest = signing.sign_manifest(manifest, private_key, 'release-test')
@@ -79,7 +78,25 @@ class ReleaseCatalogTest(unittest.TestCase):
             fixture(Path(tmp))
             self.assertTrue(catalog.check(Path(tmp), require_signatures=True)[0])
 
-    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL is required for Ed25519 release tests')
+    def test_every_single_bit_signature_mutation_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, _, public = signed_fixture(Path(tmp))
+            manifest = json.loads((folder / 'manifest.json').read_text())
+            trusted = [f'release-test:{public}']
+            original = bytes.fromhex(manifest['signature']['value'])
+            self.assertEqual(signing.verify_manifest(manifest, trusted), 'release-test')
+            cases = 0
+            for bit in range(512):
+                altered = bytearray(original)
+                altered[bit // 8] ^= 1 << (bit % 8)
+                manifest['signature']['value'] = altered.hex()
+                with self.subTest(bit=bit):
+                    with self.assertRaises(ValueError):
+                        signing.verify_manifest(manifest, trusted)
+                cases += 1
+            self.assertEqual(cases, 512)
+            print(f'adversarial signature matrix: {cases} cases')
+
     def test_signed_manifest_verifies_only_with_the_explicit_trusted_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -93,6 +110,14 @@ class ReleaseCatalogTest(unittest.TestCase):
                 installer.verify(root, 'agent', 'x86_64-unknown-linux-gnu', 'v1.2.3', [])
             self.assertTrue(catalog.check(root)[0])
             self.assertTrue(catalog.check(root, ['release-test:' + '22' * 32])[0])
+            # Verification must be independent of ambient executable lookup.
+            from unittest.mock import patch
+            with patch.dict('os.environ', {'PATH': ''}):
+                manifest = json.loads((folder / 'manifest.json').read_text())
+                self.assertEqual(signing.verify_manifest(manifest, [f'release-test:{public}']), 'release-test')
+                manifest['signature']['value'] = '00' * 64
+                with self.assertRaises(ValueError):
+                    signing.verify_manifest(manifest, [f'release-test:{public}'])
             path = folder / 'manifest.json'
             manifest = json.loads(path.read_text())
             manifest['artifacts'][0]['sha256'] = '33' * 32

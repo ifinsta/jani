@@ -122,16 +122,28 @@ pub fn is_internal(ip: &IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || v4.is_multicast()
                 || v4.octets()[0] == 0
+                || v4.octets()[0] >= 240
                 || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
-            // CGNAT
+                || matches!(
+                    v4.octets(),
+                    [192, 0, 0 | 2, _]
+                        | [192, 88, 99, _]
+                        | [198, 18 | 19, _, _]
+                        | [198, 51, 100, _]
+                        | [203, 0, 113, _]
+                )
         }
         IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00 // unique local
-                || (v6.segments()[0] & 0xffc0) == 0xfe80 // link local
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_internal(&IpAddr::V4(v4)))
+            // Only global unicast space; mapped/compatible, local, multicast and
+            // special-purpose translation/transition prefixes are not DNS targets.
+            let segments = v6.segments();
+            (segments[0] & 0xe000) != 0x2000
+                || (segments[0] == 0x2001 && segments[1] < 0x0200)
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                || segments[0] == 0x2002
+                || (segments[0] & 0xfff0) == 0x3ff0
         }
     }
 }
@@ -344,23 +356,31 @@ async fn handle(mut client: UnixStream, allow: Arc<Allow>, who: Arc<String>) {
 }
 
 /// Serve one workspace's egress socket until the task is aborted.
-pub fn spawn(socket: &Path, allow: Arc<Allow>, who: String) -> Result<tokio::task::JoinHandle<()>> {
+pub fn spawn(
+    socket: &Path,
+    allow: Arc<Allow>,
+    who: String,
+    workspace_uid: Option<u32>,
+) -> Result<tokio::task::JoinHandle<()>> {
     let _ = std::fs::remove_file(socket);
     let listener =
         UnixListener::bind(socket).with_context(|| format!("cannot bind {}", socket.display()))?;
-    // Reachable only through the directory it lives in (root-only) and the one
-    // sandbox it is bind-mounted into, so the socket itself can be open.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666))?;
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    let uid = workspace_uid.unwrap_or(std::fs::metadata(socket)?.uid());
+    if workspace_uid.is_some() {
+        chown(socket, Some(uid), None)?;
     }
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     let who = Arc::new(who);
     let permits = Arc::new(Semaphore::new(MAX_EGRESS_CONNECTIONS));
     Ok(tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
+                        tracing::warn!(workspace = %who, "egress peer identity mismatch");
+                        continue;
+                    }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
                         let allow = allow.clone();
                         let who = who.clone();
@@ -472,6 +492,99 @@ mod tests {
         assert!(a.rule_for("other.test", 9).is_some());
     }
 
+    // This gate intentionally requires real Linux credential enforcement, not a mock.
+    // Run as root on a disposable Linux runner with Python 3 and CAP_SETUID/CAP_SETGID.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires root and real Unix UID transitions"]
+    async fn cross_workspace_socket_isolation_is_enforced() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::process::CommandExt;
+
+        assert_eq!(unsafe { libc::geteuid() }, 0, "run this gate as root");
+        let dir = std::env::temp_dir().join(format!("jani-egress-uid-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket_a = dir.join("workspace-a.sock");
+        let socket_b = dir.join("workspace-b.sock");
+        let allow = Arc::new(Allow::default());
+        let task_a = spawn(&socket_a, allow.clone(), "a".into(), Some(41001)).unwrap();
+        let task_b = spawn(&socket_b, allow, "b".into(), Some(41002)).unwrap();
+        for (socket, owner) in [(&socket_a, 41001), (&socket_b, 41002)] {
+            let meta = std::fs::metadata(socket).unwrap();
+            assert_eq!(meta.uid(), owner);
+            assert_eq!(meta.mode() & 0o777, 0o600);
+            for uid in [41001, 41002, 0] {
+                let code = r#"import socket,sys
+s=socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b'CONNECT denied.invalid:443 HTTP/1.1\r\nHost: denied.invalid:443\r\n\r\n')
+    response=s.recv(4096)
+except (PermissionError, ConnectionResetError, BrokenPipeError):
+    response=b''
+if sys.argv[2]=='owner':
+    assert response.startswith(b'HTTP/1.1 403'), response
+else:
+    assert response == b'', response
+"#;
+                let mut child = std::process::Command::new("/usr/bin/python3");
+                child
+                    .arg("-I")
+                    .arg("-c")
+                    .arg(code)
+                    .arg(socket)
+                    .arg(if uid == owner { "owner" } else { "foreign" })
+                    .uid(uid)
+                    .gid(uid);
+                let result = tokio::task::spawn_blocking(move || child.output())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "owner={owner}, peer={uid}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+        }
+        task_a.abort();
+        task_b.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn adversarial_special_address_matrix() {
+        let mut cases = 0;
+        for host in 1..=16 {
+            for prefix in [
+                "0.0.0.",
+                "10.0.0.",
+                "100.64.0.",
+                "127.0.0.",
+                "169.254.1.",
+                "172.16.0.",
+                "192.0.0.",
+                "192.0.2.",
+                "192.168.1.",
+                "198.18.0.",
+                "198.51.100.",
+                "203.0.113.",
+                "224.0.0.",
+                "240.0.0.",
+                "fc00::",
+                "2001:db8::",
+            ] {
+                let address = format!("{prefix}{host}");
+                assert!(is_internal(&address.parse().unwrap()), "{address}");
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 256);
+        println!("adversarial egress address matrix: {cases} cases");
+    }
+
     #[test]
     fn internal_addresses_are_recognised() {
         for ip in [
@@ -486,6 +599,18 @@ mod tests {
             "fc00::1",
             "fe80::1",
             "::ffff:10.0.0.1",
+            "::10.0.0.1",
+            "240.0.0.1",
+            "198.18.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "fec0::1",
+            "2001:db8::1",
+            "2002::1",
+            "ff02::1",
         ] {
             assert!(is_internal(&ip.parse().unwrap()), "{ip}");
         }

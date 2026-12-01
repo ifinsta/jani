@@ -142,6 +142,15 @@ impl ExecMode {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct FederationMemberBinding {
+    pub contract_set_digest: String,
+    pub delegation_set_digest: String,
+    pub expires_at: u64,
+    pub evidence_binding: Option<String>,
+    pub tls_ca: Option<(PathBuf, String)>,
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub command: String,
@@ -203,11 +212,30 @@ pub struct Config {
     pub plugin_dir: Option<PathBuf>,
     pub plugin_keys: Vec<String>,
     pub mcp_contract_path: Option<PathBuf>,
+    pub mcp_federation_path: Option<PathBuf>,
+    pub mcp_federation_digest: Option<String>,
+    /// Internal, never parsed from external arguments. Set only after
+    /// verifying the complete federation manifest and all its sources.
+    pub mcp_federation_member: Option<FederationMemberBinding>,
+
+    pub mcp_contract_digest: Option<String>,
+    pub mcp_work_contract_digest: Option<String>,
+    pub mcp_assignment_path: Option<PathBuf>,
+    pub mcp_dispatch_dir: Option<PathBuf>,
+    pub mcp_read_approvals_path: Option<PathBuf>,
+    pub mcp_completion_path: Option<PathBuf>,
+    pub mcp_assignment_expected_digest: Option<String>,
+    pub mcp_assignment_keys: Vec<String>,
+    pub mcp_assignment_revocation_path: Option<PathBuf>,
+    pub mcp_delegation_digest: Option<String>,
     pub mcp_delegation_path: Option<PathBuf>,
     pub mcp_input_path: Option<PathBuf>,
     pub mcp_response_path: Option<PathBuf>,
     pub mcp_token_path: Option<PathBuf>,
     pub mcp_agent: String,
+    pub mcp_agent_only: bool,
+    pub mcp_supervise: bool,
+    pub mcp_session_binding: Option<String>,
     pub mcp_contract_keys: Vec<String>,
     pub mcp_delegation_keys: Vec<String>,
     pub mcp_receipt_keys: Vec<String>,
@@ -309,7 +337,9 @@ USAGE:
   jani mirror compare RUN_A RUN_B [OPTIONS]
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
-  jani mcp verify|authorize|call|validate-response OP RESOURCE [OPTIONS]
+  jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|approval-context|certification-context|certify|federation-verify [OPTIONS]
+  jani mcp dispatch-enqueue PROFILE|dispatch-once|dispatch-watch|dispatch-status --mcp-dispatch-dir DIR [OPTIONS]
+  jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
   jani update recover --to ORIGINAL          Restore the verified Windows self-update backup
@@ -341,12 +371,25 @@ OPTIONS:
   --sandbox-net POLICY    deny | loopback | host (default deny)
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
+  --mcp-federation FILE   Operator-pinned source registry (restricted reads)
+  --mcp-federation-digest SHA256  Exact registry file digest
   --mcp-contract FILE     Signed MCP governance contract
+  --mcp-completion-certificate FILE  Independent signed completion certificate
+  --mcp-read-approvals FILE    Bounded array of manager-signed read approvals
+  --mcp-dispatch-dir DIR      Private operator-owned MCP dispatch profiles
+  --mcp-assignment FILE         Signed manager MCP assignment
+  --mcp-assignment-key ID:HEX   Trusted manager assignment public key
+  --mcp-assignment-revocation FILE  Signed revocation for mcp assignment-revoke
+  --mcp-work-contract-digest SHA256  Pin the enterprise restricted work contract
+  --mcp-contract-digest SHA256   Pin the discovered signed contract
+  --mcp-delegation-digest SHA256 Pin the discovered signed delegation
   --mcp-delegation FILE   Signed task-specific initiator grant
   --mcp-contract-key KEY  Trusted contract signer's Ed25519 public key
   --mcp-delegation-key K  Trusted authorization signer's public key
   --mcp-receipt-key KEY   Trusted MCP response signer public key
   --mcp-agent ID          Delegated agent identity label (default {mcp_agent})
+  --mcp-agent-only        Run/resume with only live governed PUBLIC read MCP tools
+  --mcp-supervise         Linux: bounded crash restart of restricted run/resume (last flag)
   --mcp-arguments FILE    Tool arguments JSON (must include exact resource)
   --mcp-response FILE     MCP response JSON for offline receipt validation
   --mcp-token-file FILE   OAuth access token file for HTTP call (not shown in logs)
@@ -620,11 +663,27 @@ impl Config {
             plugin_dir: None,
             plugin_keys: Vec::new(),
             mcp_contract_path: None,
+            mcp_federation_path: None,
+            mcp_federation_digest: None,
+            mcp_federation_member: None,
+            mcp_contract_digest: None,
+            mcp_work_contract_digest: None,
+            mcp_assignment_path: None,
+            mcp_dispatch_dir: None,
+            mcp_read_approvals_path: None,
+            mcp_completion_path: None,
+            mcp_assignment_expected_digest: None,
+            mcp_assignment_keys: Vec::new(),
+            mcp_assignment_revocation_path: None,
+            mcp_delegation_digest: None,
             mcp_delegation_path: None,
             mcp_input_path: None,
             mcp_response_path: None,
             mcp_token_path: None,
             mcp_agent: defaults::MCP_AGENT.into(),
+            mcp_agent_only: false,
+            mcp_supervise: false,
+            mcp_session_binding: None,
             mcp_contract_keys: Vec::new(),
             mcp_delegation_keys: Vec::new(),
             mcp_receipt_keys: Vec::new(),
@@ -1110,8 +1169,42 @@ impl Config {
                     cfg.plugin_dir = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
                 "--plugin-key" => cfg.plugin_keys.push(take_value(args, &mut i, a)?),
+                "--mcp-federation" => {
+                    cfg.mcp_federation_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-federation-digest" => {
+                    cfg.mcp_federation_digest = Some(take_value(args, &mut i, a)?)
+                }
                 "--mcp-contract" => {
                     cfg.mcp_contract_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-completion-certificate" => {
+                    cfg.mcp_completion_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-read-approvals" => {
+                    cfg.mcp_read_approvals_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-dispatch-dir" => {
+                    cfg.mcp_dispatch_dir = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-assignment" => {
+                    cfg.mcp_assignment_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-assignment-key" => {
+                    cfg.mcp_assignment_keys.push(take_value(args, &mut i, a)?)
+                }
+                "--mcp-assignment-revocation" => {
+                    cfg.mcp_assignment_revocation_path =
+                        Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--mcp-work-contract-digest" => {
+                    cfg.mcp_work_contract_digest = Some(take_value(args, &mut i, a)?)
+                }
+                "--mcp-contract-digest" => {
+                    cfg.mcp_contract_digest = Some(take_value(args, &mut i, a)?)
+                }
+                "--mcp-delegation-digest" => {
+                    cfg.mcp_delegation_digest = Some(take_value(args, &mut i, a)?)
                 }
                 "--mcp-delegation" => {
                     cfg.mcp_delegation_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
@@ -1126,6 +1219,8 @@ impl Config {
                     cfg.mcp_token_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
                 "--mcp-agent" => cfg.mcp_agent = take_value(args, &mut i, a)?,
+                "--mcp-agent-only" => cfg.mcp_agent_only = true,
+                "--mcp-supervise" => cfg.mcp_supervise = true,
                 "--mcp-contract-key" => cfg.mcp_contract_keys.push(take_value(args, &mut i, a)?),
                 "--mcp-delegation-key" => {
                     cfg.mcp_delegation_keys.push(take_value(args, &mut i, a)?)
@@ -1293,6 +1388,158 @@ impl Config {
         }
         if cfg.command == "repl" && !cfg.positional.is_empty() {
             return Err("repl takes no prompt argument; submit prompts inside the session".into());
+        }
+        if cfg.mcp_supervise
+            && (!cfg.mcp_agent_only
+                || !matches!(cfg.command.as_str(), "run" | "resume")
+                || cfg.run_id.is_some()
+                || !cfg.positional.is_empty()
+                || cfg.sub.is_some())
+        {
+            return Err(
+                "MCP_SUPERVISOR_REQUIRES_RESTRICTED_RUN_OR_RESUME_WITH_EXPLICIT_TASK".into(),
+            );
+        }
+        let dispatch_mcp = cfg.command == "mcp"
+            && matches!(
+                cfg.sub.as_deref(),
+                Some("dispatch-enqueue" | "dispatch-once" | "dispatch-watch" | "dispatch-status")
+            );
+        if dispatch_mcp != cfg.mcp_dispatch_dir.is_some() {
+            return Err("MCP_DISPATCH_PROFILE_DIRECTORY_REQUIRED_OR_UNEXPECTED".into());
+        }
+        if dispatch_mcp
+            && (cfg.mcp_assignment_path.is_some()
+                || cfg.mcp_agent_only
+                || cfg.allow_write
+                || cfg.allow_exec
+                || cfg.task_id.is_some())
+        {
+            return Err("MCP_DISPATCH_CONTROLLER_SCOPE_INVALID".into());
+        }
+        let revoke_assignment =
+            cfg.command == "mcp" && cfg.sub.as_deref() == Some("assignment-revoke");
+        let certify = cfg.command == "mcp" && cfg.sub.as_deref() == Some("certify");
+        let certification_context =
+            cfg.command == "mcp" && cfg.sub.as_deref() == Some("certification-context");
+        if cfg.mcp_completion_path.is_some() != certify
+            || ((certify || certification_context)
+                && (cfg.mcp_assignment_path.is_none() || cfg.verifier_keys.is_empty()))
+        {
+            return Err("MCP_COMPLETION_PROFILE_INVALID".into());
+        }
+        if cfg.mcp_read_approvals_path.is_some()
+            && (cfg.mcp_assignment_path.is_none() || revoke_assignment)
+        {
+            return Err("MCP_READ_APPROVAL_REQUIRES_ASSIGNMENT".into());
+        }
+        if cfg.command == "mcp"
+            && cfg.sub.as_deref() == Some("approval-context")
+            && cfg.mcp_assignment_path.is_none()
+        {
+            return Err("MCP_READ_APPROVAL_REQUIRES_ASSIGNMENT".into());
+        }
+        let has_assignment_options = cfg.mcp_assignment_path.is_some()
+            || !cfg.mcp_assignment_keys.is_empty()
+            || cfg.mcp_assignment_revocation_path.is_some()
+            || revoke_assignment;
+        let assignment_profile_invalid = cfg.mcp_assignment_path.is_none()
+            || cfg.mcp_assignment_keys.is_empty()
+            || cfg.mcp_assignment_revocation_path.is_some() != revoke_assignment
+            || (!revoke_assignment
+                && (cfg.mcp_work_contract_digest.is_none()
+                    || !(cfg.mcp_agent_only
+                        || (cfg.command == "mcp"
+                            && matches!(
+                                cfg.sub.as_deref(),
+                                Some(
+                                    "federation-verify"
+                                        | "discover-agent"
+                                        | "recovery-status"
+                                        | "work-verify"
+                                        | "approval-context"
+                                        | "certification-context"
+                                        | "certify"
+                                )
+                            )))));
+        if has_assignment_options && assignment_profile_invalid {
+            return Err("MCP_ASSIGNMENT_PROFILE_INVALID".into());
+        }
+        if cfg.mcp_assignment_path.is_some()
+            && cfg.command == "resume"
+            && (cfg.prompt.is_some() || !cfg.positional.is_empty())
+        {
+            return Err("MCP_ASSIGNMENT_RESUME_PROMPT_DENIED".into());
+        }
+        if cfg.mcp_work_contract_digest.is_some()
+            && !(cfg.mcp_agent_only
+                || (cfg.command == "mcp"
+                    && matches!(
+                        cfg.sub.as_deref(),
+                        Some(
+                            "federation-verify"
+                                | "discover-agent"
+                                | "recovery-status"
+                                | "work-verify"
+                                | "approval-context"
+                                | "certification-context"
+                                | "certify"
+                        )
+                    )))
+        {
+            return Err("MCP_WORK_CONTRACT_REQUIRES_RESTRICTED_PROFILE".into());
+        }
+        let federation = cfg.mcp_federation_path.is_some();
+        let federation_inspect = cfg.command == "mcp"
+            && matches!(
+                cfg.sub.as_deref(),
+                Some(
+                    "federation-verify"
+                        | "recovery-status"
+                        | "work-verify"
+                        | "approval-context"
+                        | "certification-context"
+                        | "certify"
+                )
+            );
+        if federation != cfg.mcp_federation_digest.is_some()
+            || (cfg.command == "mcp"
+                && cfg.sub.as_deref() == Some("federation-verify")
+                && !federation)
+        {
+            return Err("MCP_FEDERATION_PIN_REQUIRED".into());
+        }
+        if federation
+            && (!(cfg.mcp_agent_only || federation_inspect)
+                || cfg.contract_path.is_some() != cfg.mcp_work_contract_digest.is_some()
+                || cfg.task_id.is_none()
+                || cfg.identity_path.is_none()
+                || cfg.policy_path.is_none()
+                || cfg.mcp_contract_path.is_some()
+                || cfg.mcp_delegation_path.is_some()
+                || cfg.mcp_token_path.is_some()
+                || cfg.mcp_contract_digest.is_some()
+                || cfg.mcp_delegation_digest.is_some()
+                || !cfg.mcp_contract_keys.is_empty()
+                || !cfg.mcp_delegation_keys.is_empty()
+                || !cfg.mcp_receipt_keys.is_empty()
+                || cfg.allow_write
+                || cfg.allow_exec)
+        {
+            return Err("MCP_FEDERATION_PROFILE_INVALID".into());
+        }
+        if cfg.mcp_agent_only
+            && (!matches!(cfg.command.as_str(), "run" | "resume")
+                || cfg.contract_path.is_some() != cfg.mcp_work_contract_digest.is_some()
+                || cfg.task_id.is_none()
+                || cfg.identity_path.is_none()
+                || cfg.policy_path.is_none()
+                || (!federation
+                    && (cfg.mcp_contract_path.is_none() || cfg.mcp_delegation_path.is_none()))
+                || cfg.allow_write
+                || cfg.allow_exec)
+        {
+            return Err("MCP_AGENT_ONLY requires run or resume, explicit task, identity, policy, MCP contract and delegation; no local write/exec; enterprise work contract requires explicit digest pin".into());
         }
         for p in &cfg.write_paths {
             validate_relative(p)?;
@@ -1633,15 +1880,9 @@ mod tests {
 
     fn temp_workspace(settings: Option<&str>) -> PathBuf {
         isolate();
-        let root = std::env::temp_dir().join(format!(
-            "jani-config-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(root.join(".jani")).unwrap();
+        let root = std::env::temp_dir().join(crate::types::new_id("jani-config-settings"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join(".jani")).unwrap();
         if let Some(body) = settings {
             std::fs::write(root.join(".jani").join("settings.json"), body).unwrap();
         }
@@ -1833,12 +2074,8 @@ mod tests {
 
     fn temp_settings_file(name: &str, body: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
-            "jani-config-{name}-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "{}.json",
+            crate::types::new_id(&format!("jani-config-{name}"))
         ));
         std::fs::write(&path, body).unwrap();
         path

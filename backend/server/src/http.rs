@@ -14,3 +14,31 @@ pub fn client_builder() -> ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
         .redirect(redirect::Policy::none())
 }
+
+/// Same redirect and connect-timeout policy for cooperative network I/O.
+pub fn async_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(redirect::Policy::none())
+}
+
+use crate::config::JResult;
+use std::future::Future;
+use std::sync::OnceLock;
+
+// A single bounded compatibility runtime for synchronous CLI/TUI callers.
+// Async consumers call the async methods directly; nesting runtimes is refused.
+pub(crate) fn legacy_block_on<T>(future: impl Future<Output = JResult<T>>) -> JResult<T> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err("use the async transport API inside an async runtime".into());
+    }
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())
+    });
+    runtime.as_ref().map_err(Clone::clone)?.block_on(future)
+}

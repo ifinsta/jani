@@ -66,3 +66,28 @@ The interactive terminal uses an atomic cancellation token. Ctrl+C requests canc
 
 ## Change control
 Source changes require review against negative tests; model assessments do not replace execution evidence.
+
+
+## Phase 10: conservative lease recovery
+
+Expired unsealed local work is quarantined as uncertain after its local
+execution lock is released. A worker cannot automatically resume it, even
+if its conversation checkpoint survived. Sealed local finalization is
+still recoverable under the saved generation, journal intent and renewed
+authority; missing evidence cannot fall back to a model turn. Previously
+recorded explicit operator retries of failed/cancelled work remain a separate
+local workflow and require operator judgment about earlier effects.
+
+The native organisation dispatch store also supports a transactional,
+supervisor-scoped quarantine of an expired running assignment. Wrong tenant,
+department, epoch, role, or still-live lease is refused. A quarantined
+assignment cannot be reoffered through the normal state machine. This is a
+single-authority SQLite transition, not a distributed lease server.
+Neither expiry nor process death proves remote effects were absent.
+
+Stop earlier binaries before upgrading. They do not implement the new
+quarantine rules. State directories, locks, clocks and trust roots must be
+controlled by the trusted host. Distributed worker enrollment, monotonic
+lease fencing at each external effect, authoritative source reconciliation,
+replication, failover and independent crash/fault verification remain
+release gates. No multi-host deployment is authorized by this change.

@@ -7,10 +7,9 @@
 //! records the outcome. Several workers may share a state directory.
 //!
 //! Claims are **leases**. A worker renews its lease while it works; if it dies,
-//! the lease expires and the task goes back in the queue. The next worker
-//! reuses the dead one's worktree and **resumes its saved conversation**
-//! (the task store's checkpoint, via `Agent::resume`), so a crash costs the current turn, not the whole task. A task
-//! interrupted three times is failed rather than retried forever.
+//! the lease expires and unsealed execution is quarantined as uncertain.
+//! Only a recorded finalization can be recovered automatically, without
+//! starting another agent turn. An uncertain task needs source reconciliation.
 //!
 //! Every state change is checked against the claim's owner token, so a worker
 //! that was presumed dead and comes back cannot overwrite the result of the one
@@ -36,6 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+#[cfg(test)]
 const MAX_INTERRUPTED_ATTEMPTS: u64 = 3;
 const DEFAULT_LEASE_SECS: u64 = 120;
 
@@ -57,6 +57,7 @@ pub struct Task {
     pub attempts: u64,
     interruptions: u64,
     resume_on_claim: bool,
+    finalization_only: bool,
     delivery_generation: u64,
     pub created: u64,
     pub updated: u64,
@@ -102,6 +103,10 @@ impl Task {
             "repairRounds": self.repair_rounds, "status": self.status,
             "attempts": self.attempts, "interruptions": self.interruptions,
             "resumeOnClaim": self.resume_on_claim,
+            "finalizationOnly": self.finalization_only,
+            "reconciliationRequired": self.status == "uncertain",
+            "independentlyCertified": false,
+            "safeToAutoReplay": false,
             "deliveryGeneration": self.delivery_generation,
             "created": self.created, "updated": self.updated,
             "leaseUntil": self.lease_until_ms.div_ceil(1000),
@@ -118,7 +123,7 @@ impl Task {
         let status: String = field(v, "status")??;
         if !matches!(
             status.as_str(),
-            "queued" | "running" | "done" | "failed" | "blocked" | "cancelled"
+            "queued" | "running" | "done" | "failed" | "blocked" | "cancelled" | "uncertain"
         ) {
             return None;
         }
@@ -160,6 +165,11 @@ impl Task {
             }),
             resume_on_claim: field(v, "resumeOnClaim")?
                 .unwrap_or_else(|| history.iter().any(|(_, event)| retried(event))),
+            finalization_only: field(v, "finalizationOnly")?.unwrap_or_else(|| {
+                history.iter().any(|(_, event)| {
+                    event.starts_with("lease of ") && event.ends_with(" expired; back in the queue")
+                })
+            }),
             delivery_generation: field(v, "deliveryGeneration")?.unwrap_or_default(),
             created: field(v, "created")??,
             updated: field(v, "updated")?.unwrap_or_default(),
@@ -263,6 +273,7 @@ pub fn add(
             attempts: 0,
             interruptions: 0,
             resume_on_claim: false,
+            finalization_only: false,
             delivery_generation: 0,
             created: created_ms,
             updated: now,
@@ -310,25 +321,22 @@ impl ClaimScan {
 
 fn expire(state: &Path, task: &mut Task) -> JResult<()> {
     task.interruptions = task.interruptions.saturating_add(1);
-    if task.interruptions >= MAX_INTERRUPTED_ATTEMPTS && !has_finalization(state, task)? {
-        task.status = "failed".into();
-        task.error = Some(format!(
-            "interrupted {} times; giving up",
-            task.interruptions
-        ));
-        task.note("failed: too many interrupted attempts");
-    } else {
+    if has_finalization(state, task)? {
         task.status = "queued".into();
-        task.note(format!(
-            "lease of {} expired; back in the queue",
-            task.owner
-        ));
+        task.resume_on_claim = true;
+        task.finalization_only = true;
+        task.note("lease expired; sealed finalization recovery only");
+    } else {
+        task.status = "uncertain".into();
+        task.error =
+            Some("worker lease expired; reconcile effects before authorizing new work".into());
+        task.note("lease expired; execution quarantined");
     }
     task.clear_lease();
     write(state, task)
 }
 
-/// Requeue expired tasks and claim the oldest queued task without a live local worker.
+/// Quarantine expired executions (or recover sealed finalization) and claim the oldest eligible task.
 fn claim(state: &Path, owner: &str, lease: u64, deferred: &HashSet<String>) -> JResult<ClaimScan> {
     with_lock(state, || {
         let locks = records::claims_dir(state)?;
@@ -371,6 +379,24 @@ fn claim(state: &Path, owner: &str, lease: u64, deferred: &HashSet<String>) -> J
                 scan.issues
                     .insert(format!("task {id} changed during queue scan"));
                 continue;
+            }
+            if task.finalization_only {
+                match has_finalization(state, &task) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        task.status = "uncertain".into();
+                        task.error =
+                            Some("finalization evidence missing; execution quarantined".into());
+                        task.clear_lease();
+                        task.note("missing finalization; execution quarantined");
+                        scan.observe(write(state, &task));
+                        continue;
+                    }
+                    Err(e) => {
+                        scan.issues.insert(e);
+                        continue;
+                    }
+                }
             }
             let accept = match acceptance(&task.accept) {
                 Ok(accept) => accept,
@@ -499,6 +525,7 @@ pub fn answer(state: &Path, id: &str, text: &str) -> JResult<Task> {
         };
         task.answers.push((question, text.trim().to_string()));
         next_delivery_generation(&mut task)?;
+        task.finalization_only = false;
         task.options.clear();
         task.status = "queued".into();
         task.note("answered; back in the queue");
@@ -529,6 +556,12 @@ pub fn cancel(state: &Path, id: &str) -> JResult<Task> {
 pub fn retry(state: &Path, id: &str) -> JResult<Task> {
     with_lock(state, || {
         let mut task = get(state, id)?;
+        if task.status == "uncertain" {
+            return Err(
+                "uncertain execution requires independent source reconciliation; retry is refused"
+                    .into(),
+            );
+        }
         if !matches!(task.status.as_str(), "failed" | "cancelled") {
             return Err(format!(
                 "task {id} is {}; only failed or cancelled tasks can be retried",
@@ -537,6 +570,10 @@ pub fn retry(state: &Path, id: &str) -> JResult<Task> {
         }
         let unfinished = task.status == "cancelled" || task.outcome.is_none();
         let resume_finalization = unfinished && has_finalization(state, &task)?;
+        if task.finalization_only && !resume_finalization {
+            return Err("missing sealed finalization; source reconciliation required".into());
+        }
+        task.finalization_only = resume_finalization;
         task.status = "queued".into();
         if !resume_finalization {
             next_delivery_generation(&mut task)?;
@@ -651,7 +688,14 @@ fn process(
                 }
             }
         };
-        let result = deliver::deliver_with_guard(cfg, catalog, &spec, None, &check_claim);
+        let result = deliver::deliver_with_guard(
+            cfg,
+            catalog,
+            &spec,
+            None,
+            &check_claim,
+            task.finalization_only,
+        );
         drop(stop);
         let renewal = renewer
             .join()
@@ -757,6 +801,10 @@ pub fn summary(t: &Task) -> Value {
     json!({
         "id": t.id, "status": t.status, "outcome": t.outcome, "attempts": t.attempts,
         "interruptions": t.interruptions,
+        "reconciliationRequired": t.status == "uncertain",
+        "finalizationOnly": t.finalization_only,
+        "independentlyCertified": false,
+        "safeToAutoReplay": false,
         "branch": t.branch, "commit": t.commit, "report": t.report, "error": t.error,
         "question": t.question, "options": t.options,
         "prompt": t.prompt.lines().next().unwrap_or(""),
@@ -870,7 +918,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         assert!(finish(&s, &t.id, "w", done()).unwrap().is_none());
         assert!(!heartbeat(&s, &t.id, "w", 60).unwrap());
-        assert_eq!(claim(&s, "other", 60).unwrap().unwrap().task.attempts, 2);
+        assert!(claim(&s, "other", 60).unwrap().is_none());
+        assert_eq!(get(&s, &t.id).unwrap().status, "uncertain");
         let _ = std::fs::remove_dir_all(s);
     }
 
@@ -909,7 +958,7 @@ mod tests {
         assert_eq!(untouched.interruptions, expired.interruptions);
         drop(held);
         assert!(claim(&s, "replacement", 60).unwrap().is_none());
-        assert_eq!(get(&s, &old.id).unwrap().status, "failed");
+        assert_eq!(get(&s, &old.id).unwrap().status, "uncertain");
         drop(selected);
         let _ = std::fs::remove_dir_all(s);
     }
@@ -1078,48 +1127,40 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_lease_requeues_the_task_and_the_old_owner_is_fenced_out() {
-        let s = state("fence");
+    fn lost_finalization_never_falls_back_to_an_agent_turn() {
+        let s = state("lost-seal");
         let t = add(&s, "job", &[], None).unwrap();
-        let first = claim(&s, "slow-worker", 1).unwrap().unwrap();
-        assert_eq!(first.task.attempts, 1);
-        std::thread::sleep(Duration::from_millis(2200));
-        // A second worker takes over once the lease has lapsed.
-        drop(first);
-        let second = claim(&s, "new-worker", 60).unwrap().unwrap();
-        assert_eq!(
-            (second.task.id.as_str(), second.task.attempts),
-            (t.id.as_str(), 2)
-        );
-        // The presumed-dead worker comes back: neither its heartbeat nor its result counts.
-        assert!(!heartbeat(&s, &t.id, "slow-worker", 60).unwrap());
-        assert!(finish(&s, &t.id, "slow-worker", done()).unwrap().is_none());
-        assert_eq!(get(&s, &t.id).unwrap().status, "running");
-        assert_eq!(
-            finish(&s, &t.id, "new-worker", done())
-                .unwrap()
-                .unwrap()
-                .status,
-            "done"
-        );
-        drop(second);
+        let mut task = get(&s, &t.id).unwrap();
+        task.finalization_only = true;
+        write(&s, &task).unwrap();
+        assert!(claim(&s, "w", 60).unwrap().is_none());
+        assert_eq!(get(&s, &t.id).unwrap().status, "uncertain");
+        assert!(retry(&s, &t.id).is_err());
         let _ = std::fs::remove_dir_all(s);
     }
 
     #[test]
-    fn a_task_interrupted_too_often_fails_instead_of_looping_forever() {
-        let s = state("giveup");
+    fn expired_unsealed_execution_is_quarantined_and_old_owner_fenced() {
+        let s = state("fence");
         let t = add(&s, "job", &[], None).unwrap();
-        for _ in 0..MAX_INTERRUPTED_ATTEMPTS {
-            claim(&s, "w", 1).unwrap().unwrap();
-            std::thread::sleep(Duration::from_millis(1100));
-        }
-        assert!(claim(&s, "w", 1).unwrap().is_none());
-        let task = get(&s, &t.id).unwrap();
-        assert_eq!(task.status, "failed");
-        assert!(task.error.unwrap().contains("giving up"));
-        // The operator can still retry it.
-        assert_eq!(retry(&s, &t.id).unwrap().status, "queued");
+        let first = claim(&s, "slow-worker", 60).unwrap().unwrap();
+        let mut expired = get(&s, &t.id).unwrap();
+        expired.lease_until_ms = 0;
+        write(&s, &expired).unwrap();
+        drop(first);
+        assert!(claim(&s, "new-worker", 60).unwrap().is_none());
+        assert!(!heartbeat(&s, &t.id, "slow-worker", 60).unwrap());
+        assert!(finish(&s, &t.id, "slow-worker", done()).unwrap().is_none());
+        let held = get(&s, &t.id).unwrap();
+        assert_eq!(held.status, "uncertain");
+        assert_eq!(held.attempts, 1);
+        assert!(retry(&s, &t.id).is_err());
+        assert!(cancel(&s, &t.id).is_err());
+        let other = add(&s, "other", &[], None).unwrap();
+        assert_eq!(
+            claim(&s, "new-worker", 60).unwrap().unwrap().task.id,
+            other.id
+        );
         let _ = std::fs::remove_dir_all(s);
     }
 
@@ -1138,9 +1179,11 @@ mod tests {
         let mut interrupted = claim(&s, "w", 60).unwrap().unwrap().task;
         interrupted.lease_until_ms = 0;
         write(&s, &interrupted).unwrap();
-        let resumed = claim(&s, "replacement", 60).unwrap().unwrap().task;
-        assert_eq!(resumed.interruptions, 1);
-        assert_eq!(resumed.attempts, MAX_INTERRUPTED_ATTEMPTS + 2);
+        assert!(claim(&s, "replacement", 60).unwrap().is_none());
+        let held = get(&s, &t.id).unwrap();
+        assert_eq!(held.interruptions, 1);
+        assert_eq!(held.attempts, MAX_INTERRUPTED_ATTEMPTS + 1);
+        assert_eq!(held.status, "uncertain");
         let _ = std::fs::remove_dir_all(s);
     }
 
