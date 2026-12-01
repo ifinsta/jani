@@ -206,6 +206,7 @@ pub struct Config {
     pub mcp_contract_digest: Option<String>,
     pub mcp_work_contract_digest: Option<String>,
     pub mcp_assignment_path: Option<PathBuf>,
+    pub mcp_dispatch_dir: Option<PathBuf>,
     pub mcp_read_approvals_path: Option<PathBuf>,
     pub mcp_completion_path: Option<PathBuf>,
     pub mcp_assignment_expected_digest: Option<String>,
@@ -322,6 +323,7 @@ USAGE:
   jani lab propose RUN_ID [OPTIONS]
   jani lab evaluate SIGNED_TRIALS.json --lab-key ID:HEX [OPTIONS]
   jani mcp verify|discover|discover-live|discover-agent|discover-agent-live|recovery-status|work-verify|approval-context|certification-context|certify [OPTIONS]
+  jani mcp dispatch-enqueue PROFILE|dispatch-once|dispatch-watch|dispatch-status --mcp-dispatch-dir DIR [OPTIONS]
   jani mcp authorize|call|call-agent|validate-response OP RESOURCE [OPTIONS]
   jani native TOOL OPERATION [ARGUMENTS] [--task TASK] [OPTIONS]
   jani update check|install|watch [OPTIONS]   Verified release-channel delivery
@@ -357,6 +359,7 @@ OPTIONS:
   --mcp-contract FILE     Signed MCP governance contract
   --mcp-completion-certificate FILE  Independent signed completion certificate
   --mcp-read-approvals FILE    Bounded array of manager-signed read approvals
+  --mcp-dispatch-dir DIR      Private operator-owned MCP dispatch profiles
   --mcp-assignment FILE         Signed manager MCP assignment
   --mcp-assignment-key ID:HEX   Trusted manager assignment public key
   --mcp-assignment-revocation FILE  Signed revocation for mcp assignment-revoke
@@ -646,6 +649,7 @@ impl Config {
             mcp_contract_digest: None,
             mcp_work_contract_digest: None,
             mcp_assignment_path: None,
+            mcp_dispatch_dir: None,
             mcp_read_approvals_path: None,
             mcp_completion_path: None,
             mcp_assignment_expected_digest: None,
@@ -1154,6 +1158,9 @@ impl Config {
                 "--mcp-read-approvals" => {
                     cfg.mcp_read_approvals_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
+                "--mcp-dispatch-dir" => {
+                    cfg.mcp_dispatch_dir = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
                 "--mcp-assignment" => {
                     cfg.mcp_assignment_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
@@ -1366,6 +1373,23 @@ impl Config {
             return Err(
                 "MCP_SUPERVISOR_REQUIRES_RESTRICTED_RUN_OR_RESUME_WITH_EXPLICIT_TASK".into(),
             );
+        }
+        let dispatch_mcp = cfg.command == "mcp"
+            && matches!(
+                cfg.sub.as_deref(),
+                Some("dispatch-enqueue" | "dispatch-once" | "dispatch-watch" | "dispatch-status")
+            );
+        if dispatch_mcp != cfg.mcp_dispatch_dir.is_some() {
+            return Err("MCP_DISPATCH_PROFILE_DIRECTORY_REQUIRED_OR_UNEXPECTED".into());
+        }
+        if dispatch_mcp
+            && (cfg.mcp_assignment_path.is_some()
+                || cfg.mcp_agent_only
+                || cfg.allow_write
+                || cfg.allow_exec
+                || cfg.task_id.is_some())
+        {
+            return Err("MCP_DISPATCH_CONTROLLER_SCOPE_INVALID".into());
         }
         let revoke_assignment =
             cfg.command == "mcp" && cfg.sub.as_deref() == Some("assignment-revoke");

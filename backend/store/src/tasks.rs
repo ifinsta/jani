@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
+mod mcp_dispatch;
+pub use mcp_dispatch::McpDispatchItem;
 const DIR_NAME: &str = "tasks";
 const DB_NAME: &str = "state.sqlite3";
 pub const MAX_MCP_RESTARTS: u32 = 3;
@@ -149,6 +151,13 @@ impl TaskStore {
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL,
                 PRIMARY KEY (tenant, task_id)
             );
+            CREATE TABLE IF NOT EXISTS mcp_dispatch_queue (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, profile TEXT NOT NULL, profile_digest TEXT NOT NULL,
+                binding TEXT NOT NULL, assignment_digest TEXT NOT NULL, nonce TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued','running','paused','awaiting_certification','completed','reconciliation_required','revoked')),
+                attempt INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                PRIMARY KEY(tenant,task_id), UNIQUE(tenant,nonce), UNIQUE(tenant,profile)
+            );
             CREATE TABLE IF NOT EXISTS mcp_manager_assignments (
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL, digest TEXT NOT NULL, nonce TEXT NOT NULL,
                 PRIMARY KEY(tenant,task_id), UNIQUE(tenant,nonce)
@@ -223,6 +232,7 @@ impl TaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_mcp_dispatch_claim(&tx, request.tenant, request.task_id, None)?;
         let existing: Option<(String, String, Option<String>)> = tx
             .query_row(
                 "SELECT task_id, request_digest, turn_status FROM dispatch_deliveries
@@ -416,6 +426,15 @@ impl TaskStore {
         cp: &TaskCheckpoint,
         assignment: Option<(&str, &str)>,
     ) -> Result<(), String> {
+        self.start_restricted_mcp_dispatched(cp, assignment, None)
+    }
+
+    pub fn start_restricted_mcp_dispatched(
+        &mut self,
+        cp: &TaskCheckpoint,
+        assignment: Option<(&str, &str)>,
+        dispatch_attempt: Option<u32>,
+    ) -> Result<(), String> {
         let encoded = serde_json::to_string(&cp.messages).map_err(|e| e.to_string())?;
         let tx = self
             .conn
@@ -427,6 +446,7 @@ impl TaskStore {
         {
             return Err("MCP_RESTRICTED_TASK_ALREADY_EXISTS: reconciliation required".into());
         }
+        Self::require_mcp_dispatch_claim(&tx, &cp.tenant, &cp.task_id, dispatch_attempt)?;
         Self::check_assignment(
             &tx,
             &cp.tenant,
@@ -434,6 +454,14 @@ impl TaskStore {
             assignment.map(|(digest, _)| digest),
         )?;
         if let Some((digest, nonce)) = assignment {
+            let queued:Option<(String,String)>=tx.query_row("SELECT task_id,assignment_digest FROM mcp_dispatch_queue WHERE tenant=?1 AND nonce=?2",params![cp.tenant,nonce],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+            if queued
+                .as_ref()
+                .is_some_and(|(task, pin)| task != &cp.task_id || pin != digest)
+            {
+                return Err("MCP_DISPATCH_NONCE_REPLAY".into());
+            }
+
             tx.execute("INSERT INTO mcp_manager_assignments(tenant,task_id,digest,nonce) VALUES(?1,?2,?3,?4)",params![cp.tenant,cp.task_id,digest,nonce]).map_err(|_|"MCP_ASSIGNMENT_NONCE_REPLAY")?;
         }
         tx.execute(
@@ -470,6 +498,12 @@ impl TaskStore {
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        if Self::dispatch_item(conn, tenant, task)?
+            .as_ref()
+            .is_some_and(|item| Some(item.assignment_digest.as_str()) != digest)
+        {
+            return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+        }
         if admitted.as_deref().is_some_and(|pin| Some(pin) != digest) {
             return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
         }
@@ -508,6 +542,12 @@ impl TaskStore {
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        if Self::dispatch_item(&tx, tenant, task)?
+            .as_ref()
+            .is_some_and(|item| item.assignment_digest != digest)
+        {
+            return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
+        }
         if admitted.as_deref().is_some_and(|pin| pin != digest) {
             return Err("MCP_ASSIGNMENT_BINDING_MISMATCH".into());
         }
@@ -1052,10 +1092,35 @@ impl TaskStore {
         binding: &str,
         expected_epoch: Option<u64>,
     ) -> Result<TaskCheckpoint, String> {
+        self.claim_restricted_mcp_dispatched(
+            tenant,
+            task,
+            principal,
+            purpose,
+            workspace,
+            binding,
+            expected_epoch,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_restricted_mcp_dispatched(
+        &mut self,
+        tenant: &str,
+        task: &str,
+        principal: &str,
+        purpose: &str,
+        workspace: &str,
+        binding: &str,
+        expected_epoch: Option<u64>,
+        dispatch_attempt: Option<u32>,
+    ) -> Result<TaskCheckpoint, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        Self::require_mcp_dispatch_claim(&tx, tenant, task, dispatch_attempt)?;
         Self::require_not_revoked(&tx, tenant, task)?;
         let mut cp =
             Self::load_checkpoint(&tx, tenant, task)?.ok_or("MCP_RECOVERY_TASK_MISSING")?;
@@ -1127,6 +1192,9 @@ impl TaskStore {
             .map_err(|e| e.to_string())?;
         if !matches!(status, "failed" | "cancelled") {
             Self::require_not_revoked(&tx, tenant, task_id)?;
+        }
+        if !Self::restricted_marker(&tx, tenant, task_id)? {
+            Self::require_mcp_dispatch_claim(&tx, tenant, task_id, None)?;
         }
         let assigned:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM mcp_manager_assignments WHERE tenant=?1 AND task_id=?2)",params![tenant,task_id],|r|r.get(0)).map_err(|e|e.to_string())?;
         if assigned {
