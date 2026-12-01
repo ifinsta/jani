@@ -924,6 +924,184 @@ async fn command_inner(
 
 const MAX_AGENT_BATCH: usize = 32;
 const AGENT_WAVE_WIDTH: usize = 4;
+const PLAN_TOOL: &str = "mcp_read_plan";
+const MAX_PLAN_NODE_RESULT_BYTES: usize = 1000;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadPlan {
+    nodes: Vec<PlanNode>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanNode {
+    id: String,
+    tool: String,
+    arguments: Value,
+    #[serde(rename = "dependsOn")]
+    depends_on: Vec<String>,
+}
+
+struct ValidatedPlan {
+    nodes: Vec<PlanNode>,
+    dependencies: Vec<Vec<usize>>,
+}
+
+impl ValidatedPlan {
+    fn parse(raw: &str, catalogue: &AgentCatalogue) -> JResult<Self> {
+        if raw.len() as u64 > MAX_ARGS {
+            return Err("MCP_PLAN_TOO_LARGE".into());
+        }
+        let plan: ReadPlan = serde_json::from_str(raw).map_err(|_| "MCP_PLAN_INVALID")?;
+        if plan.nodes.is_empty() || plan.nodes.len() > MAX_AGENT_BATCH {
+            return Err("MCP_PLAN_NODE_LIMIT".into());
+        }
+        let mut ids = std::collections::BTreeMap::new();
+        for (i, node) in plan.nodes.iter().enumerate() {
+            if node.id.is_empty()
+                || node.id.len() > 64
+                || !node
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err("MCP_PLAN_NODE_ID_INVALID".into());
+            }
+            if ids.insert(node.id.as_str(), i).is_some() {
+                return Err("MCP_PLAN_DUPLICATE_NODE".into());
+            }
+            let (_, spec) = catalogue
+                .entries
+                .get(&node.tool)
+                .ok_or("MCP_PLAN_TOOL_NOT_REGISTERED")?;
+            jani_core::schema::validate(&node.arguments, &spec["function"]["parameters"])
+                .map_err(|_| "MCP_PLAN_ARGUMENT_SCHEMA_DENIED")?;
+            if node.arguments["resource"].as_str().is_none() {
+                return Err("MCP_PLAN_RESOURCE_REQUIRED".into());
+            }
+        }
+        let mut dependencies = Vec::new();
+        for (i, node) in plan.nodes.iter().enumerate() {
+            let mut seen = std::collections::BTreeSet::new();
+            for dependency in &node.depends_on {
+                let j = *ids
+                    .get(dependency.as_str())
+                    .ok_or("MCP_PLAN_UNKNOWN_DEPENDENCY")?;
+                if i == j || !seen.insert(j) {
+                    return Err("MCP_PLAN_INVALID_DEPENDENCY".into());
+                }
+            }
+            dependencies.push(seen.into_iter().collect::<Vec<_>>());
+        }
+        // Validate the entire graph before dispatch; an independent root must
+        // never run when another component contains a cycle.
+        let mut resolved = vec![false; plan.nodes.len()];
+        let mut remaining = plan.nodes.len();
+        while remaining > 0 {
+            let mut progressed = false;
+            for (i, deps) in dependencies.iter().enumerate() {
+                if !resolved[i] && deps.iter().all(|j| resolved[*j]) {
+                    resolved[i] = true;
+                    remaining -= 1;
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                return Err("MCP_PLAN_CYCLE".into());
+            }
+        }
+        Ok(Self {
+            nodes: plan.nodes,
+            dependencies,
+        })
+    }
+
+    async fn execute<F, Fut, G>(&self, run: F, guard: G) -> JResult<Vec<Value>>
+    where
+        F: Fn(BatchJob) -> Fut,
+        Fut: std::future::Future<Output = JResult<Value>>,
+        G: Fn() -> JResult<()>,
+    {
+        let mut results: Vec<Option<Value>> = vec![None; self.nodes.len()];
+        let mut remaining = self.nodes.len();
+        while remaining > 0 {
+            guard()?;
+            let mut wave = Vec::new();
+            let mut resources = std::collections::BTreeSet::new();
+            let mut skipped = 0;
+            for (i, node) in self.nodes.iter().enumerate() {
+                if results[i].is_some()
+                    || !self.dependencies[i].iter().all(|j| results[*j].is_some())
+                {
+                    continue;
+                }
+                if self.dependencies[i].iter().any(|j| {
+                    results[*j]
+                        .as_ref()
+                        .is_none_or(|r| r["status"] != crate::types::tool_status::OK)
+                }) {
+                    results[i] = Some(
+                        json!({"id":node.id,"status":"skipped","reason":"MCP_PLAN_DEPENDENCY_NOT_VERIFIED"}),
+                    );
+                    skipped += 1;
+                    continue;
+                }
+                let resource = node.arguments["resource"]
+                    .as_str()
+                    .ok_or("MCP_PLAN_RESOURCE_REQUIRED")?;
+                if wave.len() < AGENT_WAVE_WIDTH && resources.insert(resource) {
+                    wave.push(BatchJob {
+                        index: i,
+                        name: node.tool.clone(),
+                        args: node.arguments.clone(),
+                        resource: resource.into(),
+                    });
+                }
+            }
+            remaining -= skipped;
+            if wave.is_empty() {
+                if skipped == 0 {
+                    return Err("MCP_PLAN_SCHEDULER_STALLED".into());
+                }
+                continue;
+            }
+            let count = wave.len();
+            let run = &run;
+            let outcomes = execute_wave(wave, |job| async move {
+                let index = job.index;
+                (index, run(job).await)
+            })
+            .await;
+            guard()?;
+            for (index, result) in outcomes {
+                let id = &self.nodes[index].id;
+                results[index] = Some(match result {
+                    Ok(data) => {
+                        // Keep the entire plan response below the existing model
+                        // output boundary. Large verified payloads are omitted,
+                        // with a digest rather than a truncated JSON fragment.
+                        let raw =
+                            serde_json::to_vec(&data).map_err(|_| "MCP_PLAN_RESULT_INVALID")?;
+                        if raw.len() > MAX_PLAN_NODE_RESULT_BYTES {
+                            json!({"id":id,"status":crate::types::tool_status::OK,"dataOmitted":true,"sha256":sha256_hex(&raw)})
+                        } else {
+                            json!({"id":id,"status":crate::types::tool_status::OK,"data":data})
+                        }
+                    }
+                    Err(_) => {
+                        json!({"id":id,"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"})
+                    }
+                });
+            }
+            remaining -= count;
+        }
+        results
+            .into_iter()
+            .map(|r| r.ok_or("MCP_PLAN_RESULT_MISSING".into()))
+            .collect()
+    }
+}
 
 struct BatchJob {
     index: usize,
@@ -1062,10 +1240,47 @@ impl AgentCatalogue {
     }
 
     pub(crate) fn specs(&self) -> Vec<Value> {
-        self.entries
+        let mut specs: Vec<Value> = self
+            .entries
             .values()
             .map(|(_, spec)| spec.clone())
-            .collect()
+            .collect();
+        if !self.entries.is_empty() {
+            specs.push(json!({"type":"function","function":{
+                "name":PLAN_TOOL,
+                "description":"Execute a bounded public read dependency graph. Use only registered read tool names and fixed arguments. Each node runs only after all dependsOn node IDs have verified results. No output substitution; use a later turn for output-dependent arguments. Large results are omitted with a digest. Do not combine this tool with other calls in one reply.",
+                "parameters":{"type":"object","properties":{"nodes":{"type":"array","minItems":1,"maxItems":MAX_AGENT_BATCH,"items":{"type":"object","properties":{
+                    "id":{"type":"string","minLength":1,"maxLength":64},
+                    "tool":{"type":"string","enum":self.entries.keys().collect::<Vec<_>>()},
+                    "arguments":{"type":"object"},
+                    "dependsOn":{"type":"array","maxItems":MAX_AGENT_BATCH,"items":{"type":"string"}}
+                },"required":["id","tool","arguments","dependsOn"],"additionalProperties":false}}},"required":["nodes"],"additionalProperties":false}
+            }}));
+        }
+        specs
+    }
+
+    fn plan_for_batch(&self, calls: &[Value]) -> JResult<Option<ValidatedPlan>> {
+        if !calls
+            .iter()
+            .any(|call| call["function"]["name"] == PLAN_TOOL)
+        {
+            return Ok(None);
+        }
+        if calls.len() != 1 {
+            return Err("MCP_PLAN_MUST_BE_SOLE_CALL".into());
+        }
+        let raw = calls[0]["function"]["arguments"]
+            .as_str()
+            .ok_or("MCP_PLAN_INVALID")?;
+        Ok(Some(ValidatedPlan::parse(raw, self)?))
+    }
+
+    pub(crate) fn batch_cost(&self, calls: &[Value]) -> JResult<u32> {
+        self.validate_batch(calls)?;
+        Ok(self
+            .plan_for_batch(calls)?
+            .map_or(calls.len(), |plan| plan.nodes.len()) as u32)
     }
 
     pub(crate) async fn discover(
@@ -1115,6 +1330,31 @@ impl AgentCatalogue {
         guard: impl Fn() -> JResult<()>,
     ) -> JResult<Vec<Value>> {
         self.validate_batch(calls)?;
+        if let Some(plan) = self.plan_for_batch(calls)? {
+            let guard = &guard;
+            let results = plan
+                .execute(
+                    |job| async move {
+                        let _permit = crate::broker::admit(cancelled, authority).await?;
+                        tokio::task::block_in_place(guard)?;
+                        self.invoke(cfg, &job.name, job.args, guard).await
+                    },
+                    || {
+                        tokio::task::block_in_place(guard)?;
+                        self.require_current()
+                    },
+                )
+                .await?;
+            let verified = results
+                .iter()
+                .filter(|r| r["status"] == crate::types::tool_status::OK)
+                .count();
+            let skipped = results.iter().filter(|r| r["status"] == "skipped").count();
+            return Ok(vec![
+                json!({"status":if verified == results.len() {crate::types::tool_status::OK} else if verified == 0 {"denied"} else {"partial"},
+                "graph":true,"nodes":results,"verified":verified,"skipped":skipped}),
+            ]);
+        }
         let denied =
             || json!({"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"});
         let mut results = vec![denied(); calls.len()];
@@ -1610,6 +1850,263 @@ mod tests {
         }
     }
 
+    fn graph_catalogue() -> AgentCatalogue {
+        let policy = jani_core::policy::DataPolicySpec {
+            source_default: Classification::Public,
+            ..Default::default()
+        };
+        let governance = Governance::new(policy, "tenant", "human", "SOFTWARE_DEV");
+        AgentCatalogue::from_verified(&json!({
+            "contractDigest":"contract","delegationDigest":"grant","expiresAt":now_unix()+60,
+            "networkInvoked":true,"capabilities":[{
+                "operation":"news.read","version":"contract","mode":"read",
+                "maxRequestClassification":"PUBLIC","maxResponseClassification":"PUBLIC",
+                "inputSchema":{"type":"object","properties":{"resource":{"type":"string","enum":["a","b","c","d","e","f"]}},"required":["resource"],"additionalProperties":false}
+            }]
+        }),&governance).unwrap()
+    }
+
+    fn graph_node(id: &str, tool: &str, resource: &str, deps: &[&str]) -> Value {
+        json!({"id":id,"tool":tool,"arguments":{"resource":resource},"dependsOn":deps})
+    }
+
+    fn graph_call(nodes: Vec<Value>) -> Value {
+        json!({"id":"plan-call","type":"function","function":{"name":PLAN_TOOL,"arguments":json!({"nodes":nodes}).to_string()}})
+    }
+
+    #[test]
+    fn graph_rejects_invalid_components_before_any_admission_and_counts_nodes() {
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        let root = graph_node("root", tool, "a", &[]);
+        let child = graph_node("child", tool, "b", &["root"]);
+        let call = graph_call(vec![child.clone(), root.clone()]);
+        assert_eq!(registry.batch_cost(std::slice::from_ref(&call)).unwrap(), 2);
+        assert!(registry
+            .specs()
+            .iter()
+            .any(|s| s["function"]["name"] == PLAN_TOOL));
+        assert!(registry
+            .batch_cost(&[
+                call.clone(),
+                json!({"id":"other","function":{"name":tool,"arguments":"{}"}})
+            ])
+            .is_err());
+        for nodes in [
+            vec![],
+            vec![root.clone(), root.clone()],
+            vec![graph_node("a", tool, "a", &["a"])],
+            vec![graph_node("a", tool, "a", &["missing"])],
+            vec![
+                root.clone(),
+                graph_node("child", tool, "b", &["root", "root"]),
+            ],
+            vec![
+                root.clone(),
+                graph_node("a", tool, "a", &["b"]),
+                graph_node("b", tool, "b", &["a"]),
+            ],
+            vec![graph_node("a", "write", "a", &[])],
+            vec![graph_node("a", PLAN_TOOL, "a", &[])],
+            vec![graph_node("a", tool, "not-allowed", &[])],
+            vec![graph_node("invalid id", tool, "a", &[])],
+            (0..33)
+                .map(|i| graph_node(&format!("n{i}"), tool, "a", &[]))
+                .collect(),
+        ] {
+            assert!(registry.batch_cost(&[graph_call(nodes)]).is_err());
+        }
+        let mut extra = root.clone();
+        extra["unexpected"] = json!(true);
+        assert!(registry.batch_cost(&[graph_call(vec![extra])]).is_err());
+        let mut wrong_args = root;
+        wrong_args["arguments"]["extra"] = json!("not permitted");
+        assert!(registry
+            .batch_cost(&[graph_call(vec![wrong_args])])
+            .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graph_schedules_ready_nodes_skips_failed_descendants_and_preserves_order() {
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        let nodes = vec![
+            graph_node("child", tool, "c", &["root"]),
+            graph_node("blocked", tool, "d", &["bad"]),
+            graph_node("root", tool, "a", &[]),
+            graph_node("bad", tool, "b", &[]),
+            graph_node("grandchild", tool, "e", &["blocked"]),
+            graph_node("independent", tool, "f", &[]),
+        ];
+        let plan = ValidatedPlan::parse(&json!({"nodes":nodes}).to_string(), &registry).unwrap();
+        let completed = std::sync::Mutex::new(Vec::new());
+        let barrier = tokio::sync::Barrier::new(3);
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            plan.execute(
+                |job| {
+                    let completed = &completed;
+                    let barrier = &barrier;
+                    async move {
+                        if job.index == 0 {
+                            assert!(completed.lock().unwrap().contains(&2));
+                        } else {
+                            barrier.wait().await;
+                        }
+                        assert!(![1, 4].contains(&job.index));
+                        completed.lock().unwrap().push(job.index);
+                        if job.index == 3 {
+                            Err("fixture failure".into())
+                        } else {
+                            Ok(json!({"resource":job.resource}))
+                        }
+                    }
+                },
+                || Ok(()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .map(|r| r["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec![
+                "child",
+                "blocked",
+                "root",
+                "bad",
+                "grandchild",
+                "independent"
+            ]
+        );
+        assert_eq!(result[0]["status"], crate::types::tool_status::OK);
+        assert_eq!(result[1]["status"], "skipped");
+        assert_eq!(result[3]["status"], "denied");
+        assert_eq!(result[4]["status"], "skipped");
+        assert_eq!(completed.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graph_serializes_same_resource_and_aborts_on_authority_loss() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        let nodes = vec![
+            graph_node("a", tool, "a", &[]),
+            graph_node("b", tool, "a", &[]),
+            graph_node("c", tool, "b", &["a"]),
+        ];
+        let plan = ValidatedPlan::parse(&json!({"nodes":nodes}).to_string(), &registry).unwrap();
+        let ran = AtomicUsize::new(0);
+        let result = plan
+            .execute(
+                |job| {
+                    let ran = &ran;
+                    async move {
+                        if job.index == 1 {
+                            assert!(ran.load(Ordering::SeqCst) > 0);
+                        }
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!({"large":"x".repeat(2000)}))
+                    }
+                },
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 3);
+        assert!(result
+            .iter()
+            .all(|r| r["dataOmitted"] == true && r["status"] == crate::types::tool_status::OK));
+        ran.store(0, Ordering::SeqCst);
+        let result = plan
+            .execute(
+                |_| {
+                    let ran = &ran;
+                    async move {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!({}))
+                    }
+                },
+                || {
+                    if ran.load(Ordering::SeqCst) > 0 {
+                        Err("fixture revoked".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .await;
+        assert_eq!(result.unwrap_err(), "fixture revoked");
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graph_registry_dispatch_denies_unconfigured_gateway_and_blocks_descendants() {
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        let calls = vec![graph_call(vec![
+            graph_node("root", tool, "a", &[]),
+            graph_node("child", tool, "b", &["root"]),
+        ])];
+        let mut cfg = Config::baseline();
+        cfg.state_dir = std::env::temp_dir().join(new_id("mcp-plan-gateway-test"));
+        let output = registry
+            .invoke_batch(&cfg, &calls, None, Default::default(), || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0]["status"], "denied");
+        assert_eq!(output[0]["verified"], 0);
+        assert_eq!(output[0]["skipped"], 1);
+        assert_eq!(output[0]["nodes"][0]["status"], "denied");
+        assert_eq!(output[0]["nodes"][1]["status"], "skipped");
+        assert_eq!(
+            registry
+                .invoke_batch(&cfg, &calls, None, Default::default(), || Err(
+                    "fixture fenced".into()
+                ))
+                .await
+                .unwrap_err(),
+            "fixture fenced"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.state_dir);
+    }
+
+    #[test]
+    fn graph_validates_1000_deterministic_acyclic_and_cyclic_cases() {
+        let registry = graph_catalogue();
+        let tool = registry.entries.keys().next().unwrap();
+        for seed in 0..1000usize {
+            let n = 2 + seed % 31;
+            let mut nodes = Vec::new();
+            for i in 0..n {
+                let id = format!("n{i}");
+                let deps = if i == 0 {
+                    vec![]
+                } else {
+                    vec![format!("n{}", (seed + i * 13) % i)]
+                };
+                let refs = deps.iter().map(String::as_str).collect::<Vec<_>>();
+                nodes.push(graph_node(&id, tool, "a", &refs));
+            }
+            nodes.reverse();
+            assert_eq!(
+                registry.batch_cost(&[graph_call(nodes.clone())]).unwrap(),
+                n as u32
+            );
+            // Every nonroot chain ultimately reaches n0; linking n0 back to n1 creates a cycle.
+            nodes[n - 1]["dependsOn"] = json!(["n1"]);
+            assert_eq!(
+                registry.batch_cost(&[graph_call(nodes)]).unwrap_err(),
+                "MCP_PLAN_CYCLE"
+            );
+        }
+    }
+
     #[test]
     fn agent_batch_rejects_duplicate_ids_and_oversize_before_dispatch() {
         let catalogue = AgentCatalogue {
@@ -1652,7 +2149,7 @@ mod tests {
         });
         let registry = AgentCatalogue::from_verified(&value, &governance).unwrap();
         let defs = registry.specs();
-        assert_eq!(defs.len(), 1);
+        assert_eq!(defs.len(), 2);
         let name = defs[0]["function"]["name"].as_str().unwrap();
         assert!(name.starts_with("mcp_"));
         assert_eq!(

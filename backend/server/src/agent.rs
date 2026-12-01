@@ -823,8 +823,8 @@ Discovered skill names: {skills}{memory}"#,
                 return Ok(inspected);
             }
             let mut batch = if let Some(registry) = &catalogue {
-                registry.validate_batch(&calls)?;
-                tokio::task::block_in_place(|| self.budget.reserve_tool_calls(calls.len() as u32))?;
+                let source_calls = registry.batch_cost(&calls)?;
+                tokio::task::block_in_place(|| self.budget.reserve_tool_calls(source_calls))?;
                 let batch_digest = sha256_hex(&jani_core::crypto::canonical_json(&json!(calls))?);
                 tasks
                     .record_step(
@@ -833,7 +833,7 @@ Discovered skill names: {skills}{memory}"#,
                         self.task_epoch,
                         step,
                         "mcp_batch_admitted",
-                        json!({"digest":batch_digest,"calls":calls.len()}),
+                        json!({"digest":batch_digest,"calls":calls.len(),"sourceCallsReserved":source_calls}),
                     )
                     .await?;
                 let started = std::time::Instant::now();
@@ -870,8 +870,31 @@ Discovered skill names: {skills}{memory}"#,
                     .await?;
                 let verified = results
                     .iter()
-                    .filter(|r| r["status"] == crate::types::tool_status::OK)
-                    .count();
+                    .map(|r| {
+                        if r["graph"] == true {
+                            r["verified"].as_u64().unwrap_or(0) as usize
+                        } else {
+                            usize::from(r["status"] == crate::types::tool_status::OK)
+                        }
+                    })
+                    .sum::<usize>();
+                let skipped = results
+                    .iter()
+                    .filter_map(|r| r["skipped"].as_u64())
+                    .sum::<u64>();
+                let node_statuses = results.iter().find_map(|r| {
+                    if r["graph"] != true {
+                        return None;
+                    }
+                    Some(
+                        r["nodes"]
+                            .as_array()?
+                            .iter()
+                            .enumerate()
+                            .map(|(i, node)| json!({"index":i,"status":node["status"]}))
+                            .collect::<Vec<_>>(),
+                    )
+                });
                 tasks
                     .record_step(
                         &self.identity.tenant,
@@ -879,8 +902,8 @@ Discovered skill names: {skills}{memory}"#,
                         self.task_epoch,
                         step,
                         "mcp_batch_finished",
-                        json!({"digest":batch_digest,"calls":results.len(),
-                        "verified":verified,"deniedOrUncertain":results.len()-verified}),
+                        json!({"digest":batch_digest,"calls":results.len(),"sourceCallsReserved":source_calls,
+                        "verified":verified,"skipped":skipped,"nodeStatuses":node_statuses,"deniedOrUncertain":u64::from(source_calls).saturating_sub(verified as u64+skipped)}),
                     )
                     .await?;
                 Some((started, results.into_iter()))
