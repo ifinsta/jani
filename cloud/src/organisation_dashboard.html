@@ -12,7 +12,11 @@
 <section id="directory" hidden><h2>Active departmental members</h2><p id="members-status" role="status"></p>
 <table><thead><tr><th>Principal reference</th><th>Role</th></tr></thead><tbody id="members"></tbody></table>
 <button id="members-next" type="button" hidden>Next members</button></section>
-<section id="audit" hidden><h2>Dispatch history</h2><p>Metadata only; not a consolidated journal or legal-hold export.</p><p id="events-status" role="status"></p>
+<section id="audit" hidden><h2>Dispatch history</h2><p>Metadata only; not a consolidated journal or legal-hold export.</p><form id="audit-filter"><label>Exact task <input name="task" maxlength="128"></label>
+<label>Exact action <input name="action" maxlength="128"></label>
+<button type="submit">Search</button></form>
+<button id="audit-export" type="button">Export current filtered page (unsigned JSON)</button>
+<p id="events-status" role="status"></p>
 <table><thead><tr><th>Sequence</th><th>Task</th><th>Actor</th><th>Action</th><th>Epoch</th><th>Time (Unix)</th></tr></thead><tbody id="events"></tbody></table>
 <button id="events-next" type="button" hidden>Next events</button></section>
 <h2>Published mission references</h2><p>Publication is not an execution grant. Contract verification and invocation remain separate.</p><p id="missions-status" role="status"></p>

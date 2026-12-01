@@ -84,10 +84,19 @@ pub struct MissionHistory {
 impl DispatchStore {
     /// Latest revision per mission, restricted to the owner or an enrolled reviewer.
     pub fn mission_admin_list(
-        &mut self, actor: &str, tenant: &str, department: &str, after: &str, limit: u32,
+        &mut self,
+        actor: &str,
+        tenant: &str,
+        department: &str,
+        after: &str,
+        limit: u32,
     ) -> Result<Option<Vec<MissionRevision>>> {
-        if !digest(actor) || !id(tenant) || !id(department)
-            || (!after.is_empty() && !id(after)) || !(1..=100).contains(&limit) {
+        if !digest(actor)
+            || !id(tenant)
+            || !id(department)
+            || (!after.is_empty() && !id(after))
+            || !(1..=100).contains(&limit)
+        {
             return Err("invalid mission administration query".into());
         }
         let tx = self.db.transaction().map_err(sql)?;
@@ -96,8 +105,9 @@ impl DispatchStore {
         if !reviewer && current.as_deref() != Some(Role::Manager.name()) {
             return Ok(None);
         }
-        let rows = {
-            let mut stmt = tx.prepare(
+        let rows =
+            {
+                let mut stmt = tx.prepare(
                 "SELECT m.mission,m.revision,m.contract_digest,m.state FROM mission_revision m
                  WHERE m.tenant=?1 AND m.department=?2 AND m.mission>?3
                  AND (?4 OR m.owner=?5)
@@ -105,34 +115,62 @@ impl DispatchStore {
                     WHERE n.tenant=m.tenant AND n.department=m.department AND n.mission=m.mission)
                  ORDER BY m.mission LIMIT ?6"
             ).map_err(sql)?;
-            let mapped = stmt.query_map(params![tenant,department,after,reviewer,actor,limit], |r| {
-                Ok(MissionRevision {mission:r.get(0)?,revision:r.get(1)?,contract_digest:r.get(2)?,state:r.get(3)?})
-            }).map_err(sql)?;
-            mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?
-        };
+                let mapped = stmt
+                    .query_map(
+                        params![tenant, department, after, reviewer, actor, limit],
+                        |r| {
+                            Ok(MissionRevision {
+                                mission: r.get(0)?,
+                                revision: r.get(1)?,
+                                contract_digest: r.get(2)?,
+                                state: r.get(3)?,
+                            })
+                        },
+                    )
+                    .map_err(sql)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?
+            };
         tx.commit().map_err(sql)?;
         Ok(Some(rows))
     }
 
     /// Auditor-only mission transition records. No contract body or secret is stored.
     pub fn mission_history(
-        &mut self, actor: &str, tenant: &str, department: &str, after: u64, limit: u32,
+        &mut self,
+        actor: &str,
+        tenant: &str,
+        department: &str,
+        after: u64,
+        limit: u32,
     ) -> Result<Option<Vec<MissionHistory>>> {
-        if !digest(actor) || !id(tenant) || !id(department)
-            || after > i64::MAX as u64 || !(1..=100).contains(&limit) {
+        if !digest(actor)
+            || !id(tenant)
+            || !id(department)
+            || after > i64::MAX as u64
+            || !(1..=100).contains(&limit)
+        {
             return Err("invalid mission history query".into());
         }
         let tx = self.db.transaction().map_err(sql)?;
-        if role(&tx,tenant,department,actor)?.as_deref()!=Some(Role::Auditor.name()) {
+        if role(&tx, tenant, department, actor)?.as_deref() != Some(Role::Auditor.name()) {
             return Ok(None);
         }
         let rows = {
             let mut stmt=tx.prepare("SELECT sequence,mission,revision,contract_digest,actor,action,recorded_at
               FROM mission_history WHERE tenant=?1 AND department=?2 AND sequence>?3 ORDER BY sequence LIMIT ?4").map_err(sql)?;
-            let mapped=stmt.query_map(params![tenant,department,after,limit], |r| Ok(MissionHistory{
-                sequence:r.get(0)?,mission:r.get(1)?,revision:r.get(2)?,contract_digest:r.get(3)?,
-                actor:r.get(4)?,action:r.get(5)?,recorded_at:r.get(6)?,
-            })).map_err(sql)?;
+            let mapped = stmt
+                .query_map(params![tenant, department, after, limit], |r| {
+                    Ok(MissionHistory {
+                        sequence: r.get(0)?,
+                        mission: r.get(1)?,
+                        revision: r.get(2)?,
+                        contract_digest: r.get(3)?,
+                        actor: r.get(4)?,
+                        action: r.get(5)?,
+                        recorded_at: r.get(6)?,
+                    })
+                })
+                .map_err(sql)?;
             mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?
         };
         tx.commit().map_err(sql)?;
@@ -176,7 +214,7 @@ impl DispatchStore {
              VALUES(?1,?2,?3,?4,?5,?6,'draft')",
             params![draft.tenant, draft.department, draft.mission, draft.revision, draft.contract_digest, actor],
         ).map_err(sql)?;
-        record(&tx,actor,draft,"draft")?;
+        record(&tx, actor, draft, "draft")?;
         tx.commit().map_err(sql)
     }
 
@@ -256,11 +294,15 @@ impl DispatchStore {
         if changed != 1 {
             return Err("mission publication conflict".into());
         }
-        if let Some((revision,contract_digest))=prior {
-            let retired=MissionDraft{revision,contract_digest:&contract_digest,..draft.clone()};
-            record(&tx,actor,&retired,"superseded")?;
+        if let Some((revision, contract_digest)) = prior {
+            let retired = MissionDraft {
+                revision,
+                contract_digest: &contract_digest,
+                ..draft.clone()
+            };
+            record(&tx, actor, &retired, "superseded")?;
         }
-        record(&tx,actor,draft,"publish")?;
+        record(&tx, actor, draft, "publish")?;
         tx.commit().map_err(sql)
     }
 
@@ -293,7 +335,7 @@ impl DispatchStore {
         if changed != 1 {
             return Err("mission retirement denied".into());
         }
-        record(&tx,actor,draft,"retire")?;
+        record(&tx, actor, draft, "retire")?;
         tx.commit().map_err(sql)
     }
 
@@ -388,9 +430,22 @@ mod tests {
         assert!(db.draft_mission(&manager, &second).is_err());
         db.draft_mission(&manager, &first).unwrap();
         assert!(db.draft_mission(&other_manager, &second).is_err());
-        assert!(db.mission_admin_list(&operator,"a","risk","",50).unwrap().is_none());
-        assert!(db.mission_admin_list(&other_manager,"a","risk","",50).unwrap().unwrap().is_empty());
-        assert_eq!(db.mission_admin_list(&reviewer,"a","risk","",50).unwrap().unwrap()[0].state,"draft");
+        assert!(db
+            .mission_admin_list(&operator, "a", "risk", "", 50)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .mission_admin_list(&other_manager, "a", "risk", "", 50)
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.mission_admin_list(&reviewer, "a", "risk", "", 50)
+                .unwrap()
+                .unwrap()[0]
+                .state,
+            "draft"
+        );
         assert!(db.draft_mission(&manager, &first).is_err());
         assert!(db.publish_mission(&manager, &first).is_err());
         assert!(db.publish_mission(&foreign, &first).is_err());
@@ -428,12 +483,37 @@ mod tests {
             .unwrap()
             .is_empty());
         db.retire_mission(&manager, &second).unwrap();
-        let history=db.mission_history(&auditor,"a","risk",0,100).unwrap().unwrap();
-        assert_eq!(history.iter().map(|e|e.action.as_str()).collect::<Vec<_>>(),["draft","publish","draft","superseded","publish","retire"]);
-        assert!(db.mission_history(&manager,"a","risk",0,100).unwrap().is_none());
-        assert!(db.mission_history(&auditor,"a","sales",0,100).unwrap().is_none());
-        db.disable("a","risk",&auditor).unwrap();
-        assert!(db.mission_history(&auditor,"a","risk",0,100).unwrap().is_none());
+        let history = db
+            .mission_history(&auditor, "a", "risk", 0, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|e| e.action.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "draft",
+                "publish",
+                "draft",
+                "superseded",
+                "publish",
+                "retire"
+            ]
+        );
+        assert!(db
+            .mission_history(&manager, "a", "risk", 0, 100)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .mission_history(&auditor, "a", "sales", 0, 100)
+            .unwrap()
+            .is_none());
+        db.disable("a", "risk", &auditor).unwrap();
+        assert!(db
+            .mission_history(&auditor, "a", "risk", 0, 100)
+            .unwrap()
+            .is_none());
         assert!(db.publish_mission(&reviewer, &second).is_err());
     }
 }

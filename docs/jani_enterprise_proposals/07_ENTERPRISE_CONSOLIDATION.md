@@ -57,3 +57,11 @@ Runpod Linux CPU pod (2 vCPU, 4 GiB), isolated workspace with the exact jani-sto
 ## Mission administration increment
 
 Scoped live management now supports draft, independent publication and retirement of exact mission contract references through the existing SIWI sensitive-session extractor, exact origin checks, bounded JSON requests and transactionally rechecked membership roles. The original owner cannot be silently replaced by another manager. Mission lifecycle history is recorded in the same SQLite transaction as each state transition, including supersession, and exposed only to scoped auditors. The registry continues to be non-executable: contract-signature verification and governed invocation remain separate gates. Existing historical publications are not retroactively assigned fabricated audit events. Cloud compilation, live issuer browser tests, Authority integration and the global audit/residency controls remain unverified.
+
+## Scoped audit filtering and export
+
+The dispatch audit page now supports exact task/action filtering and fresh bounded JSON page exports. Every read rechecks active auditor membership in the same transaction as the scoped query; no raw contract, receipt or credential is exported. The export explicitly records its filter, scope and unsigned status. It is not a complete cross-workspace audit archive, signed evidence pack, retention service or legal-hold implementation.
+
+## Verification of the mission administration and audit increment
+
+Runpod Linux CPU (2 vCPU / 4 GiB), Rust 1.100.1, exact storage sources with a reduced jani-store workspace: all 38 storage tests passed, zero failed, zero ignored, after both mission administration and audit search updates. Expanded tests exercise owner takeover refusal, independent reviewer, revoked roles, mission history isolation, exact audit filters and injection-shaped invalid identifiers. Rust formatting applied to changed Rust files; dashboard JavaScript parsed. Cloud compilation and SIWI browser execution remain outstanding. The local role model remains authoritative for this profile; the external Authority repository describes its network control plane and signed decision tokens as not implemented. Accounts has upstream Google/Microsoft OIDC support; arbitrary enterprise federation and SCIM were not verified or implemented here.

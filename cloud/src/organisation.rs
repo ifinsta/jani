@@ -1,4 +1,4 @@
-//! Fixed-scope, read-only enterprise management gateway. No legacy workspace
+//! Fixed-scope enterprise management gateway. No legacy workspace
 //! or flat-approver authority is reachable from this router.
 use crate::{
     auth::{MaybePerson, Person},
@@ -178,26 +178,56 @@ impl Scope {
         }))
     }
 
-    fn mission_admin_list(&self, person: &Person, after: &str, limit: u32) -> Result<Option<Value>> {
-        let principal=self.principal(person)?;
-        let rows=self.open()?.mission_admin_list(&principal,&self.binding.tenant,&self.binding.department,after,limit).map_err(anyhow::Error::msg)?;
+    fn mission_admin_list(
+        &self,
+        person: &Person,
+        after: &str,
+        limit: u32,
+    ) -> Result<Option<Value>> {
+        let principal = self.principal(person)?;
+        let rows = self
+            .open()?
+            .mission_admin_list(
+                &principal,
+                &self.binding.tenant,
+                &self.binding.department,
+                after,
+                limit,
+            )
+            .map_err(anyhow::Error::msg)?;
         Ok(rows.map(|rows|json!({"tenant":self.binding.tenant,"department":self.binding.department,"missionAdmin":rows,"executionEnabled":false})))
     }
 
     fn mission_change(&self, person: &Person, body: &MissionChange) -> Result<()> {
-        let principal=self.principal(person)?;
-        let draft=jani_store::dispatch::MissionDraft{tenant:&self.binding.tenant,department:&self.binding.department,mission:&body.mission,revision:body.revision,contract_digest:&body.contract_digest};
-        let mut db=self.open()?;
+        let principal = self.principal(person)?;
+        let draft = jani_store::dispatch::MissionDraft {
+            tenant: &self.binding.tenant,
+            department: &self.binding.department,
+            mission: &body.mission,
+            revision: body.revision,
+            contract_digest: &body.contract_digest,
+        };
+        let mut db = self.open()?;
         match body.action {
-            MissionAction::Draft=>db.draft_mission(&principal,&draft),
-            MissionAction::Publish=>db.publish_mission(&principal,&draft),
-            MissionAction::Retire=>db.retire_mission(&principal,&draft),
-        }.map_err(anyhow::Error::msg)
+            MissionAction::Draft => db.draft_mission(&principal, &draft),
+            MissionAction::Publish => db.publish_mission(&principal, &draft),
+            MissionAction::Retire => db.retire_mission(&principal, &draft),
+        }
+        .map_err(anyhow::Error::msg)
     }
 
     fn mission_history(&self, person: &Person, after: u64, limit: u32) -> Result<Option<Value>> {
-        let principal=self.principal(person)?;
-        let rows=self.open()?.mission_history(&principal,&self.binding.tenant,&self.binding.department,after,limit).map_err(anyhow::Error::msg)?;
+        let principal = self.principal(person)?;
+        let rows = self
+            .open()?
+            .mission_history(
+                &principal,
+                &self.binding.tenant,
+                &self.binding.department,
+                after,
+                limit,
+            )
+            .map_err(anyhow::Error::msg)?;
         Ok(rows.map(|rows|json!({"tenant":self.binding.tenant,"department":self.binding.department,"missionHistory":rows,"executionEnabled":false})))
     }
 
@@ -221,22 +251,28 @@ impl Scope {
         }))
     }
 
-    fn events(&self, person: &Person, after: u64, limit: u32) -> Result<Option<Value>> {
+    fn events(&self, person: &Person, query: &AuditQuery) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
         let rows = self
             .open()?
-            .scope_events(
+            .scope_events_filtered(
                 &principal,
                 &self.binding.tenant,
                 &self.binding.department,
-                after,
-                limit,
+                jani_store::dispatch::ScopedEventQuery {
+                    after: query.after,
+                    limit: query.limit,
+                    task: &query.task,
+                    action: &query.action,
+                },
             )
             .map_err(anyhow::Error::msg)?;
         Ok(rows.map(|rows| {
             json!({
                 "tenant":self.binding.tenant, "department":self.binding.department,
-                "events":rows, "executionEnabled":false
+                "events":rows, "executionEnabled":false,
+                "filter":{"after":query.after,"limit":query.limit,"task":query.task,"action":query.action},
+                "scope":"dispatch_metadata_page","signed":false
             })
         }))
     }
@@ -382,7 +418,11 @@ pub async fn missions(
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum MissionAction { Draft, Publish, Retire }
+enum MissionAction {
+    Draft,
+    Publish,
+    Retire,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -394,55 +434,113 @@ struct MissionChange {
 }
 
 pub async fn mission_admin_list(
-    State(app): State<Arc<App>>, person: Person, Query(query): Query<TaskQuery>,
+    State(app): State<Arc<App>>,
+    person: Person,
+    Query(query): Query<TaskQuery>,
 ) -> Response {
-    let Some(scope)=app.organisation.clone() else {return unavailable().await;};
-    if person.degraded {return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"}));}
-    if !(1..=100).contains(&query.limit)||(!query.after.is_empty()&&!valid_id(&query.after)){
-        return reply(StatusCode::BAD_REQUEST,json!({"error":"invalid_page"}));
+    let Some(scope) = app.organisation.clone() else {
+        return unavailable().await;
+    };
+    if person.degraded {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
-    match tokio::task::spawn_blocking(move||scope.mission_admin_list(&person,&query.after,query.limit)).await{
-        Ok(value)=>result(value),Err(_)=>result(Err(anyhow::anyhow!("authority worker unavailable"))),
+    if !(1..=100).contains(&query.limit) || (!query.after.is_empty() && !valid_id(&query.after)) {
+        return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
+    }
+    match tokio::task::spawn_blocking(move || {
+        scope.mission_admin_list(&person, &query.after, query.limit)
+    })
+    .await
+    {
+        Ok(value) => result(value),
+        Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
 }
 
 pub async fn mission_change(
-    State(app): State<Arc<App>>, person: Person, sensitive: siwi_axum::SensitiveSiwiUser,
+    State(app): State<Arc<App>>,
+    person: Person,
+    sensitive: siwi_axum::SensitiveSiwiUser,
     req: axum::extract::Request,
 ) -> Response {
-    let Some(scope)=app.organisation.clone() else {return unavailable().await;};
-    if person.degraded||sensitive.user().sub!=person.sub {
-        return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"}));
-    }
-    if crate::proxy::same_origin(&app,req.headers()).is_err() || req.headers().get("x-siwi").and_then(|v|v.to_str().ok())!=Some("1"){
-        return reply(StatusCode::FORBIDDEN,json!({"error":"origin_denied"}));
-    }
-    if req.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).and_then(|v|v.split(';').next())!=Some("application/json"){
-        return reply(StatusCode::UNSUPPORTED_MEDIA_TYPE,json!({"error":"json_required"}));
-    }
-    let Ok(bytes)=axum::body::to_bytes(req.into_body(),4096).await else {
-        return reply(StatusCode::BAD_REQUEST,json!({"error":"invalid_body"}));
+    let Some(scope) = app.organisation.clone() else {
+        return unavailable().await;
     };
-    let Ok(body)=serde_json::from_slice::<MissionChange>(&bytes) else {
-        return reply(StatusCode::BAD_REQUEST,json!({"error":"invalid_mission_change"}));
+    if person.degraded || sensitive.user().sub != person.sub {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
+    }
+    if crate::proxy::same_origin(&app, req.headers()).is_err()
+        || req.headers().get("x-siwi").and_then(|v| v.to_str().ok()) != Some("1")
+    {
+        return reply(StatusCode::FORBIDDEN, json!({"error":"origin_denied"}));
+    }
+    if req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        != Some("application/json")
+    {
+        return reply(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            json!({"error":"json_required"}),
+        );
+    }
+    let Ok(bytes) = axum::body::to_bytes(req.into_body(), 4096).await else {
+        return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_body"}));
     };
-    match tokio::task::spawn_blocking(move||scope.mission_change(&person,&body)).await{
-        Ok(Ok(()))=>reply(StatusCode::OK,json!({"changed":true,"executionEnabled":false})),
-        Ok(Err(_))=>reply(StatusCode::CONFLICT,json!({"error":"mission_change_refused_or_reconciliation_required"})),
-        Err(_)=>reply(StatusCode::SERVICE_UNAVAILABLE,json!({"error":"authority_worker_unavailable"})),
+    let Ok(body) = serde_json::from_slice::<MissionChange>(&bytes) else {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"invalid_mission_change"}),
+        );
+    };
+    match tokio::task::spawn_blocking(move || scope.mission_change(&person, &body)).await {
+        Ok(Ok(())) => reply(
+            StatusCode::OK,
+            json!({"changed":true,"executionEnabled":false}),
+        ),
+        Ok(Err(_)) => reply(
+            StatusCode::CONFLICT,
+            json!({"error":"mission_change_refused_or_reconciliation_required"}),
+        ),
+        Err(_) => reply(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"authority_worker_unavailable"}),
+        ),
     }
 }
 
 pub async fn mission_history(
-    State(app): State<Arc<App>>, person: Person, Query(query): Query<EventQuery>,
+    State(app): State<Arc<App>>,
+    person: Person,
+    Query(query): Query<EventQuery>,
 ) -> Response {
-    let Some(scope)=app.organisation.clone() else {return unavailable().await;};
-    if person.degraded {return reply(StatusCode::UNAUTHORIZED,json!({"error":"fresh_session_required"}));}
-    if !(1..=100).contains(&query.limit)||query.after>i64::MAX as u64{
-        return reply(StatusCode::BAD_REQUEST,json!({"error":"invalid_page"}));
+    let Some(scope) = app.organisation.clone() else {
+        return unavailable().await;
+    };
+    if person.degraded {
+        return reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"fresh_session_required"}),
+        );
     }
-    match tokio::task::spawn_blocking(move||scope.mission_history(&person,query.after,query.limit)).await{
-        Ok(value)=>result(value),Err(_)=>result(Err(anyhow::anyhow!("authority worker unavailable"))),
+    if !(1..=100).contains(&query.limit) || query.after > i64::MAX as u64 {
+        return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
+    }
+    match tokio::task::spawn_blocking(move || {
+        scope.mission_history(&person, query.after, query.limit)
+    })
+    .await
+    {
+        Ok(value) => result(value),
+        Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }
 }
 
@@ -483,10 +581,23 @@ pub struct EventQuery {
     limit: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditQuery {
+    #[serde(default)]
+    after: u64,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default)]
+    task: String,
+    #[serde(default)]
+    action: String,
+}
+
 pub async fn events(
     State(app): State<Arc<App>>,
     person: Person,
-    Query(query): Query<EventQuery>,
+    Query(query): Query<AuditQuery>,
 ) -> Response {
     let Some(scope) = app.organisation.clone() else {
         return unavailable().await;
@@ -497,11 +608,14 @@ pub async fn events(
             json!({"error":"fresh_session_required"}),
         );
     }
-    if !(1..=100).contains(&query.limit) || query.after > i64::MAX as u64 {
+    if !(1..=100).contains(&query.limit)
+        || query.after > i64::MAX as u64
+        || (!query.task.is_empty() && !valid_id(&query.task))
+        || (!query.action.is_empty() && !valid_id(&query.action))
+    {
         return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_page"}));
     }
-    match tokio::task::spawn_blocking(move || scope.events(&person, query.after, query.limit)).await
-    {
+    match tokio::task::spawn_blocking(move || scope.events(&person, &query)).await {
         Ok(value) => result(value),
         Err(_) => result(Err(anyhow::anyhow!("authority worker unavailable"))),
     }

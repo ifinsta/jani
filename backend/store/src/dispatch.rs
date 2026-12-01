@@ -127,6 +127,14 @@ pub struct ScopedEvent {
     pub at: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ScopedEventQuery<'a> {
+    pub after: u64,
+    pub limit: u32,
+    pub task: &'a str,
+    pub action: &'a str,
+}
+
 pub struct DispatchStore {
     db: Connection,
 }
@@ -339,7 +347,36 @@ impl DispatchStore {
         after: u64,
         limit: u32,
     ) -> Result<Option<Vec<ScopedEvent>>> {
-        if !digest(principal)
+        self.scope_events_filtered(
+            principal,
+            tenant,
+            department,
+            ScopedEventQuery {
+                after,
+                limit,
+                task: "",
+                action: "",
+            },
+        )
+    }
+
+    /// Exact-match filters keep the search bound to the same authorised scope.
+    pub fn scope_events_filtered(
+        &mut self,
+        principal: &str,
+        tenant: &str,
+        department: &str,
+        query: ScopedEventQuery<'_>,
+    ) -> Result<Option<Vec<ScopedEvent>>> {
+        let ScopedEventQuery {
+            after,
+            limit,
+            task,
+            action,
+        } = query;
+        if (!task.is_empty() && !id(task))
+            || (!action.is_empty() && !id(action))
+            || !digest(principal)
             || !id(tenant)
             || !id(department)
             || after > i64::MAX as u64
@@ -361,20 +398,24 @@ impl DispatchStore {
                     "SELECT e.seq,e.task,e.epoch,e.actor,e.action,e.at FROM event e
                  JOIN lease l ON l.tenant=e.tenant AND l.task=e.task
                  WHERE e.tenant=?1 AND json_extract(l.body,'$.department')=?2
-                 AND e.seq>?3 ORDER BY e.seq LIMIT ?4",
+                 AND e.seq>?3 AND (?5='' OR e.task=?5) AND (?6='' OR e.action=?6)
+                 ORDER BY e.seq LIMIT ?4",
                 )
                 .map_err(sql)?;
             let mapped = stmt
-                .query_map(params![tenant, department, after, limit], |r| {
-                    Ok(ScopedEvent {
-                        sequence: r.get(0)?,
-                        task: r.get(1)?,
-                        epoch: r.get(2)?,
-                        actor: r.get(3)?,
-                        action: r.get(4)?,
-                        at: r.get(5)?,
-                    })
-                })
+                .query_map(
+                    params![tenant, department, after, limit, task, action],
+                    |r| {
+                        Ok(ScopedEvent {
+                            sequence: r.get(0)?,
+                            task: r.get(1)?,
+                            epoch: r.get(2)?,
+                            actor: r.get(3)?,
+                            action: r.get(4)?,
+                            at: r.get(5)?,
+                        })
+                    },
+                )
                 .map_err(sql)?;
             mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?
         };
@@ -1199,6 +1240,56 @@ mod dashboard_tests {
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].task, "A");
+        let q = ScopedEventQuery {
+            after: 0,
+            limit: 100,
+            task: "A",
+            action: "propose",
+        };
+        assert_eq!(
+            db.scope_events_filtered(&auditor, "bank-a", "risk", q)
+                .unwrap()
+                .unwrap(),
+            events
+        );
+        assert!(db
+            .scope_events_filtered(
+                &auditor,
+                "bank-a",
+                "risk",
+                ScopedEventQuery { task: "B", ..q }
+            )
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .scope_events_filtered(
+                &auditor,
+                "bank-a",
+                "risk",
+                ScopedEventQuery {
+                    action: "review",
+                    ..q
+                }
+            )
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .scope_events_filtered(&manager, "bank-a", "risk", q)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .scope_events_filtered(
+                &auditor,
+                "bank-a",
+                "risk",
+                ScopedEventQuery {
+                    task: "A' OR 1=1",
+                    ..q
+                }
+            )
+            .is_err());
         assert!(db
             .scope_events(&auditor, "bank-a", "risk", events[0].sequence, 100)
             .unwrap()
