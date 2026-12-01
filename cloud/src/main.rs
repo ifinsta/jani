@@ -442,6 +442,8 @@ fn router(state: AppState) -> Router {
             .route("/cloud/organisation", get(organisation::summary))
             .route("/cloud/organisation/tasks", get(organisation::tasks))
             .route("/cloud/organisation/missions", get(organisation::missions))
+            .route("/cloud/organisation/missionAdmin", get(organisation::mission_admin_list).post(organisation::mission_change))
+            .route("/cloud/organisation/missionHistory", get(organisation::mission_history))
             .route("/cloud/organisation/members", get(organisation::members))
             .route("/cloud/organisation/events", get(organisation::events))
             .route(

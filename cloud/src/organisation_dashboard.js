@@ -6,7 +6,7 @@
   const clear = () => {
     get("scope").hidden = true;
     get("identity").textContent = "";
-    for (const name of ["tasks", "members", "events", "missions"]) {
+    for (const name of ["tasks", "members", "events", "missions", "missionAdmin", "missionHistory"]) {
       get(name).replaceChildren();
       get(name + "-next").hidden = true;
     }
@@ -26,7 +26,7 @@
     button.hidden = true;
     get(name).replaceChildren();
     try {
-      const data = await read("/cloud/organisation/" + name + "?limit=" + limit + "&after=" + encodeURIComponent(after === "" && name === "events" ? "0" : after));
+      const data = await read("/cloud/organisation/" + name + "?limit=" + limit + "&after=" + encodeURIComponent(after === "" && (name === "events" || name === "missionHistory") ? "0" : after));
       const rows = data[name];
       if (!Array.isArray(rows)) throw new Error("Invalid response");
       for (const row of rows) {
@@ -48,6 +48,48 @@
       get("status").textContent = "Management data unavailable. Refresh to recheck access.";
     }
   }
+  function configureMissionForm() {
+    const form = get("mission-form");
+    const action = get("mission-action");
+    for (const value of scope.role === "manager" ? ["draft","retire"] : ["publish"]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value;
+      action.append(option);
+    }
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const status = get("mission-change-status");
+      const body = Object.fromEntries(new FormData(form));
+      body.revision = Number(body.revision);
+      const submit = form.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try {
+        const response = await fetch("/cloud/organisation/missionAdmin", {
+          method:"POST", credentials:"same-origin", cache:"no-store", redirect:"error",
+          headers:{"content-type":"application/json","x-siwi":"1"}, body:JSON.stringify(body)
+        });
+        if (response.status === 401) {
+          status.textContent = "Sign in again with step-up, then confirm the change manually.";
+          const link = document.createElement("a");
+          link.href = "/siwi/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2F";
+          link.textContent = "Step up";
+          status.append(" ",link);
+          return;
+        }
+        if (!response.ok) throw new Error("Refused or uncertain");
+        const result = await response.json();
+        if (result.changed !== true || result.executionEnabled !== false) throw new Error("Unverified result");
+        status.textContent = "Change committed.";
+        await page("missionAdmin",["mission","revision","contractDigest","state"],"mission");
+        if (!get("scope").hidden) await page("missions",["mission","revision","contractDigest","state"],"mission");
+      } catch (_) {
+        status.textContent = "Change refused or uncertain. Refresh and reconcile before retrying.";
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
   async function start() {
     try {
       scope = await read("/cloud/organisation");
@@ -61,9 +103,19 @@
       if (scope.role === "manager") {
         get("directory").hidden = false;
         await page("members", ["principal", "role"], "principal");
+      }
+      if (get("scope").hidden) return;
+      if (scope.role === "manager" || scope.role === "reviewer") {
+        get("mission-admin").hidden = false;
+        configureMissionForm();
+        await page("missionAdmin",["mission","revision","contractDigest","state"],"mission");
       } else if (scope.role === "auditor") {
         get("audit").hidden = false;
         await page("events", ["sequence", "task", "actor", "action", "epoch", "at"], "sequence");
+        if (!get("scope").hidden) {
+          get("mission-audit").hidden = false;
+          await page("missionHistory",["sequence","mission","revision","contractDigest","actor","action","recordedAt"],"sequence");
+        }
       }
     } catch (error) {
       clear();
