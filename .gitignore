@@ -15,3 +15,17 @@ __pycache__/
 cloud/target/
 cloud/e2e/node_modules/
 !cloud/.env.example
+
+# Local runtime databases and journal sidecars (never commit operator state).
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-journal
+*.sqlite-journal
+*.sqlite3-journal

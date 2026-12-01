@@ -28,6 +28,7 @@ The documents below define Jani's implemented boundaries and forward-looking con
 - [WORK — durable work: leased queue, crash recovery, saved conversations, project memory](WORK.md)
 - [ASK — the agent asks instead of guessing: web card, terminal UI, line prompt, blocked tasks](ASK.md)
 - [RELEASE ACCEPTANCE](RELEASE_ACCEPTANCE.md)
+- [ENTERPRISE CONSOLIDATION — capability baseline and E1–E8 gates](jani_enterprise_proposals/07_ENTERPRISE_CONSOLIDATION.md)
 
 ## Core, security and lifecycle
 

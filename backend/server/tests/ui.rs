@@ -57,11 +57,7 @@ fn start(extra: &[&str]) -> Ui {
 }
 
 fn start_with_env(extra: &[&str], env: &[(&str, String)]) -> Ui {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("jani-ui-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-ui");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     std::fs::write(root.join("repo/README.md"), "hello\n").unwrap();
     let mut child = support::jani()
@@ -242,6 +238,66 @@ fn mutating_calls_need_json_and_a_same_origin() {
 }
 
 #[test]
+fn ambiguous_media_types_and_cross_site_fetch_metadata_are_refused() {
+    let ui = start(&[]);
+    for content_type in ["application/jsonp", "application/json-evil", "text/plain"] {
+        let reply = request(
+            &ui,
+            "POST",
+            "/api/session/cancel",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("Content-Type", content_type.into()),
+            ],
+            "{}",
+        );
+        assert_eq!(reply.status, 415, "{content_type}");
+    }
+    for site in ["cross-site", "same-site", "unknown"] {
+        let reply = request(
+            &ui,
+            "GET",
+            "/api/overview",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("Sec-Fetch-Site", site.into()),
+            ],
+            "",
+        );
+        assert_eq!(reply.status, 403, "{site}");
+    }
+    assert_eq!(
+        request(
+            &ui,
+            "GET",
+            "/api/overview",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("x-jani-token", ui.token.clone()),
+            ],
+            "",
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        request(
+            &ui,
+            "POST",
+            "/api/session/cancel",
+            &[
+                ("X-Jani-Token", ui.token.clone()),
+                ("Content-Type", "application/json; charset=utf-8".into()),
+                ("Sec-Fetch-Site", "same-origin".into()),
+            ],
+            "{}",
+        )
+        .status,
+        202
+    );
+}
+
+#[test]
 fn overview_reports_the_frozen_authority_without_leaking_the_key() {
     let ui = start(&["--allow-write", "--write-path", "out"]);
     let overview = get(&ui, "/api/overview");
@@ -312,12 +368,7 @@ fn a_tampered_journal_is_refused_not_displayed() {
 
 #[test]
 fn evidence_listing_uses_verified_receipts_and_is_bounded() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("jani-ui-evidence-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-ui-evidence");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     std::fs::create_dir_all(root.join("state")).unwrap();
     let mut journal = jani_core::journal::Journal::open(&root.join("state")).unwrap();
@@ -518,12 +569,7 @@ fn journal_paging_filtering_and_run_grouping_use_real_events() {
 
 #[test]
 fn registered_agents_and_alerts_are_listed_read_only() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let state =
-        std::env::temp_dir().join(format!("jani-ui-agents-{}-{stamp:x}", std::process::id()));
+    let state = support::unique_temp_dir("jani-ui-agents");
     let repo = state.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [
@@ -570,11 +616,7 @@ fn registered_agents_and_alerts_are_listed_read_only() {
 fn unix_socket_mode_has_no_tcp_port_and_keeps_every_check() {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("jani-ui-sock-{}-{stamp:x}", std::process::id()));
+    let root = support::unique_temp_dir("jani-ui-sock");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     let socket = root.join("ui.sock");
     let mut child = support::jani()
@@ -924,4 +966,197 @@ fn the_agent_asks_in_the_workspace_and_carries_on_with_the_answer() {
     );
     let note = wait_for_entry(&ui, "I need your input before I continue");
     assert!(note["text"].as_str().unwrap().contains("table name"));
+}
+
+#[test]
+fn slow_clients_do_not_block_admitted_requests_and_overload_is_bounded() {
+    let ui = start_with_env(&[], &[("JANI_UI_MAX_CONNECTIONS", "2".into())]);
+    let mut slow = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+    slow.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+    // The workspace must serve a normal request while a different client
+    // leaves its headers incomplete.
+    assert_eq!(get(&ui, "/api/overview").status, 200);
+
+    // The preceding response may still be draining before releasing its slot.
+    // Wait for a second incomplete request to remain open rather than assuming
+    // TCP connect means the application admitted it.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let second = loop {
+        let mut candidate = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+        candidate
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let _ = candidate.write_all(b"GET / HTTP/1.1\r\n");
+        let mut byte = [0u8; 1];
+        match candidate.read(&mut byte) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break candidate
+            }
+            _ => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second slow client was not admitted"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut overloaded = false;
+    while Instant::now() < deadline {
+        let mut excess = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+        excess
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let mut reply = String::new();
+        if excess.read_to_string(&mut reply).is_ok() && reply.starts_with("HTTP/1.1 503") {
+            overloaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(overloaded, "admission did not refuse a saturated workspace");
+    drop(slow);
+    drop(second);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        // Slots are returned after a disconnected request has been reaped.
+        let mut socket = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        write!(
+            socket,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            ui.port
+        )
+        .unwrap_or_default();
+        let mut reply = String::new();
+        if socket.read_to_string(&mut reply).is_ok() && reply.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "admission slots did not recover");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn async_workspace_shuts_down_cleanly_on_interrupt() {
+    let mut ui = start(&[]);
+    assert_eq!(get(&ui, "/api/overview").status, 200);
+    // SAFETY: send SIGINT only to the child process owned by this test.
+    assert_eq!(
+        unsafe { libc::kill(ui.child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = ui.child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "workspace did not shut down");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn async_session_cancels_stalled_provider_and_accepts_next_turn() {
+    use std::sync::mpsc;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let accept_request = || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "provider never received request");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            (stream, request)
+        };
+        let (first, _) = accept_request();
+        seen_tx.send(()).unwrap();
+        // Hold the first request without sending headers; a cancelled turn
+        // must return while the provider is still waiting here.
+        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(first);
+        let (mut second, request) = accept_request();
+        assert!(!request["messages"].to_string().contains("cancel-me"));
+        assert!(request["messages"].to_string().contains("next-turn"));
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"fresh-answer\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        write!(second, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+
+    let ui = start_with_env(&[], &[("JANI_API_BASE", base)]);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "cancel-me"})).status,
+        202
+    );
+    seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(get(&ui, "/api/session?after=-1").json()["busy"], true);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "not-admitted"})).status,
+        409
+    );
+    assert_eq!(get(&ui, "/api/overview").status, 200);
+    assert_eq!(post(&ui, "/api/session/cancel", json!({})).status, 202);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if get(&ui, "/api/session?after=-1").json()["busy"] == false {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "actor failed to cancel stalled provider"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let session = get(&ui, "/api/session?after=-1").json();
+    assert!(session["entries"].to_string().contains("cancelled"));
+    release_tx.send(()).unwrap();
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "next-turn"})).status,
+        202
+    );
+    wait_for_entry(&ui, "fresh-answer");
+    server.join().unwrap();
 }

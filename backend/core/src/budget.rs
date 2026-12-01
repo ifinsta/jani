@@ -181,19 +181,77 @@ impl BudgetLedger {
         }
     }
 
+    /// Capture an owned budget job without opening files or taking a lock
+    /// on the caller's executor. The worker opens an independent lock handle.
+    /// The operation uses the normal locked reload/update methods. Dropping
+    /// the waiter cannot undo a durable update that has already reached disk.
+    pub fn worker_job(
+        &self,
+        operation: impl FnOnce(&mut Self) -> Result<(), String> + Send + 'static,
+    ) -> impl FnOnce() -> Result<Self, String> + Send + 'static {
+        let tenant_id = self.tenant_id.clone();
+        let task_id = self.task_id.clone();
+        let dir = self.dir.clone();
+        let lock_path = self.path().with_extension("lock");
+        let snapshot = self.snapshot();
+        let usd_per_1k_input = self.usd_per_1k_input;
+        let usd_per_1k_output = self.usd_per_1k_output;
+        move || {
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lock_path)
+                .map_err(|e| format!("cannot reopen budget lock: {e}"))?;
+            let mut ledger = Self {
+                tenant_id,
+                task_id,
+                dir,
+                lock,
+                started_at: snapshot.started_at,
+                max_tool_calls: snapshot.max_tool_calls,
+                max_wall_seconds: snapshot.max_wall_seconds,
+                max_usd: snapshot.max_usd,
+                usd_per_1k_input,
+                usd_per_1k_output,
+                tool_calls: snapshot.tool_calls,
+                input_tokens: snapshot.input_tokens,
+                output_tokens: snapshot.output_tokens,
+                usd_spent: snapshot.usd_spent,
+            };
+            operation(&mut ledger)?;
+            Ok(ledger)
+        }
+    }
+
+    pub fn tool_reservation_job(
+        &self,
+        count: u32,
+    ) -> impl FnOnce() -> Result<Self, String> + Send + 'static {
+        self.worker_job(move |ledger| ledger.reserve_tool_calls(count))
+    }
+
     pub fn reserve_tool_call(&mut self) -> Result<(), String> {
+        self.reserve_tool_calls(1)
+    }
+
+    /// All-or-nothing admission of a model batch, under the durable ledger lock.
+    pub fn reserve_tool_calls(&mut self, count: u32) -> Result<(), String> {
         self.lock
             .lock()
             .map_err(|e| format!("cannot lock budget ledger: {e}"))?;
         let res = (|| {
             self.reload_locked()?;
             self.check_deadline()?;
+            let next = self
+                .tool_calls
+                .checked_add(count)
+                .ok_or("tool-call counter exhausted")?;
             if let Some(max) = self.max_tool_calls {
-                if self.tool_calls >= max {
+                if next > max {
                     return Err(format!("tool-call budget exhausted ({max})"));
                 }
             }
-            self.tool_calls += 1;
+            self.tool_calls = next;
             self.save_locked()
         })();
         let _ = self.lock.unlock();
@@ -226,6 +284,30 @@ impl BudgetLedger {
         })();
         let _ = self.lock.unlock();
         res
+    }
+
+    /// Re-read durable usage before admission, including before a fallback.
+    pub fn refresh_model_budget(&mut self) -> Result<(), String> {
+        self.lock
+            .lock()
+            .map_err(|e| format!("cannot lock budget ledger: {e}"))?;
+        let result = (|| {
+            self.reload_locked()?;
+            self.check_model_budget()
+        })();
+        let _ = self.lock.unlock();
+        result
+    }
+
+    /// Operator-declared fallback price must not exceed the rates used by this
+    /// task's ledger. These rates are a configured estimate, not a billing API.
+    pub fn check_provider_price(&self, input: f64, output: f64) -> Result<(), String> {
+        valid_non_negative_f64(input, "fallback input rate")?;
+        valid_non_negative_f64(output, "fallback output rate")?;
+        if input > self.usd_per_1k_input || output > self.usd_per_1k_output {
+            return Err("fallback price exceeds the task's configured accounting rates".into());
+        }
+        Ok(())
     }
 
     pub fn check_model_budget(&self) -> Result<(), String> {
@@ -351,6 +433,43 @@ mod tests {
             usd_per_1k_output_tokens: 1.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn owned_reservation_jobs_contend_on_independent_lock_handles() {
+        let dir = std::env::temp_dir().join(format!(
+            "jani-budget-worker-{}",
+            crate::process::unique_id()
+        ));
+        let ledger = BudgetLedger::new(&dir, "worker", &limits()).unwrap();
+        let jobs = (0..8)
+            .map(|_| ledger.tool_reservation_job(1))
+            .collect::<Vec<_>>();
+        let threads = jobs.into_iter().map(std::thread::spawn).collect::<Vec<_>>();
+        let successes = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(Result::is_ok)
+            .count();
+        assert_eq!(successes, 2);
+        assert_eq!(show(&dir, "worker").unwrap()["toolCalls"], 2);
+        assert!(ledger.tool_reservation_job(1)().is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn batch_budget_is_atomic_and_persists_across_reopen() {
+        let dir =
+            std::env::temp_dir().join(format!("jani-budget-batch-{}", crate::process::unique_id()));
+        let mut ledger = BudgetLedger::new(&dir, "batch", &limits()).unwrap();
+        assert!(ledger.reserve_tool_calls(3).is_err());
+        assert_eq!(show(&dir, "batch").unwrap()["toolCalls"], 0);
+        ledger.reserve_tool_calls(2).unwrap();
+        drop(ledger);
+        let mut ledger = BudgetLedger::new(&dir, "batch", &limits()).unwrap();
+        assert!(ledger.reserve_tool_calls(1).is_err());
+        assert_eq!(show(&dir, "batch").unwrap()["toolCalls"], 2);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

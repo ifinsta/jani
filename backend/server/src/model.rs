@@ -1,14 +1,20 @@
 use crate::config::{JResult, ModelChoice};
+#[cfg(test)]
+use crate::http::legacy_block_on;
 use crate::tools::Tool;
 use crate::types::ModelProtocol;
 use jani_core::authority::AuthorityWindow;
-use reqwest::blocking::Client;
+use reqwest::Client;
 use serde_json::{json, Map, Value};
+use std::future::Future;
+#[cfg(test)]
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MAX_ATTEMPTS: u64 = 6;
+/// Internal sentinel emitted only after a trusted HTTP 429 response.
+pub(crate) const RATE_LIMITED: &str = "MODEL_PROVIDER_RATE_LIMITED";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_STREAM_BLOCKS: usize = 64;
 const MAX_MODEL_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -27,34 +33,71 @@ fn ensure_active(cancelled: Option<&AtomicBool>) -> JResult<()> {
     Ok(())
 }
 
-fn pause_before_retry(
+fn check_active(cancelled: Option<&AtomicBool>, authority: AuthorityWindow) -> JResult<()> {
+    ensure_active(cancelled)?;
+    authority
+        .require_current()
+        .map_err(|error| error.to_string())
+}
+
+// Preserve the in-flight future across checks; dropping it cancels network I/O.
+async fn wait_active<F: Future>(
+    future: F,
+    cancelled: Option<&AtomicBool>,
+    authority: AuthorityWindow,
+) -> JResult<F::Output> {
+    let mut future = std::pin::pin!(future);
+    loop {
+        check_active(cancelled, authority)?;
+        if let Ok(output) = tokio::time::timeout(Duration::from_millis(50), future.as_mut()).await {
+            check_active(cancelled, authority)?;
+            return Ok(output);
+        }
+    }
+}
+
+async fn pause_before_retry(
     attempt: u64,
     cancelled: Option<&AtomicBool>,
     authority: AuthorityWindow,
 ) -> JResult<()> {
     let base = crate::net::retry_base(crate::env::MODEL_RETRY_BASE_MS, RETRY_BASE);
     let delay = crate::net::retry_delay(base, attempt, crate::net::RETRY_CAP);
-    let deadline = Instant::now() + delay;
-    while Instant::now() < deadline {
-        ensure_active(cancelled)?;
-        authority.require_current().map_err(|e| e.to_string())?;
-        std::thread::sleep(Duration::from_millis(50).min(delay));
-    }
-    ensure_active(cancelled)?;
-    authority.require_current().map_err(|e| e.to_string())
+    wait_active(tokio::time::sleep(delay), cancelled, authority).await
 }
 
+async fn read_response_text(
+    mut response: reqwest::Response,
+    cancelled: Option<&AtomicBool>,
+    authority: AuthorityWindow,
+) -> JResult<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = wait_active(response.chunk(), cancelled, authority)
+        .await?
+        .map_err(|error| error.to_string())?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_MODEL_BODY_BYTES {
+            return Err("model response exceeds byte limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| "model response is not UTF-8".into())
+}
+
+#[cfg(test)]
 struct CancelledReader<'a, R> {
     inner: R,
     cancelled: Option<&'a AtomicBool>,
 }
 
+#[cfg(test)]
 impl<'a, R> CancelledReader<'a, R> {
     fn new(inner: R, cancelled: Option<&'a AtomicBool>) -> Self {
         Self { inner, cancelled }
     }
 }
 
+#[cfg(test)]
 impl<R: Read> Read for CancelledReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         ensure_active(self.cancelled).map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -62,6 +105,7 @@ impl<R: Read> Read for CancelledReader<'_, R> {
     }
 }
 
+#[cfg(test)]
 impl<R: BufRead> BufRead for CancelledReader<'_, R> {
     fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
         ensure_active(self.cancelled).map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -73,10 +117,12 @@ impl<R: BufRead> BufRead for CancelledReader<'_, R> {
     }
 }
 
+#[cfg(test)]
 fn read_bounded_text<R: Read>(reader: R, cancelled: Option<&AtomicBool>) -> JResult<String> {
     read_bounded_text_with_limit(reader, cancelled, MAX_MODEL_BODY_BYTES)
 }
 
+#[cfg(test)]
 fn read_bounded_text_with_limit<R: Read>(
     reader: R,
     cancelled: Option<&AtomicBool>,
@@ -138,6 +184,7 @@ pub struct ChatModel {
     protocol: ModelProtocol,
     max_output_tokens: usize,
     authority: AuthorityWindow,
+    strict_attempt: bool,
 }
 
 impl ChatModel {
@@ -148,7 +195,7 @@ impl ChatModel {
                 choice.model
             )
         })?;
-        let client = crate::http::client_builder()
+        let client = crate::http::async_client_builder()
             .retry(reqwest::retry::never())
             .timeout(crate::http::REQUEST_TIMEOUT)
             .build()
@@ -172,10 +219,20 @@ impl ChatModel {
             protocol: choice.protocol,
             max_output_tokens: choice.max_output_tokens,
             authority,
+            strict_attempt: false,
         })
     }
 
-    fn send(&self, request: &Value) -> JResult<reqwest::blocking::Response> {
+    pub fn strict_attempt(mut self) -> Self {
+        self.strict_attempt = true;
+        self
+    }
+
+    async fn send(
+        &self,
+        request: &Value,
+        cancelled: Option<&AtomicBool>,
+    ) -> JResult<reqwest::Response> {
         let mut http = self.client.post(&self.endpoint);
         http = match self.protocol {
             ModelProtocol::OpenAi => http.bearer_auth(&self.key),
@@ -187,16 +244,33 @@ impl ChatModel {
         self.authority
             .require_current()
             .map_err(|e| e.to_string())?;
-        self.client
-            .execute(request)
-            .map_err(|e| format!("model request failed: {e}"))
+        // An admitted request may finish after expiry for usage accounting. The
+        // governed gateway withholds late output and refuses further execution.
+        wait_active(
+            self.client.execute(request),
+            cancelled,
+            AuthorityWindow::default(),
+        )
+        .await?
+        .map_err(|e| format!("model request failed: {e}"))
     }
 
     /// `tool_choice` is "auto" for normal turns and "none" for the closing
     /// handoff of a turn, where the model must answer in words. The tool
     /// definitions stay in the request because providers reject a history that
     /// contains tool calls when no tools are declared.
+    #[cfg(test)]
     pub fn complete_with(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        tool_choice: &str,
+        cancelled: Option<&AtomicBool>,
+    ) -> JResult<ModelReply> {
+        legacy_block_on(self.complete_with_async(messages, tools, tool_choice, cancelled))
+    }
+
+    pub async fn complete_with_async(
         &self,
         messages: &[Value],
         tools: &[Value],
@@ -226,10 +300,10 @@ impl ChatModel {
                 .require_current()
                 .map_err(|e| e.to_string())?;
             attempt += 1;
-            let resp = match self.send(&request) {
+            let resp = match self.send(&request, cancelled).await {
                 Ok(resp) => resp,
-                Err(_) if attempt < MAX_ATTEMPTS => {
-                    pause_before_retry(attempt, cancelled, self.authority)?;
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
+                    pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
                 Err(error) => {
@@ -238,11 +312,15 @@ impl ChatModel {
                 }
             };
             let status = resp.status();
-            let body = match read_bounded_text(resp, cancelled) {
+            if self.strict_attempt && status.as_u16() == 429 {
+                ensure_active(cancelled)?;
+                return Err(RATE_LIMITED.into());
+            }
+            let body = match read_response_text(resp, cancelled, AuthorityWindow::default()).await {
                 Ok(body) => body,
                 Err(_error) if is_cancelled(cancelled) => return Err("MODEL_CANCELLED".into()),
-                Err(_) if attempt < MAX_ATTEMPTS => {
-                    pause_before_retry(attempt, cancelled, self.authority)?;
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
+                    pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
                 Err(error) => {
@@ -266,8 +344,8 @@ impl ChatModel {
                         ensure_active(cancelled)?;
                         return Ok(reply);
                     }
-                    Err(_) if attempt < MAX_ATTEMPTS => {
-                        pause_before_retry(attempt, cancelled, self.authority)?;
+                    Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
+                        pause_before_retry(attempt, cancelled, self.authority).await?;
                         continue;
                     }
                     Err(error) => {
@@ -277,8 +355,8 @@ impl ChatModel {
                 }
             }
             let retryable = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
-            if retryable && attempt < MAX_ATTEMPTS {
-                pause_before_retry(attempt, cancelled, self.authority)?;
+            if retryable && !self.strict_attempt && attempt < MAX_ATTEMPTS {
+                pause_before_retry(attempt, cancelled, self.authority).await?;
                 continue;
             }
             let excerpt = crate::process::truncate(&body, 900);
@@ -291,11 +369,11 @@ impl ChatModel {
         }
     }
 
-    pub fn complete_streaming(
+    pub async fn complete_streaming_async(
         &self,
         messages: &[Value],
         tools: &[Value],
-        on_delta: &mut dyn FnMut(ModelDelta) -> JResult<()>,
+        mut on_delta: impl FnMut(ModelDelta) -> JResult<()>,
         cancelled: Option<&AtomicBool>,
     ) -> JResult<ModelReply> {
         ensure_active(cancelled)?;
@@ -324,10 +402,10 @@ impl ChatModel {
                 .require_current()
                 .map_err(|e| e.to_string())?;
             attempt += 1;
-            let resp = match self.send(&request) {
+            let resp = match self.send(&request, cancelled).await {
                 Ok(resp) => resp,
-                Err(_) if attempt < MAX_ATTEMPTS => {
-                    pause_before_retry(attempt, cancelled, self.authority)?;
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
+                    pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
                 Err(error) => {
@@ -336,18 +414,37 @@ impl ChatModel {
                 }
             };
             let status = resp.status();
+            if self.strict_attempt && status.as_u16() == 429 {
+                ensure_active(cancelled)?;
+                return Err(RATE_LIMITED.into());
+            }
             if status.is_success() {
-                let reader = BufReader::new(CancelledReader::new(resp, cancelled));
                 let mut emitted = false;
                 let outcome = {
-                    let mut delta = |delta: ModelDelta| {
+                    let delta = |delta: ModelDelta| {
                         ensure_active(cancelled)?;
                         emitted = true;
                         on_delta(delta)
                     };
                     match self.protocol {
-                        ModelProtocol::OpenAi => openai_stream(reader, &mut delta),
-                        ModelProtocol::Anthropic => anthropic_stream(reader, &mut delta),
+                        ModelProtocol::OpenAi => {
+                            openai_stream_async(
+                                StreamInput::Http(resp),
+                                cancelled,
+                                AuthorityWindow::default(),
+                                delta,
+                            )
+                            .await
+                        }
+                        ModelProtocol::Anthropic => {
+                            anthropic_stream_async(
+                                StreamInput::Http(resp),
+                                cancelled,
+                                AuthorityWindow::default(),
+                                delta,
+                            )
+                            .await
+                        }
                     }
                 };
                 match outcome {
@@ -358,8 +455,8 @@ impl ChatModel {
                     Err(_error) if is_cancelled(cancelled) => {
                         return Err("MODEL_CANCELLED".into());
                     }
-                    Err(_) if !emitted && attempt < MAX_ATTEMPTS => {
-                        pause_before_retry(attempt, cancelled, self.authority)?;
+                    Err(_) if !emitted && !self.strict_attempt && attempt < MAX_ATTEMPTS => {
+                        pause_before_retry(attempt, cancelled, self.authority).await?;
                         continue;
                     }
                     Err(error) if emitted => {
@@ -372,11 +469,11 @@ impl ChatModel {
                     }
                 }
             }
-            let body = match read_bounded_text(resp, cancelled) {
+            let body = match read_response_text(resp, cancelled, AuthorityWindow::default()).await {
                 Ok(body) => body,
                 Err(_error) if is_cancelled(cancelled) => return Err("MODEL_CANCELLED".into()),
-                Err(_) if attempt < MAX_ATTEMPTS => {
-                    pause_before_retry(attempt, cancelled, self.authority)?;
+                Err(_) if !self.strict_attempt && attempt < MAX_ATTEMPTS => {
+                    pause_before_retry(attempt, cancelled, self.authority).await?;
                     continue;
                 }
                 Err(error) => {
@@ -387,8 +484,8 @@ impl ChatModel {
             };
             ensure_active(cancelled)?;
             let retryable = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
-            if retryable && attempt < MAX_ATTEMPTS {
-                pause_before_retry(attempt, cancelled, self.authority)?;
+            if retryable && !self.strict_attempt && attempt < MAX_ATTEMPTS {
+                pause_before_retry(attempt, cancelled, self.authority).await?;
                 continue;
             }
             let excerpt = crate::process::truncate(&body, 900);
@@ -507,6 +604,119 @@ fn anthropic_reply(value: &Value) -> JResult<ModelReply> {
     })
 }
 
+struct SseDecoder {
+    line: Vec<u8>,
+    data: String,
+    total: usize,
+    max_line: usize,
+    max_event: usize,
+    max_stream: usize,
+}
+
+impl SseDecoder {
+    fn new(max_line: usize, max_event: usize, max_stream: usize) -> Self {
+        Self {
+            line: Vec::new(),
+            data: String::new(),
+            total: 0,
+            max_line,
+            max_event,
+            max_stream,
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8], on_data: &mut impl FnMut(&str) -> JResult<()>) -> JResult<()> {
+        self.total = self.total.saturating_add(chunk.len());
+        if self.total > self.max_stream {
+            return Err("model stream exceeds byte limit".into());
+        }
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            if self.line.len().saturating_add(part.len()) > self.max_line {
+                return Err("model stream line exceeds byte limit".into());
+            }
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                self.finish_line(on_data)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_line(&mut self, on_data: &mut impl FnMut(&str) -> JResult<()>) -> JResult<()> {
+        let line =
+            std::str::from_utf8(&self.line).map_err(|_| "model stream is not UTF-8".to_string())?;
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            if !self.data.is_empty() {
+                on_data(&self.data)?;
+                self.data.clear();
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("data:") {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            let additional = rest.len() + usize::from(!self.data.is_empty());
+            if self.data.len().saturating_add(additional) > self.max_event {
+                return Err("model stream event exceeds byte limit".into());
+            }
+            if !self.data.is_empty() {
+                self.data.push('\n');
+            }
+            self.data.push_str(rest);
+        }
+        self.line.clear();
+        Ok(())
+    }
+
+    fn finish(mut self, on_data: &mut impl FnMut(&str) -> JResult<()>) -> JResult<()> {
+        if !self.line.is_empty() {
+            self.finish_line(on_data)?;
+        }
+        if !self.data.is_empty() {
+            on_data(&self.data)?;
+        }
+        Ok(())
+    }
+}
+
+enum StreamInput {
+    Http(reqwest::Response),
+    #[cfg(test)]
+    Test(Vec<u8>),
+}
+
+async fn read_sse_async(
+    input: StreamInput,
+    cancelled: Option<&AtomicBool>,
+    authority: AuthorityWindow,
+    mut on_data: impl FnMut(&str) -> JResult<()>,
+) -> JResult<()> {
+    let mut decoder = SseDecoder::new(
+        MAX_SSE_LINE_BYTES,
+        MAX_SSE_EVENT_BYTES,
+        MAX_MODEL_BODY_BYTES,
+    );
+    match input {
+        StreamInput::Http(mut response) => {
+            while let Some(chunk) = wait_active(response.chunk(), cancelled, authority)
+                .await?
+                .map_err(|error| format!("model stream read failed: {error}"))?
+            {
+                decoder.feed(&chunk, &mut on_data)?;
+            }
+        }
+        #[cfg(test)]
+        StreamInput::Test(bytes) => {
+            // Deliberately fragment every event, including UTF-8 boundaries.
+            for chunk in bytes.chunks(3) {
+                check_active(cancelled, authority)?;
+                decoder.feed(chunk, &mut on_data)?;
+            }
+        }
+    }
+    check_active(cancelled, authority)?;
+    decoder.finish(&mut on_data)
+}
+
+#[cfg(test)]
 fn read_sse<R: BufRead>(reader: R, on_data: impl FnMut(&str) -> JResult<()>) -> JResult<()> {
     read_sse_with_limits(
         reader,
@@ -517,6 +727,7 @@ fn read_sse<R: BufRead>(reader: R, on_data: impl FnMut(&str) -> JResult<()>) -> 
     )
 }
 
+#[cfg(test)]
 fn read_sse_with_limits<R: BufRead>(
     mut reader: R,
     mut on_data: impl FnMut(&str) -> JResult<()>,
@@ -524,50 +735,16 @@ fn read_sse_with_limits<R: BufRead>(
     max_event_bytes: usize,
     max_stream_bytes: usize,
 ) -> JResult<()> {
-    let mut bytes = Vec::new();
-    let mut data = String::new();
-    let mut total = 0usize;
+    let mut decoder = SseDecoder::new(max_line_bytes, max_event_bytes, max_stream_bytes);
+    let mut buffer = [0; 4096];
     loop {
-        bytes.clear();
-        let read = (&mut reader)
-            .take(max_line_bytes as u64 + 1)
-            .read_until(b'\n', &mut bytes)
-            .map_err(|e| format!("model stream read failed: {e}"))?;
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| error.to_string())?;
         if read == 0 {
-            if !data.is_empty() {
-                on_data(&data)?;
-            }
-            return Ok(());
+            return decoder.finish(&mut on_data);
         }
-        if bytes.len() > max_line_bytes {
-            return Err("model stream line exceeds byte limit".into());
-        }
-        total = total.saturating_add(bytes.len());
-        if total > max_stream_bytes {
-            return Err("model stream exceeds byte limit".into());
-        }
-        let line = std::str::from_utf8(&bytes)
-            .map_err(|_| "model stream is not UTF-8".to_string())?
-            .to_string();
-        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-        if trimmed.is_empty() {
-            if !data.is_empty() {
-                on_data(&data)?;
-                data.clear();
-            }
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("data:") {
-            let rest = rest.strip_prefix(' ').unwrap_or(rest);
-            let additional = rest.len() + usize::from(!data.is_empty());
-            if data.len().saturating_add(additional) > max_event_bytes {
-                return Err("model stream event exceeds byte limit".into());
-            }
-            if !data.is_empty() {
-                data.push('\n');
-            }
-            data.push_str(rest);
-        }
+        decoder.feed(&buffer[..read], &mut on_data)?;
     }
 }
 
@@ -579,9 +756,28 @@ struct CallAccum {
     arguments: String,
 }
 
+#[cfg(test)]
 fn openai_stream<R: BufRead>(
-    reader: R,
+    mut reader: R,
     on_delta: &mut dyn FnMut(ModelDelta) -> JResult<()>,
+) -> JResult<ModelReply> {
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    legacy_block_on(openai_stream_async(
+        StreamInput::Test(bytes),
+        None,
+        AuthorityWindow::default(),
+        on_delta,
+    ))
+}
+
+async fn openai_stream_async(
+    input: StreamInput,
+    cancelled: Option<&AtomicBool>,
+    authority: AuthorityWindow,
+    mut on_delta: impl FnMut(ModelDelta) -> JResult<()>,
 ) -> JResult<ModelReply> {
     let mut text = String::new();
     let mut calls: Vec<CallAccum> = Vec::new();
@@ -589,7 +785,7 @@ fn openai_stream<R: BufRead>(
     let mut completion_tokens = 0u64;
     let mut saw_chunk = false;
     let mut done = false;
-    read_sse(reader, |data| {
+    read_sse_async(input, cancelled, authority, |data| {
         if data.trim() == "[DONE]" {
             done = true;
             return Ok(());
@@ -651,7 +847,8 @@ fn openai_stream<R: BufRead>(
             }
         }
         Ok(())
-    })?;
+    })
+    .await?;
     if !saw_chunk {
         return Err("model stream produced no chunks".into());
     }
@@ -692,16 +889,35 @@ struct BlockAccum {
     partial_json: String,
 }
 
+#[cfg(test)]
 fn anthropic_stream<R: BufRead>(
-    reader: R,
+    mut reader: R,
     on_delta: &mut dyn FnMut(ModelDelta) -> JResult<()>,
+) -> JResult<ModelReply> {
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    legacy_block_on(anthropic_stream_async(
+        StreamInput::Test(bytes),
+        None,
+        AuthorityWindow::default(),
+        on_delta,
+    ))
+}
+
+async fn anthropic_stream_async(
+    input: StreamInput,
+    cancelled: Option<&AtomicBool>,
+    authority: AuthorityWindow,
+    mut on_delta: impl FnMut(ModelDelta) -> JResult<()>,
 ) -> JResult<ModelReply> {
     let mut blocks: Vec<BlockAccum> = Vec::new();
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
     let mut saw_event = false;
     let mut stopped = false;
-    read_sse(reader, |data| {
+    read_sse_async(input, cancelled, authority, |data| {
         let value: Value =
             serde_json::from_str(data).map_err(|e| format!("invalid model stream JSON: {e}"))?;
         match value.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -807,7 +1023,8 @@ fn anthropic_stream<R: BufRead>(
             _ => {}
         }
         Ok(())
-    })?;
+    })
+    .await?;
     if !saw_event {
         return Err("model stream produced no events".into());
     }
@@ -1340,8 +1557,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
                 token.store(true, Ordering::SeqCst);
             });
-            let error = pause_before_retry(1, Some(&cancelled), AuthorityWindow::new(None, None))
-                .unwrap_err();
+            let error = legacy_block_on(pause_before_retry(
+                1,
+                Some(&cancelled),
+                AuthorityWindow::new(None, None),
+            ))
+            .unwrap_err();
             assert_eq!(error, "MODEL_CANCELLED");
         });
     }
@@ -1373,15 +1594,13 @@ mod tests {
         });
         let model = ChatModel {
             authority: AuthorityWindow::default(),
-            client: reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
             endpoint,
             model: "dummy-model".into(),
             key: "dummy-key".into(),
             protocol: crate::types::ModelProtocol::OpenAi,
             max_output_tokens: 128,
+            strict_attempt: false,
         };
         let error = model
             .complete_with(&[], &[], "auto", Some(&cancelled))
@@ -1389,5 +1608,132 @@ mod tests {
         server.join().unwrap();
         assert_eq!(error, "MODEL_CANCELLED");
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+    fn fixture_model(endpoint: String) -> ChatModel {
+        ChatModel {
+            authority: AuthorityWindow::default(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            endpoint,
+            model: "fixture".into(),
+            key: "fixture-key".into(),
+            protocol: crate::types::ModelProtocol::OpenAi,
+            max_output_tokens: 128,
+            strict_attempt: false,
+        }
+    }
+
+    #[test]
+    fn async_transport_cancels_while_waiting_for_response_headers() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::sync::{mpsc, Arc};
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/chat/completions", listener.local_addr().unwrap());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let server_cancel = Arc::clone(&cancelled);
+        let (release, wait) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            server_cancel.store(true, Ordering::SeqCst);
+            // Never provide headers. Cancellation must return before the HTTP timeout.
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        });
+        let model = fixture_model(endpoint);
+        let start = Instant::now();
+        let error = model
+            .complete_with(&[], &[], "auto", Some(&cancelled))
+            .unwrap_err();
+        let elapsed = start.elapsed();
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(error, "MODEL_CANCELLED");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn async_transport_runs_two_inflight_requests_on_one_executor_thread() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/chat/completions", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut streams = Vec::new();
+            // The first request is not answered until the second has arrived.
+            while streams.len() < 2 {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request = [0u8; 4096];
+                        assert!(stream.read(&mut request).unwrap() > 0);
+                        streams.push(stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "requests did not overlap");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+            for mut stream in streams {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let model = Arc::new(fixture_model(endpoint));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let a = Arc::clone(&model);
+            let first =
+                tokio::spawn(async move { a.complete_with_async(&[], &[], "auto", None).await });
+            let second =
+                tokio::spawn(
+                    async move { model.complete_with_async(&[], &[], "auto", None).await },
+                );
+            let a = first.await.unwrap().unwrap();
+            let b = second.await.unwrap().unwrap();
+            assert_eq!(a.message["content"], "ok");
+            assert_eq!(b.message["content"], "ok");
+        });
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn incremental_sse_preserves_fragmented_unicode_and_multiline_data() {
+        let mut decoder = SseDecoder::new(100, 100, 1000);
+        let mut output = Vec::new();
+        let mut collect = |event: &str| {
+            output.push(event.to_string());
+            Ok(())
+        };
+        let input = "data: café\r\ndata: 東京\r\n\r\ndata: last";
+        for byte in input.as_bytes() {
+            decoder
+                .feed(std::slice::from_ref(byte), &mut collect)
+                .unwrap();
+        }
+        decoder.finish(&mut collect).unwrap();
+        assert_eq!(output, ["café\n東京", "last"]);
     }
 }

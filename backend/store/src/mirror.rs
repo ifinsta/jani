@@ -142,14 +142,7 @@ mod tests {
     use super::*;
     #[test]
     fn register_deduplicates_and_scopes_to_tenant() {
-        let path = std::env::temp_dir().join(format!(
-            "jani-mirror-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let path = crate::test_temp_dir("jani-mirror-test");
         let mut store = MirrorRegister::open(&path).unwrap();
         let proposal = json!({
             "id":format!("mir-{}", "a".repeat(24)), "runId":"run-1",
