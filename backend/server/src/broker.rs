@@ -23,6 +23,63 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Admission for the legacy synchronous effect executor. The semaphore is
+/// separate from the storage pool, so an operator wait cannot consume every
+/// storage worker. Each admitted effect holds its slot through reconciliation.
+pub async fn admit(
+    cancelled: Option<&AtomicBool>,
+    authority: jani_core::authority::AuthorityWindow,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    use std::sync::{Arc, OnceLock};
+    use tokio::sync::Semaphore;
+    static POOL: OnceLock<Result<Arc<Semaphore>, String>> = OnceLock::new();
+    let slots = POOL
+        .get_or_init(|| {
+            let limit = match std::env::var("JANI_TOOL_WORKERS") {
+                Ok(value) => value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=128).contains(n))
+                    .ok_or("JANI_TOOL_WORKERS must be in 1..=128")?,
+                Err(std::env::VarError::NotPresent) => 8,
+                Err(error) => return Err(error.to_string()),
+            };
+            Ok(Arc::new(Semaphore::new(limit)))
+        })
+        .clone()?;
+    await_slot(slots, cancelled, authority).await
+}
+
+async fn await_slot(
+    slots: std::sync::Arc<tokio::sync::Semaphore>,
+    cancelled: Option<&AtomicBool>,
+    authority: jani_core::authority::AuthorityWindow,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    use std::time::Duration;
+    let check = || {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            return Err("tool admission cancelled".to_string());
+        }
+        authority
+            .require_current()
+            .map_err(|error| error.to_string())
+    };
+    let pending = slots.acquire_owned();
+    tokio::pin!(pending);
+    loop {
+        check()?;
+        // Keep the same acquire future so periodic checks retain FIFO order.
+        tokio::select! {
+            result = &mut pending => {
+                let permit = result.map_err(|_| "tool execution pool closed")?;
+                check()?;
+                return Ok(permit);
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
 pub struct Broker<'a> {
     pub cfg: &'a Config,
     pub policy: &'a PolicyEngine,
@@ -901,6 +958,19 @@ impl<'a> Broker<'a> {
         }
 
         let approval_id = approved_id;
+        if let Some(tasks) = self.tasks.as_deref() {
+            if let Err(error) =
+                tasks.require_epoch(&self.identity.tenant, &self.task_id, self.task_epoch)
+            {
+                return self.reject(
+                    invocation_id,
+                    &call.action,
+                    call.resource,
+                    "stale_task_epoch",
+                    error,
+                );
+            }
+        }
         if let Err(expired) = authority.require_current() {
             return self.reject(
                 invocation_id,
@@ -972,7 +1042,7 @@ impl<'a> Broker<'a> {
                         );
                     }
                     let data = cached.unwrap_or_else(|| json!({"idempotent_replay": true}));
-                    let _ = self.audit(
+                    if let Err(error) = self.audit(
                         invocation_id,
                         &call,
                         journal_decision::EXECUTED,
@@ -980,7 +1050,28 @@ impl<'a> Broker<'a> {
                         Classification::Internal,
                         approval_id.as_deref(),
                         None,
-                    );
+                    ) {
+                        return ToolResult::denied(
+                            invocation_id,
+                            call.effect,
+                            &decision.decision_id,
+                            format!("audit unavailable; cached output withheld: {error}"),
+                        );
+                    }
+                    if let Some(tasks) = self.tasks.as_deref() {
+                        if let Err(error) = tasks.require_epoch(
+                            &self.identity.tenant,
+                            &self.task_id,
+                            self.task_epoch,
+                        ) {
+                            return ToolResult::denied(
+                                invocation_id,
+                                call.effect,
+                                &decision.decision_id,
+                                error,
+                            );
+                        }
+                    }
                     return ToolResult {
                         invocation_id: invocation_id.into(),
                         status: crate::types::tool_status::OK.into(),
@@ -1018,9 +1109,10 @@ impl<'a> Broker<'a> {
             if let (Some(key), Some(tasks)) =
                 (idempotency_key.as_deref(), self.tasks.as_deref_mut())
             {
-                if let Err(failure) = tasks.finish_effect(
+                if let Err(failure) = tasks.finish_effect_fenced(
                     &self.identity.tenant,
                     &self.task_id,
+                    self.task_epoch,
                     key,
                     false,
                     Some(&json!({"reason": expired.reason()})),
@@ -1039,6 +1131,19 @@ impl<'a> Broker<'a> {
             );
         }
 
+        if let Some(tasks) = self.tasks.as_deref() {
+            if let Err(error) =
+                tasks.require_epoch(&self.identity.tenant, &self.task_id, self.task_epoch)
+            {
+                return self.reject(
+                    invocation_id,
+                    &call.action,
+                    call.resource,
+                    "stale_task_epoch",
+                    error,
+                );
+            }
+        }
         let execution = self.execute(tool, args, &decision, exec_grant.unwrap_or_default());
         let (data, receipt, error) = match execution {
             Ok(output) => output,
@@ -1048,9 +1153,10 @@ impl<'a> Broker<'a> {
                     idempotency_key.as_deref(),
                     self.tasks.as_deref_mut().filter(|_| expired.is_none()),
                 ) {
-                    let _ = tasks.finish_effect(
+                    let _ = tasks.finish_effect_fenced(
                         &self.identity.tenant,
                         &self.task_id,
+                        self.task_epoch,
                         key,
                         false,
                         Some(&json!({"error": &error})),
@@ -1113,9 +1219,10 @@ impl<'a> Broker<'a> {
                         .as_deref_mut()
                         .filter(|_| authority.require_current().is_ok()),
                 ) {
-                    let _ = tasks.finish_effect(
+                    let _ = tasks.finish_effect_fenced(
                         &self.identity.tenant,
                         &self.task_id,
+                        self.task_epoch,
                         key,
                         false,
                         Some(&json!({"error": "contract_data_classification_denied"})),
@@ -1150,19 +1257,23 @@ impl<'a> Broker<'a> {
 
         // A late failure can follow an effect that already happened. Keep its claim unfinished.
         let current = authority.require_current().is_ok();
+        let mut persistence_error = None;
         let completed = error.is_none()
             && (!matches!(tool, Tool::Command) || data["command_succeeded"] == true);
         if let (Some(key), Some(tasks)) = (
             idempotency_key.as_deref(),
             self.tasks.as_deref_mut().filter(|_| current || completed),
         ) {
-            let _ = tasks.finish_effect(
-                &self.identity.tenant,
-                &self.task_id,
-                key,
-                error.is_none(),
-                current.then_some(&data),
-            );
+            persistence_error = tasks
+                .finish_effect_fenced(
+                    &self.identity.tenant,
+                    &self.task_id,
+                    self.task_epoch,
+                    key,
+                    error.is_none(),
+                    current.then_some(&data),
+                )
+                .err();
         }
 
         let receipt_id = receipt.as_ref().map(|r| r.sandbox_id.clone());
@@ -1198,6 +1309,31 @@ impl<'a> Broker<'a> {
                 decision_id: decision.decision_id,
                 classification: classified.effective,
                 sandbox: None,
+                approval_id,
+                retryable: false,
+            };
+        }
+
+        let ownership_error = self.tasks.as_deref().and_then(|tasks| {
+            tasks
+                .require_epoch(&self.identity.tenant, &self.task_id, self.task_epoch)
+                .err()
+        });
+        if let Some(error) = persistence_error
+            .or(ownership_error)
+            .or(audit_error.clone())
+        {
+            return ToolResult {
+                invocation_id: invocation_id.into(),
+                status: crate::types::tool_status::ERROR.into(),
+                effect: call.effect,
+                data: None,
+                error: Some(format!(
+                    "action may have executed; reconciliation required: {error}"
+                )),
+                decision_id: decision.decision_id,
+                classification: classified.effective,
+                sandbox: receipt,
                 approval_id,
                 retryable: false,
             };
@@ -2093,6 +2229,20 @@ mod tests {
         let (mut env, _) = smart_env(&[ConsentAnswer::Once]);
         env.identity.expires_at = Some(crate::types::now_unix() + 2);
         let mut tasks = TaskStore::open(&env.dir).unwrap();
+        tasks
+            .checkpoint(
+                &env.identity.tenant,
+                "task-1",
+                1,
+                "running",
+                None,
+                None,
+                &env.identity.principal,
+                "testing",
+                &env.dir.display().to_string(),
+                &[],
+            )
+            .unwrap();
         let args =
             json!({"argv": ["sleep", "5"], "timeout_secs": 3, "idempotency_key": "late-command"});
         let result = {
@@ -2350,5 +2500,40 @@ mod tests {
             );
         }
         cleanup(env);
+    }
+    #[tokio::test]
+    async fn waiting_tool_admission_cancels_and_does_not_leak_slots() {
+        use jani_core::authority::AuthorityWindow;
+        use std::sync::Arc;
+        use std::time::Duration;
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = slots.clone().acquire_owned().await.unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let waiting = tokio::spawn({
+            let slots = slots.clone();
+            let cancelled = cancelled.clone();
+            async move { await_slot(slots, Some(&cancelled), AuthorityWindow::default()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiting.is_finished());
+        cancelled.store(true, Ordering::SeqCst);
+        assert!(tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .contains("cancelled"));
+        drop(held);
+        assert_eq!(slots.available_permits(), 1);
+        assert!(
+            await_slot(slots.clone(), None, AuthorityWindow::new(Some(0), None))
+                .await
+                .is_err()
+        );
+        assert_eq!(slots.available_permits(), 1);
+        let _permit = await_slot(slots.clone(), None, AuthorityWindow::default())
+            .await
+            .unwrap();
+        assert_eq!(slots.available_permits(), 0);
     }
 }

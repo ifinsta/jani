@@ -1,4 +1,5 @@
 use crate::approvals::ApprovalStore;
+use crate::async_store::AsyncTaskStore;
 use crate::broker::Broker;
 use crate::budget::{self, BudgetLedger};
 use crate::config::{self, Config, JResult, ModelChoice};
@@ -16,7 +17,7 @@ use crate::types::{
     new_id, now_unix, sha256_hex, ApprovalStatus, Classification, Effect, NetworkPolicy,
     SandboxProfile, ToolResult, WorkContract,
 };
-use jani_store::tasks::TaskStore;
+use jani_store::tasks::{TaskCheckpoint, TaskStore};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -549,6 +550,28 @@ Discovered skill names: {skills}{memory}"#,
         )
     }
 
+    fn durable_checkpoint(
+        &self,
+        cfg: &Config,
+        status: &str,
+        run_id: Option<&str>,
+        approval_id: Option<&str>,
+    ) -> TaskCheckpoint {
+        TaskCheckpoint {
+            tenant: self.identity.tenant.clone(),
+            task_id: self.task_id.clone(),
+            epoch: self.task_epoch,
+            status: status.into(),
+            run_id: run_id.map(str::to_owned),
+            approval_id: approval_id.map(str::to_owned),
+            principal: self.identity.principal.clone(),
+            purpose: cfg.purpose.clone(),
+            workspace: cfg.root.display().to_string(),
+            messages: self.checkpoint_messages(),
+            updated_at: 0,
+        }
+    }
+
     async fn run_turn_async(
         &mut self,
         cfg: &Config,
@@ -575,22 +598,16 @@ Discovered skill names: {skills}{memory}"#,
             } else {
                 "failed"
             };
-            tokio::task::block_in_place(|| {
-                if let Ok(mut tasks) = TaskStore::open(&cfg.state_dir) {
-                    let _ = tasks.checkpoint(
-                        &self.identity.tenant,
-                        &self.task_id,
-                        self.task_epoch,
+            if let Ok(tasks) = AsyncTaskStore::open(&cfg.state_dir).await {
+                let _ = tasks
+                    .checkpoint(self.durable_checkpoint(
+                        cfg,
                         status,
                         self.last_run_id.as_deref(),
                         None,
-                        &self.identity.principal,
-                        &cfg.purpose,
-                        &cfg.root.display().to_string(),
-                        &self.checkpoint_messages(),
-                    );
-                }
-            });
+                    ))
+                    .await;
+            }
         }
         result
     }
@@ -628,23 +645,14 @@ Discovered skill names: {skills}{memory}"#,
         tokio::task::block_in_place(|| {
             run_meta.record(&mut self.journal, decision::STARTED, reason::RUN_STARTED)
         })?;
-        let mut tasks = tokio::task::block_in_place(|| TaskStore::open(&cfg.state_dir))?;
+        let tasks = AsyncTaskStore::open(&cfg.state_dir).await?;
+        tasks
+            .checkpoint(self.durable_checkpoint(cfg, "running", Some(&run_id), None))
+            .await?;
+        tasks
+            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+            .await?;
         tokio::task::block_in_place(|| {
-            tasks.checkpoint(
-                &self.identity.tenant,
-                &task_id,
-                self.task_epoch,
-                "running",
-                Some(&run_id),
-                None,
-                &self.identity.principal,
-                &cfg.purpose,
-                &cfg.root.display().to_string(),
-                &self.checkpoint_messages(),
-            )
-        })?;
-        tokio::task::block_in_place(|| {
-            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
         if announce {
@@ -668,8 +676,10 @@ Discovered skill names: {skills}{memory}"#,
         let mut stalled = false;
         let mut pending_approval_id: Option<String> = None;
         for step in 0..cfg.max_steps {
+            tasks
+                .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                .await?;
             tokio::task::block_in_place(|| {
-                tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
                 ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
             })?;
             if cfg.max_steps > 8 && cfg.max_steps - step == RUNWAY_WARNING_STEPS {
@@ -709,8 +719,10 @@ Discovered skill names: {skills}{memory}"#,
                         .await
                 }
             };
+            tasks
+                .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                .await?;
             tokio::task::block_in_place(|| {
-                tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
                 ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
             })?;
             let assistant = match assistant {
@@ -749,32 +761,25 @@ Discovered skill names: {skills}{memory}"#,
                     Some(aid) => ("waiting_approval", Some(aid)),
                     None => ("completed", None),
                 };
-                tokio::task::block_in_place(|| {
-                    tasks.checkpoint(
-                        &self.identity.tenant,
-                        &task_id,
-                        self.task_epoch,
-                        cp_status,
-                        Some(&run_id),
-                        cp_approval,
-                        &self.identity.principal,
-                        &cfg.purpose,
-                        &cfg.root.display().to_string(),
-                        &self.checkpoint_messages(),
-                    )
-                })?;
+                tasks
+                    .checkpoint(self.durable_checkpoint(cfg, cp_status, Some(&run_id), cp_approval))
+                    .await?;
                 tokio::task::block_in_place(|| {
                     run_meta.record(&mut self.journal, decision::COMPLETED, reason::FINAL_ANSWER)
                 })?;
+                tasks
+                    .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                    .await?;
                 tokio::task::block_in_place(|| {
-                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
                     ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                 })?;
                 return Ok(inspected);
             }
             for call in calls {
+                tasks
+                    .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                    .await?;
                 tokio::task::block_in_place(|| {
-                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
                     ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                 })?;
                 let id = call
@@ -811,41 +816,47 @@ Discovered skill names: {skills}{memory}"#,
                             .map(|b| jani_core::types::sha256_hex(&b))
                             .unwrap_or_else(|_| jani_core::types::sha256_hex(raw.as_bytes()));
                         let invocation_id = new_id("inv");
+                        let admission = crate::broker::admit(cancelled, run_meta.authority).await;
+                        // Record cancellation or expiry through the existing run journal.
                         tokio::task::block_in_place(|| {
-                            tasks.require_epoch(
-                                &self.identity.tenant,
-                                &task_id,
-                                self.task_epoch,
-                            )?;
+                            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
+                        })?;
+                        let permit = admission?;
+                        tasks
+                            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                            .await?;
+                        tokio::task::block_in_place(|| {
                             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                         })?;
                         let task_epoch = self.task_epoch;
-                        let mut broker = Broker {
-                            cfg,
-                            policy: &self.policy,
-                            identity: &self.identity,
-                            governance: &self.governance,
-                            contract: self.contract.as_ref(),
-                            catalog,
-                            plugins: Some(&self.plugins),
-                            journal: &mut self.journal,
-                            approvals: &mut self.approvals,
-                            budget: &mut self.budget,
-                            tasks: Some(&mut tasks),
-                            task_epoch,
-                            run_id: run_id.clone(),
-                            task_id: task_id.clone(),
-                            default_profile: self.sandbox_profile,
-                            default_network: self.network,
-                            approval_ids: &self.approval_ids,
-                            consent: self.consent.as_deref(),
-                            session_exec: &mut self.session_exec,
-                            asked: &mut self.asked,
-                            cancelled,
-                        };
-                        let result = tokio::task::block_in_place(|| {
-                            broker.invoke(&invocation_id, name, &params)
-                        });
+                        let result = tokio::task::block_in_place(|| -> JResult<_> {
+                            let mut store = tasks.broker_store()?;
+                            let mut broker = Broker {
+                                cfg,
+                                policy: &self.policy,
+                                identity: &self.identity,
+                                governance: &self.governance,
+                                contract: self.contract.as_ref(),
+                                catalog,
+                                plugins: Some(&self.plugins),
+                                journal: &mut self.journal,
+                                approvals: &mut self.approvals,
+                                budget: &mut self.budget,
+                                tasks: Some(&mut store),
+                                task_epoch,
+                                run_id: run_id.clone(),
+                                task_id: task_id.clone(),
+                                default_profile: self.sandbox_profile,
+                                default_network: self.network,
+                                approval_ids: &self.approval_ids,
+                                consent: self.consent.as_deref(),
+                                session_exec: &mut self.session_exec,
+                                asked: &mut self.asked,
+                                cancelled,
+                            };
+                            Ok(broker.invoke(&invocation_id, name, &params))
+                        })?;
+                        drop(permit);
                         if result.status == crate::types::tool_status::APPROVAL_REQUIRED {
                             if let Some(aid) = result.approval_id.as_ref() {
                                 pending_approval_id = Some(aid.clone());
@@ -860,8 +871,10 @@ Discovered skill names: {skills}{memory}"#,
                         format!("invalid tool arguments: {error}")
                     )),
                 };
+                tasks
+                    .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                    .await?;
                 tokio::task::block_in_place(|| {
-                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
                     ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                 })?;
                 let seen = repeats
@@ -896,22 +909,20 @@ Discovered skill names: {skills}{memory}"#,
                     "tool_call_id": id,
                     "content": clipped(response.clone()),
                 }));
-                tokio::task::block_in_place(|| {
-                    tasks.record_step(
+                tasks
+                    .record_step(
                         &self.identity.tenant,
                         &task_id,
                         self.task_epoch,
                         step,
                         "tool_call",
-                        &json!({"tool": name, "status": response["status"]}),
+                        json!({"tool": name, "status": response["status"]}),
                     )
-                })?;
+                    .await?;
             }
-            tokio::task::block_in_place(|| {
-                tasks.checkpoint(
-                    &self.identity.tenant,
-                    &task_id,
-                    self.task_epoch,
+            tasks
+                .checkpoint(self.durable_checkpoint(
+                    cfg,
                     if pending_approval_id.is_some() {
                         "waiting_approval"
                     } else {
@@ -919,12 +930,8 @@ Discovered skill names: {skills}{memory}"#,
                     },
                     Some(&run_id),
                     pending_approval_id.as_deref(),
-                    &self.identity.principal,
-                    &cfg.purpose,
-                    &cfg.root.display().to_string(),
-                    &self.checkpoint_messages(),
-                )
-            })?;
+                ))
+                .await?;
             // The agent asked something nobody could answer yet. That ends the turn: the
             // question is its result, and the work picks up when someone answers.
             if let Some(question) = self.asked.as_ref() {
@@ -938,25 +945,16 @@ Discovered skill names: {skills}{memory}"#,
                 let inspected = self
                     .governance
                     .inspect_model_output(&text, "final-answer")?;
-                tokio::task::block_in_place(|| {
-                    tasks.checkpoint(
-                        &self.identity.tenant,
-                        &task_id,
-                        self.task_epoch,
-                        "waiting_input",
-                        Some(&run_id),
-                        None,
-                        &self.identity.principal,
-                        &cfg.purpose,
-                        &cfg.root.display().to_string(),
-                        &self.checkpoint_messages(),
-                    )
-                })?;
+                tasks
+                    .checkpoint(self.durable_checkpoint(cfg, "waiting_input", Some(&run_id), None))
+                    .await?;
                 tokio::task::block_in_place(|| {
                     run_meta.record(&mut self.journal, decision::COMPLETED, reason::NEEDS_INPUT)
                 })?;
+                tasks
+                    .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                    .await?;
                 tokio::task::block_in_place(|| {
-                    tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
                     ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
                 })?;
                 return Ok(inspected);
@@ -985,15 +983,19 @@ Discovered skill names: {skills}{memory}"#,
         self.messages.push(json!({"role": "user", "content": format!(
             "[jani runtime] {why} Tools are now unavailable. Reply with a handoff for the operator: (1) what is done and verified, naming the files you changed and the results you actually observed; (2) what is unfinished or unverified; (3) the exact next steps. Do not claim anything you did not observe."
         )}));
+        tasks
+            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+            .await?;
         tokio::task::block_in_place(|| {
-            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
         let closing = gateway
             .complete_without_tools(&self.messages, &tool_defs, &mut self.budget, cancelled)
             .await;
+        tasks
+            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+            .await?;
         tokio::task::block_in_place(|| {
-            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
         let body = match closing {
@@ -1021,8 +1023,10 @@ Discovered skill names: {skills}{memory}"#,
         // Keep the turn in the conversation as an ordinary, tool-free answer.
         self.messages
             .push(json!({"role": "assistant", "content": body}));
+        tasks
+            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+            .await?;
         tokio::task::block_in_place(|| {
-            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
         let inspected = self
@@ -1032,25 +1036,16 @@ Discovered skill names: {skills}{memory}"#,
             Some(aid) => ("waiting_approval", Some(aid)),
             None => ("paused", None),
         };
-        tokio::task::block_in_place(|| {
-            tasks.checkpoint(
-                &self.identity.tenant,
-                &task_id,
-                self.task_epoch,
-                cp_status,
-                Some(&run_id),
-                cp_approval,
-                &self.identity.principal,
-                &cfg.purpose,
-                &cfg.root.display().to_string(),
-                &self.checkpoint_messages(),
-            )
-        })?;
+        tasks
+            .checkpoint(self.durable_checkpoint(cfg, cp_status, Some(&run_id), cp_approval))
+            .await?;
         tokio::task::block_in_place(|| {
             run_meta.record(&mut self.journal, decision::COMPLETED, code)
         })?;
+        tasks
+            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+            .await?;
         tokio::task::block_in_place(|| {
-            tasks.require_epoch(&self.identity.tenant, &task_id, self.task_epoch)?;
             ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
         })?;
         Ok(format!("{banner}\n\n{inspected}"))
