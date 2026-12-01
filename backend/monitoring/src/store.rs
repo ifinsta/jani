@@ -12,6 +12,47 @@ pub fn epoch() -> i64 {
         .min(i64::MAX as u64) as i64
 }
 
+// Application observations are a separate projection of authenticated log
+// evidence, not a change to the JSMT/1 native metrics vocabulary.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EdgeObservation {
+    version: String,
+    name: String,
+    duration_ms: Option<f64>,
+    observed_at_ms: u64,
+    rejected_frames: u64,
+}
+
+fn edge_observation(log: &jani_jsmt::Log) -> Option<EdgeObservation> {
+    if log.resource.get("service.name")?.as_str() != "edge-telemetry"
+        || log.body.len() > 512
+    {
+        return None;
+    }
+    let source = log.attributes.get("jani.log.source")?;
+    if !source.starts_with("file:") && !source.starts_with("journal:") {
+        return None;
+    }
+    let item: EdgeObservation = serde_json::from_str(&log.body).ok()?;
+    if item.version != "ifinsta.telemetry/1"
+        || !matches!(
+            item.name.as_str(),
+            "http.requests.1xx" | "http.requests.2xx" | "http.requests.3xx"
+                | "http.requests.4xx" | "http.requests.5xx" | "http.requests.otherxx"
+                | "db.query.select" | "db.query.insert" | "db.query.update"
+                | "db.query.delete" | "db.query.other" | "cache.hit" | "cache.miss"
+        )
+        || item.duration_ms.is_some_and(|v| !v.is_finite() || !(0.0..=86_400_000.0).contains(&v))
+        || (item.duration_ms.is_none() && !item.name.starts_with("cache."))
+        || item.observed_at_ms > i64::MAX as u64
+        || item.rejected_frames > i64::MAX as u64
+    {
+        return None;
+    }
+    Some(item)
+}
+
 pub fn schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("
         CREATE TABLE IF NOT EXISTS metric_samples (
@@ -29,6 +70,15 @@ pub fn schema(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY(tenant,device,sequence,log_index)
         );
         CREATE INDEX IF NOT EXISTS ix_logs_service ON service_logs(tenant,device,service,received_unix);
+        CREATE TABLE IF NOT EXISTS edge_observation_samples (
+            tenant TEXT NOT NULL, device TEXT NOT NULL, sequence INTEGER NOT NULL,
+            log_index INTEGER NOT NULL, name TEXT NOT NULL, duration_ms REAL,
+            observed_at_ms INTEGER NOT NULL, rejected_frames INTEGER NOT NULL,
+            received_unix INTEGER NOT NULL,
+            PRIMARY KEY(tenant,device,sequence,log_index)
+        );
+        CREATE INDEX IF NOT EXISTS ix_edge_subject
+            ON edge_observation_samples(tenant,device,name,received_unix);
         CREATE TABLE IF NOT EXISTS coverage_latest (
             tenant TEXT NOT NULL, device TEXT NOT NULL, service TEXT NOT NULL, source TEXT NOT NULL,
             status TEXT NOT NULL, reason TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -93,6 +143,22 @@ pub fn project(tx: &Transaction<'_>, data: &Envelope) -> rusqlite::Result<()> {
                 now
             ],
         )?;
+        if let Some(item) = edge_observation(log) {
+            tx.execute(
+                "INSERT INTO edge_observation_samples VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    data.tenant_id,
+                    data.device_id,
+                    data.sequence,
+                    i as i64,
+                    item.name,
+                    item.duration_ms,
+                    item.observed_at_ms as i64,
+                    item.rejected_frames as i64,
+                    now
+                ],
+            )?;
+        }
     }
     for item in &data.coverage {
         tx.execute(
@@ -214,6 +280,10 @@ pub fn purge(conn: &Connection, days: i64) -> rusqlite::Result<()> {
         params![before],
     )?;
     conn.execute(
+        "DELETE FROM edge_observation_samples WHERE received_unix < ?1",
+        params![before],
+    )?;
+    conn.execute(
         "DELETE FROM incident_outbox WHERE created_unix < ?1",
         params![before],
     )?;
@@ -264,9 +334,26 @@ pub fn inspect(
         params![tenant],
         |r| r.get(0),
     )?;
+    // Only the authenticated tenant's accepted evidence. Do not interpret
+    // sampled datagrams as total requests or a lossless audit stream.
+    let mut stmt = conn.prepare(
+        "SELECT name, COUNT(*), AVG(duration_ms), MAX(duration_ms)
+         FROM edge_observation_samples WHERE tenant=?1 GROUP BY name ORDER BY name",
+    )?;
+    let edge = stmt
+        .query_map(params![tenant], |row| {
+            Ok(serde_json::json!({
+                "name": row.get::<_, String>(0)?,
+                "observations": row.get::<_, i64>(1)?,
+                "average_duration_ms": row.get::<_, Option<f64>>(2)?,
+                "max_duration_ms": row.get::<_, Option<f64>>(3)?
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(
         serde_json::json!({"tenant":tenant,"accepted_envelopes":count,"metric_samples":metrics,
-        "log_events":logs,"uncovered_sources":gaps,"open_incidents":open}),
+        "log_events":logs,"uncovered_sources":gaps,"open_incidents":open,
+        "edge_sampled_observations":edge}),
     )
 }
 
@@ -340,6 +427,47 @@ mod tests {
             .unwrap();
         assert_eq!(n, 2);
     }
+    #[test]
+    fn edge_projection_accepts_only_bounded_observations_and_rolls_back() {
+        let mut c = Connection::open_in_memory().unwrap();
+        schema(&c).unwrap();
+        let mut log = Log {
+            time_unix_nano: 1,
+            severity_text: "INFO".into(),
+            body: r#"{"version":"ifinsta.telemetry/1","name":"http.requests.2xx","duration_ms":5,"observed_at_ms":1,"rejected_frames":0}"#.into(),
+            resource: BTreeMap::from([("service.name".into(), "edge-telemetry".into())]),
+            attributes: BTreeMap::from([("jani.log.source".into(), "file:/var/log/edge.log".into())]),
+        };
+        assert!(edge_observation(&log).is_some());
+        let valid = log.clone();
+        log.body = log.body.replace("http.requests.2xx", "secret/path");
+        assert!(edge_observation(&log).is_none());
+        let env = Envelope {
+            version: jani_jsmt::VERSION.into(),
+            tenant_id: "tenant".into(),
+            device_id: "node".into(),
+            sequence: 1,
+            observed_at: "2026-10-25T12:00:00Z".into(),
+            metrics: vec![],
+            logs: vec![valid, log],
+            coverage: vec![],
+        };
+        {
+            let tx = c.transaction().unwrap();
+            project(&tx, &env).unwrap();
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM edge_observation_samples", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 1);
+            tx.rollback().unwrap();
+        }
+        let count: i64 = c.query_row("SELECT COUNT(*) FROM edge_observation_samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+        let tx = c.transaction().unwrap();
+        project(&tx, &env).unwrap();
+        tx.commit().unwrap();
+        let count: i64 = c.query_row("SELECT COUNT(*) FROM edge_observation_samples WHERE tenant='tenant' AND device='node'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+    }
+
     #[test]
     fn rate_limit_is_per_device_and_transactional() {
         let mut c = Connection::open_in_memory().unwrap();
