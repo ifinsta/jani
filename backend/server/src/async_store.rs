@@ -104,6 +104,41 @@ impl AsyncTaskStore {
             .await
     }
 
+    pub async fn mcp_graph(
+        &self,
+        tenant: &str,
+        task: &str,
+        epoch: u64,
+    ) -> JResult<Option<jani_store::tasks::GraphCheckpoint>> {
+        let (tenant, task) = (tenant.to_owned(), task.to_owned());
+        self.call(move |store| store.mcp_graph(&tenant, &task, epoch))
+            .await
+    }
+
+    pub async fn mcp_begin_graph(
+        &self,
+        cp: TaskCheckpoint,
+        binding: String,
+        graph: jani_store::tasks::GraphCheckpoint,
+    ) -> JResult<()> {
+        self.call(move |store| store.mcp_begin_graph(&cp, &binding, &graph))
+            .await
+    }
+
+    pub async fn mcp_graph_node(
+        &self,
+        tenant: &str,
+        task: &str,
+        epoch: u64,
+        digest: &str,
+        index: usize,
+        next: jani_store::tasks::GraphNodeState,
+    ) -> JResult<()> {
+        let (tenant, task, digest) = (tenant.to_owned(), task.to_owned(), digest.to_owned());
+        self.call(move |store| store.mcp_graph_node(&tenant, &task, epoch, &digest, index, next))
+            .await
+    }
+
     pub async fn mcp_begin_batch(
         &self,
         tenant: &str,
