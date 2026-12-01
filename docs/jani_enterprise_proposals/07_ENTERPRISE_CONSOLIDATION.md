@@ -23,14 +23,14 @@ Accounts/SIWI owns identity federation and directory lifecycle; Authority owns e
 
 | Phase | State | Deliverable | Exit evidence |
 |---|---|---|---|
-| E1 | Source change; verification pending | Reconcile capability claims and mark preview fictional | Static regression guard and browser smoke on exact revision |
-| E2 | Pending | Accounts/SIWI and Authority integration, trusted membership/group lifecycle and live read-only people UI | Real issuer login, provision/offboard/revoke, foreign tenant denial, replay/outage denial; no execution in management profile |
-| E3 | Pending | Versioned mission registry reusing contracts and assignment execution | Create/review/publish/retire, independent approval, immutable version pinned to run, unauthorized/stale revision denied, independently certified result |
+| E1 | Static tests passed; browser pending | Reconcile capability claims and mark preview fictional | Static regression guard and browser smoke on exact revision |
+| E2 | Local management verified; external federation/authority pending | Accounts/SIWI and Authority integration, trusted membership/group lifecycle and live read-only people UI | Real issuer login, provision/offboard/revoke, foreign tenant denial, replay/outage denial; no execution in management profile |
+| E3 | Registry and administration verified locally; execution binding pending | Versioned mission registry reusing contracts and assignment execution | Create/review/publish/retire, independent approval, immutable version pinned to run, unauthorized/stale revision denied, independently certified result |
 | E4 | Pending | Tenant/domain policy resolution and revision lifecycle | Concurrent tenant isolation, downgrade, stale grant, rollback and outage tests; no permissive default |
 | E5 | Pending | Hierarchical budget reservation/settlement and cost reports | Concurrent shared quotas, idempotent settlement, unknown charge reconciliation, tenant isolation; invoice reconciliation |
 | E6 | Pending | Edge/Hivewire integration and distributed fleet admission/recovery | Multiple hosts, host loss, split-brain fencing, starvation bounds, telemetry loss/recovery; no blind retries |
-| E7 | Pending | Unified audit, export, residency and retention | Scoped search, signed export integrity, deletion versus legal hold, restore and independently verified region |
-| E8 | Pending | Live enterprise UI and integrated rollout | Every journey wired to authoritative API, no synthetic production data, adversarial authorization, realistic load, recovery and independent release gate |
+| E7 | Scoped search/export and offline signing implemented; archival/residency pending | Unified audit, export, residency and retention | Scoped search, signed export integrity, deletion versus legal hold, restore and independently verified region |
+| E8 | Scoped dashboard compiles; live browser and rollout pending | Live enterprise UI and integrated rollout | Every journey wired to authoritative API, no synthetic production data, adversarial authorization, realistic load, recovery and independent release gate |
 
 ## Implementation rules
 
@@ -65,3 +65,19 @@ The dispatch audit page now supports exact task/action filtering and fresh bound
 ## Verification of the mission administration and audit increment
 
 Runpod Linux CPU (2 vCPU / 4 GiB), Rust 1.100.1, exact storage sources with a reduced jani-store workspace: all 38 storage tests passed, zero failed, zero ignored, after both mission administration and audit search updates. Expanded tests exercise owner takeover refusal, independent reviewer, revoked roles, mission history isolation, exact audit filters and injection-shaped invalid identifiers. Rust formatting applied to changed Rust files; dashboard JavaScript parsed. Cloud compilation and SIWI browser execution remain outstanding. The local role model remains authoritative for this profile; the external Authority repository describes its network control plane and signed decision tokens as not implemented. Accounts has upstream Google/Microsoft OIDC support; arbitrary enterprise federation and SCIM were not verified or implemented here.
+
+## Offline audit page attestation
+
+The independent offline `jani-issuer` tool now validates and signs bounded dispatch metadata exports with a domain-separated canonical JSON envelope. A verifier must supply an independently obtained trusted key and expected tenant/department. No runtime signing secret or implicit trust in an embedded key is introduced.
+
+```sh
+jani-issuer keygen --key-id audit-review --out audit-review.key
+jani-issuer sign-audit-page --in jani-dispatch-page.json --out signed-page.json --key audit-review.key --key-id audit-review --tenant org-a --department risk
+jani-issuer verify-audit-page --in signed-page.json --trusted-key 'audit-review:REPLACE_WITH_PUBLIC_HEX' --tenant org-a --department risk
+```
+
+The signature attests to the reviewed export payload; it cannot establish original gateway provenance, completeness, immutable storage or legal hold. The signing/verification output deliberately reports `sourceProvenanceVerified:false`. The signing key must remain on a separate trusted operator system; never deploy it into the cloud gateway. Source authentication, retention, data residency and full compliance archive remain release gates.
+
+## Pinned workspace and cloud verification
+
+Runpod Linux CPU (2 vCPU / 4 GiB). Fresh full checkout of `8448535531cde07f6ed56e9f10b3abda0e59ccd4`; pinned Rust 1.95.0 and repository lockfile. `cargo test --locked --workspace --all-targets` log completed all 28 test binaries: 680 passed, zero failed, one ignored. Includes the existing 2,000-case adversarial matrix, not 2,000 separately counted tests. Cloud check with `cargo check --manifest-path cloud/Cargo.toml --locked --all-targets` finished successfully against actual SIWI source at commit `14ec9cbdcde3c4a40f6f240065ca54a59af46d85` (build dependencies copied through authorised GitHub access, not a complete SIWI checkout). Expanded cloud test verifies exact bound identities, manager/reviewer separation, foreign/degraded denial and revoked auditor; full cloud unit suite 34 passed, zero failed, one ignored. Additional issuer test suite 2 passed, zero failed. Preview tests 4 passed; documentation check validated 63 documents and twelve contracts. Workspace and cloud formatting checks pass after formatting a pre-existing monitoring file. Full workspace result is for the preceding commit, with new issuer and cloud tests run separately after their changes. No browser E2E with real Accounts, independent cross-host rollout or production certification was performed; Accounts private checkout was not accessible directly from the pod.

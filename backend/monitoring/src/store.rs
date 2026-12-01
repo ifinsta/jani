@@ -25,9 +25,7 @@ struct EdgeObservation {
 }
 
 fn edge_observation(log: &jani_jsmt::Log) -> Option<EdgeObservation> {
-    if log.resource.get("service.name")?.as_str() != "edge-telemetry"
-        || log.body.len() > 512
-    {
+    if log.resource.get("service.name")?.as_str() != "edge-telemetry" || log.body.len() > 512 {
         return None;
     }
     let source = log.attributes.get("jani.log.source")?;
@@ -38,12 +36,23 @@ fn edge_observation(log: &jani_jsmt::Log) -> Option<EdgeObservation> {
     if item.version != "ifinsta.telemetry/1"
         || !matches!(
             item.name.as_str(),
-            "http.requests.1xx" | "http.requests.2xx" | "http.requests.3xx"
-                | "http.requests.4xx" | "http.requests.5xx" | "http.requests.otherxx"
-                | "db.query.select" | "db.query.insert" | "db.query.update"
-                | "db.query.delete" | "db.query.other" | "cache.hit" | "cache.miss"
+            "http.requests.1xx"
+                | "http.requests.2xx"
+                | "http.requests.3xx"
+                | "http.requests.4xx"
+                | "http.requests.5xx"
+                | "http.requests.otherxx"
+                | "db.query.select"
+                | "db.query.insert"
+                | "db.query.update"
+                | "db.query.delete"
+                | "db.query.other"
+                | "cache.hit"
+                | "cache.miss"
         )
-        || item.duration_ms.is_some_and(|v| !v.is_finite() || !(0.0..=86_400_000.0).contains(&v))
+        || item
+            .duration_ms
+            .is_some_and(|v| !v.is_finite() || !(0.0..=86_400_000.0).contains(&v))
         || (item.duration_ms.is_none() && !item.name.starts_with("cache."))
         || item.observed_at_ms > i64::MAX as u64
         || item.rejected_frames > i64::MAX as u64
@@ -455,11 +464,19 @@ mod tests {
         {
             let tx = c.transaction().unwrap();
             project(&tx, &env).unwrap();
-            let count: i64 = tx.query_row("SELECT COUNT(*) FROM edge_observation_samples", [], |r| r.get(0)).unwrap();
+            let count: i64 = tx
+                .query_row("SELECT COUNT(*) FROM edge_observation_samples", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
             assert_eq!(count, 1);
             tx.rollback().unwrap();
         }
-        let count: i64 = c.query_row("SELECT COUNT(*) FROM edge_observation_samples", [], |r| r.get(0)).unwrap();
+        let count: i64 = c
+            .query_row("SELECT COUNT(*) FROM edge_observation_samples", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!(count, 0);
         let tx = c.transaction().unwrap();
         project(&tx, &env).unwrap();

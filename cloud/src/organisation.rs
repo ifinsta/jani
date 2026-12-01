@@ -814,6 +814,117 @@ mod tests {
     }
 
     #[test]
+    fn mission_management_and_audit_use_live_bound_principal() {
+        use jani_store::dispatch::Role;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let dir = std::env::temp_dir().join(format!(
+            "jani-org-mission-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let scope = Scope::configure(&dir, "org-a", "risk", "https://issuer.test", "jani").unwrap();
+        let mut db = scope.open().unwrap();
+        for (subject, role) in [
+            ("manager", Role::Manager),
+            ("reviewer", Role::Reviewer),
+            ("auditor", Role::Auditor),
+            ("operator", Role::Operator),
+        ] {
+            db.enroll_identity(
+                "org-a",
+                "risk",
+                ("https://issuer.test", "jani", subject),
+                role,
+            )
+            .unwrap();
+        }
+        db.enroll_identity(
+            "org-a",
+            "sales",
+            ("https://issuer.test", "jani", "foreign"),
+            Role::Reviewer,
+        )
+        .unwrap();
+        let person = |sub: &str| Person {
+            sub: sub.into(),
+            email: Some("shared@example.test".into()),
+            email_verified: true,
+            name: None,
+            degraded: false,
+        };
+        let mut change = MissionChange {
+            mission: "verify".into(),
+            revision: 1,
+            contract_digest: "a".repeat(64),
+            action: MissionAction::Draft,
+        };
+        assert!(scope.mission_change(&person("operator"), &change).is_err());
+        scope.mission_change(&person("manager"), &change).unwrap();
+        assert_eq!(
+            scope
+                .mission_admin_list(&person("reviewer"), "", 50)
+                .unwrap()
+                .unwrap()["missionAdmin"][0]["state"],
+            "draft"
+        );
+        assert!(scope
+            .mission_admin_list(&person("operator"), "", 50)
+            .unwrap()
+            .is_none());
+        change.action = MissionAction::Publish;
+        assert!(scope.mission_change(&person("manager"), &change).is_err());
+        assert!(scope.mission_change(&person("foreign"), &change).is_err());
+        let mut degraded = person("reviewer");
+        degraded.degraded = true;
+        assert!(scope.mission_change(&degraded, &change).is_err());
+        scope.mission_change(&person("reviewer"), &change).unwrap();
+        assert_eq!(
+            scope
+                .missions(&person("operator"), "", 50)
+                .unwrap()
+                .unwrap()["missions"][0]["state"],
+            "published"
+        );
+        assert_eq!(
+            scope
+                .mission_history(&person("auditor"), 0, 50)
+                .unwrap()
+                .unwrap()["missionHistory"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(scope
+            .mission_history(&person("manager"), 0, 50)
+            .unwrap()
+            .is_none());
+        let auditor = principal_ref("https://issuer.test", "jani", "auditor").unwrap();
+        db.disable("org-a", "risk", &auditor).unwrap();
+        assert!(scope
+            .mission_history(&person("auditor"), 0, 50)
+            .unwrap()
+            .is_none());
+        change.action = MissionAction::Retire;
+        scope.mission_change(&person("manager"), &change).unwrap();
+        assert!(scope
+            .missions(&person("operator"), "", 50)
+            .unwrap()
+            .unwrap()["missions"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(serde_json::from_value::<MissionChange>(json!({"mission":"verify","revision":1,"contractDigest":"a".repeat(64),"action":"draft","tenant":"other"})).is_err());
+        assert!(serde_json::from_value::<AuditQuery>(json!({"tenant":"other"})).is_err());
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rejects_unknown_scope_in_task_query() {
         assert!(serde_json::from_value::<TaskQuery>(json!({"tenant":"other","limit":50})).is_err());
         assert!(serde_json::from_value::<TaskQuery>(json!({"department":"other"})).is_err());
