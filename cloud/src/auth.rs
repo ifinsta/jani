@@ -1,15 +1,16 @@
-//! Who is signed in. This mirrors `siwi_axum::SiwiUser` but also carries
-//! `email_verified`, which the approver list needs: an unverified email must
-//! never grant the power to approve another person's action.
+//! Jani's application-facing principal, derived from SIWI's shared extractor.
+//! SIWI owns cookie parsing, session lookup and identity verification. Jani
+//! owns application authorization; an unverified email never grants approval.
 
 use axum::{
     extract::{FromRef, FromRequestParts},
-    http::{header, request::Parts, HeaderMap, StatusCode},
+    http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use serde_json::json;
 use siwi::Siwi;
+use siwi_axum::{SiwiRejection, SiwiUser};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -19,17 +20,6 @@ pub struct Person {
     pub email_verified: bool,
     pub name: Option<String>,
     pub degraded: bool,
-}
-
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|p| p.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v.to_owned())
 }
 
 pub struct Unauthenticated(StatusCode);
@@ -53,27 +43,18 @@ where
     type Rejection = Unauthenticated;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let siwi = Arc::<Siwi>::from_ref(state);
-        let name = if siwi.config().secure_cookies() {
-            "__Host-siwi"
-        } else {
-            "siwi_session"
-        };
-        let token =
-            cookie(&parts.headers, name).ok_or(Unauthenticated(StatusCode::UNAUTHORIZED))?;
-        let state = match siwi.session(&token).await {
-            Ok(Some(s)) => s,
-            Ok(None) => return Err(Unauthenticated(StatusCode::UNAUTHORIZED)),
-            Err(_) => return Err(Unauthenticated(StatusCode::SERVICE_UNAVAILABLE)),
-        };
-        let degraded = matches!(state, siwi::SessionState::Degraded(_));
-        let record = state.record();
+        let user = SiwiUser::from_request_parts(parts, state)
+            .await
+            .map_err(|rejection| match rejection {
+                SiwiRejection::LoginRequired => Unauthenticated(StatusCode::UNAUTHORIZED),
+                _ => Unauthenticated(StatusCode::SERVICE_UNAVAILABLE),
+            })?;
         Ok(Person {
-            sub: record.sub.clone(),
-            email: record.email.clone(),
-            email_verified: record.email_verified == Some(true),
-            name: record.name.clone(),
-            degraded,
+            email_verified: user.email_verified(),
+            sub: user.sub,
+            email: user.email,
+            name: user.name,
+            degraded: user.degraded,
         })
     }
 }
