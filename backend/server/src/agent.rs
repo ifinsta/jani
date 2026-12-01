@@ -334,6 +334,9 @@ impl Session {
                 .or_else(|| cfg.task_id.clone())
                 .unwrap_or_else(|| new_id("task")),
         };
+        if tasks.is_restricted_mcp(&identity.tenant, &task_id)? {
+            return Err("MCP_RESTRICTED_RESUME_REQUIRES_RECONCILIATION".into());
+        }
         let loaded_checkpoint = match start {
             SessionStart::Fresh | SessionStart::Dispatch(_) => None,
             SessionStart::Resume(_) | SessionStart::Recover => {
@@ -466,7 +469,21 @@ Discovered skill names: {skills}{memory}"#,
             _ => {
                 let msgs = vec![system];
                 let checkpoint = crate::data::redact_checkpoint_messages(&msgs);
-                if let SessionStart::Dispatch(delivery_key) = start {
+                if cfg.mcp_agent_only {
+                    tasks.start_restricted_mcp(&TaskCheckpoint {
+                        tenant: identity.tenant.clone(),
+                        task_id: task_id.clone(),
+                        epoch: 1,
+                        status: "ready".into(),
+                        run_id: None,
+                        approval_id: None,
+                        principal: identity.principal.clone(),
+                        purpose: cfg.purpose.clone(),
+                        workspace: cfg.root.display().to_string(),
+                        messages: checkpoint,
+                        updated_at: 0,
+                    })?;
+                } else if let SessionStart::Dispatch(delivery_key) = start {
                     tasks.start_dispatch_session(
                         &identity.tenant,
                         &task_id,
@@ -805,6 +822,71 @@ Discovered skill names: {skills}{memory}"#,
                 })?;
                 return Ok(inspected);
             }
+            let mut batch = if let Some(registry) = &catalogue {
+                registry.validate_batch(&calls)?;
+                tokio::task::block_in_place(|| self.budget.reserve_tool_calls(calls.len() as u32))?;
+                let batch_digest = sha256_hex(&jani_core::crypto::canonical_json(&json!(calls))?);
+                tasks
+                    .record_step(
+                        &self.identity.tenant,
+                        &task_id,
+                        self.task_epoch,
+                        step,
+                        "mcp_batch_admitted",
+                        json!({"digest":batch_digest,"calls":calls.len()}),
+                    )
+                    .await?;
+                let started = std::time::Instant::now();
+                if let Some(sink) = events.as_mut() {
+                    for call in &calls {
+                        let name = call["function"]["name"].as_str().unwrap_or("invalid");
+                        sink(TurnEvent::ToolStarted {
+                            name: name.into(),
+                            activity: format!("calling {name}"),
+                        });
+                    }
+                }
+                let results = registry
+                    .invoke_batch(&mcp_cfg, &calls, cancelled, run_meta.authority, || {
+                        if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                            return Err("MCP_AGENT_CANCELLED".into());
+                        }
+                        if jani_core::kill::is_killed(&cfg.state_dir, &self.identity.tenant)?
+                            .is_some()
+                        {
+                            return Err("MCP_AGENT_HALTED".into());
+                        }
+                        run_meta
+                            .authority
+                            .require_current()
+                            .map_err(|e| e.to_string())?;
+                        tasks.broker_store()?.require_epoch(
+                            &self.identity.tenant,
+                            &task_id,
+                            self.task_epoch,
+                        )?;
+                        self.budget.check_deadline()
+                    })
+                    .await?;
+                let verified = results
+                    .iter()
+                    .filter(|r| r["status"] == crate::types::tool_status::OK)
+                    .count();
+                tasks
+                    .record_step(
+                        &self.identity.tenant,
+                        &task_id,
+                        self.task_epoch,
+                        step,
+                        "mcp_batch_finished",
+                        json!({"digest":batch_digest,"calls":results.len(),
+                        "verified":verified,"deniedOrUncertain":results.len()-verified}),
+                    )
+                    .await?;
+                Some((started, results.into_iter()))
+            } else {
+                None
+            };
             for call in calls {
                 tasks
                     .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
@@ -832,60 +914,53 @@ Discovered skill names: {skills}{memory}"#,
                         .unwrap_or_else(|_| format!("calling {name}")),
                     Err(_) => format!("calling {name}"),
                 };
-                if let Some(sink) = events.as_mut() {
+                if let Some(sink) = events.as_mut().filter(|_| batch.is_none()) {
                     sink(TurnEvent::ToolStarted {
                         name: name.to_string(),
                         activity: activity.clone(),
                     });
                 }
-                let started_at = std::time::Instant::now();
+                let started_at = batch
+                    .as_ref()
+                    .map_or_else(std::time::Instant::now, |(start, _)| *start);
                 let mut repeat_key = jani_core::types::sha256_hex(raw.as_bytes());
-                let mut response = match parsed {
-                    Ok(params) => {
-                        repeat_key = jani_core::crypto::canonical_json(&params)
+                let mut response = if let Some((_, results)) = batch.as_mut() {
+                    if let Ok(params) = parsed.as_ref() {
+                        repeat_key = jani_core::crypto::canonical_json(params)
                             .map(|b| jani_core::types::sha256_hex(&b))
                             .unwrap_or_else(|_| jani_core::types::sha256_hex(raw.as_bytes()));
-                        let invocation_id = new_id("inv");
-                        let admission = crate::broker::admit(cancelled, run_meta.authority).await;
-                        // Record cancellation or expiry through the existing run journal.
-                        tokio::task::block_in_place(|| {
-                            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
-                        })?;
-                        let permit = admission?;
-                        tasks
-                            .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
-                            .await?;
-                        tokio::task::block_in_place(|| {
-                            ensure_active(cancelled, &cfg.state_dir, &run_meta, &mut self.journal)
-                        })?;
-                        if let Some(registry) = &catalogue {
-                            tokio::task::block_in_place(|| self.budget.reserve_tool_call())?;
-                            let result = registry
-                                .invoke(&mcp_cfg, name, params, || {
-                                    ensure_active(
-                                        cancelled,
-                                        &cfg.state_dir,
-                                        &run_meta,
-                                        &mut self.journal,
-                                    )?;
-                                    tasks.broker_store()?.require_epoch(
-                                        &self.identity.tenant,
-                                        &task_id,
-                                        self.task_epoch,
-                                    )?;
-                                    self.budget.check_deadline()
-                                })
-                                .await;
-                            drop(permit);
-                            match result {
-                                Ok(value) => {
-                                    json!({"status":crate::types::tool_status::OK,"data":value})
-                                }
-                                Err(_) => {
-                                    json!({"status":"denied","reason":"MCP_AGENT_INVOCATION_DENIED_OR_UNCERTAIN"})
-                                }
-                            }
-                        } else {
+                    }
+                    results.next().ok_or("MCP_AGENT_BATCH_RESULT_MISSING")?
+                } else {
+                    match parsed {
+                        Ok(params) => {
+                            repeat_key = jani_core::crypto::canonical_json(&params)
+                                .map(|b| jani_core::types::sha256_hex(&b))
+                                .unwrap_or_else(|_| jani_core::types::sha256_hex(raw.as_bytes()));
+                            let invocation_id = new_id("inv");
+                            let admission =
+                                crate::broker::admit(cancelled, run_meta.authority).await;
+                            // Record cancellation or expiry through the existing run journal.
+                            tokio::task::block_in_place(|| {
+                                ensure_active(
+                                    cancelled,
+                                    &cfg.state_dir,
+                                    &run_meta,
+                                    &mut self.journal,
+                                )
+                            })?;
+                            let permit = admission?;
+                            tasks
+                                .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)
+                                .await?;
+                            tokio::task::block_in_place(|| {
+                                ensure_active(
+                                    cancelled,
+                                    &cfg.state_dir,
+                                    &run_meta,
+                                    &mut self.journal,
+                                )
+                            })?;
                             let task_epoch = self.task_epoch;
                             let result = tokio::task::block_in_place(|| -> JResult<_> {
                                 let mut store = tasks.broker_store()?;
@@ -922,13 +997,13 @@ Discovered skill names: {skills}{memory}"#,
                             }
                             json!(result)
                         }
+                        Err(error) => json!(ToolResult::denied(
+                            &new_id("inv"),
+                            Effect::Read,
+                            "no-decision",
+                            format!("invalid tool arguments: {error}")
+                        )),
                     }
-                    Err(error) => json!(ToolResult::denied(
-                        &new_id("inv"),
-                        Effect::Read,
-                        "no-decision",
-                        format!("invalid tool arguments: {error}")
-                    )),
                 };
                 tasks
                     .require_epoch(&self.identity.tenant, &task_id, self.task_epoch)

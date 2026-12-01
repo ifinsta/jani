@@ -182,18 +182,27 @@ impl BudgetLedger {
     }
 
     pub fn reserve_tool_call(&mut self) -> Result<(), String> {
+        self.reserve_tool_calls(1)
+    }
+
+    /// All-or-nothing admission of a model batch, under the durable ledger lock.
+    pub fn reserve_tool_calls(&mut self, count: u32) -> Result<(), String> {
         self.lock
             .lock()
             .map_err(|e| format!("cannot lock budget ledger: {e}"))?;
         let res = (|| {
             self.reload_locked()?;
             self.check_deadline()?;
+            let next = self
+                .tool_calls
+                .checked_add(count)
+                .ok_or("tool-call counter exhausted")?;
             if let Some(max) = self.max_tool_calls {
-                if self.tool_calls >= max {
+                if next > max {
                     return Err(format!("tool-call budget exhausted ({max})"));
                 }
             }
-            self.tool_calls += 1;
+            self.tool_calls = next;
             self.save_locked()
         })();
         let _ = self.lock.unlock();
@@ -375,6 +384,21 @@ mod tests {
             usd_per_1k_output_tokens: 1.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn batch_budget_is_atomic_and_persists_across_reopen() {
+        let dir =
+            std::env::temp_dir().join(format!("jani-budget-batch-{}", crate::process::unique_id()));
+        let mut ledger = BudgetLedger::new(&dir, "batch", &limits()).unwrap();
+        assert!(ledger.reserve_tool_calls(3).is_err());
+        assert_eq!(show(&dir, "batch").unwrap()["toolCalls"], 0);
+        ledger.reserve_tool_calls(2).unwrap();
+        drop(ledger);
+        let mut ledger = BudgetLedger::new(&dir, "batch", &limits()).unwrap();
+        assert!(ledger.reserve_tool_calls(1).is_err());
+        assert_eq!(show(&dir, "batch").unwrap()["toolCalls"], 2);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
