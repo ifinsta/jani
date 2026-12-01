@@ -1,0 +1,3915 @@
+{
+  "acceptedDifferent": 1,
+  "acceptedEquivalent": 4,
+  "cases": 434,
+  "records": [
+    {
+      "action": "remove at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /apiVersion",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_VERSION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /metadata/department",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /metadata/mission",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /metadata/owner",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "zero at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "negative at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "max at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "fraction at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "string at /metadata/revision",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /metadata/tenant",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/0/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/0/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/0/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "digest": "bf50a0662dd16455f1e7aa083bb2c45312ff151f1a6ccf1065136710dec475cc",
+        "outcome": "accepted-equivalent-representation"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/0/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/0/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "flip at /spec/acceptanceChecks/0/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_RESOURCE_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_RESOURCE_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/0/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_ACTION_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_ACTION_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/0/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/0/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "digest": "bf50a0662dd16455f1e7aa083bb2c45312ff151f1a6ccf1065136710dec475cc",
+        "outcome": "accepted-equivalent-representation"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/0/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/0/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "flip at /spec/acceptanceChecks/0/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/1/check/id",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/1/check/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "digest": "bf50a0662dd16455f1e7aa083bb2c45312ff151f1a6ccf1065136710dec475cc",
+        "outcome": "accepted-equivalent-representation"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "flip at /spec/acceptanceChecks/1/check/limit",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_RESOURCE_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_RESOURCE_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/1/check/path",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_ACTION_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_ACTION_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/1/check/pattern",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "digest": "bf50a0662dd16455f1e7aa083bb2c45312ff151f1a6ccf1065136710dec475cc",
+        "outcome": "accepted-equivalent-representation"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "flip at /spec/acceptanceChecks/1/check/timeoutSecs",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/acceptanceChecks/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "zero at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_BUDGET_UNBOUNDED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "negative at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "max at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_BUDGET_UNBOUNDED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "fraction at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "string at /spec/budget/deadlineSeconds",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "zero at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_BUDGET_UNBOUNDED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "negative at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "max at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "fraction at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "string at /spec/budget/maxToolCalls",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/capabilities/0/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/capabilities/1/capability",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/capabilities/1/when/equals",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/capabilities/1/when/parameter",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CLASSIFICATION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/classifications/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/dependencies/delegationDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/dependencies/mcpContractDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_DEPENDENCY_DIGEST_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/dependencies/policyDigest",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "digest": "b4f23f5b2f94d81e83f1cfff31fcc9b69526991e7e28ee7e3c6cd1e19d560ef0",
+        "outcome": "accepted-as-different-template"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/0/kind/options/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CONDITION_UNDECLARED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/0/kind/options/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/0/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/0/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "zero at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_LIMIT_EXPANDS_SCOPE",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "negative at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "max at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_LIMIT_EXPANDS_SCOPE",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "fraction at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "string at /spec/parameters/1/kind/max",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "zero at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_LIMIT_EXPANDS_SCOPE",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "negative at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "max at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_LIMIT_EXPANDS_SCOPE",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "fraction at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "string at /spec/parameters/1/kind/min",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/1/kind/target",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/1/kind/type",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/parameters/1/name",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "remove at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "null at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "array at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "object at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "empty at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "control at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "wildcard at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "traversal at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "space at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "long at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_IDENTITY_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "number at /spec/purpose",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /metadata",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/acceptanceChecks/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/acceptanceChecks/0/check",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/acceptanceChecks/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/acceptanceChecks/1/check",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/acceptanceChecks/1/when",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/budget",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/capabilities/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/capabilities/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/capabilities/1/when",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/dependencies",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/parameters/0",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/parameters/0/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/parameters/1",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "unknown-field at /spec/parameters/1/kind",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "duplicate-element at /spec/capabilities",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_EXACT_CAPABILITY_REQUIRED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "duplicate-element at /spec/acceptanceChecks",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MCP_WORK_ACCEPTANCE_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "duplicate-element at /spec/parameters",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_PARAMETER_INVALID",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    },
+    {
+      "action": "duplicate-element at /spec/classifications",
+      "expected": "refused; or accepted as the same template (default spelling) or as a different digest inside the restricted profile",
+      "observed": {
+        "code": "MISSION_TEMPLATE_CLASSIFICATION_UNSUPPORTED",
+        "outcome": "refused"
+      },
+      "precondition": "valid reviewed template, revision 1"
+    }
+  ],
+  "refused": 429,
+  "suite": "mission-template-mutation-sweep"
+}

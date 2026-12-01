@@ -72,6 +72,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(all('supersecret' not in x['body'] for x in env['logs']))
         # Actual mutually authenticated network socket negotiates TLS 1.3.
         ctx=ssl.create_default_context(cafile=str(self.root/'ca.crt'))
+        ctx.minimum_version=ssl.TLSVersion.TLSv1_3
         ctx.load_cert_chain(str(self.root/'device.crt'),str(self.root/'device.key'))
         with socket.create_connection(('127.0.0.1',self.srv.server_address[1]),timeout=2) as raw:
             with ctx.wrap_socket(raw,server_hostname='localhost') as sock:
@@ -99,6 +100,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(len(accepted(self.db)),2)
     def test_04_no_client_certificate_or_plaintext(self):
         ctx=ssl.create_default_context(cafile=str(self.root/'ca.crt'))
+        ctx.minimum_version=ssl.TLSVersion.TLSv1_3
         with self.assertRaises((ssl.SSLError,urllib.error.URLError,ConnectionError,OSError)):
             urllib.request.urlopen(self.base+'/v1/ingest',context=ctx,timeout=2)
         with self.assertRaises((ConnectionError,http.client.HTTPException,OSError,TimeoutError)):
@@ -112,6 +114,7 @@ class EndToEndTest(unittest.TestCase):
             with closing(sqlite3.connect(p.queue_db)) as con:
                 env=json.loads(con.execute('SELECT payload FROM pending').fetchone()[0])
             ctx=ssl.create_default_context(cafile=str(self.root/'ca.crt'))
+            ctx.minimum_version=ssl.TLSVersion.TLSv1_3
             ctx.load_cert_chain(str(self.root/'other.crt'),str(self.root/'other.key'))
             urllib.request.urlopen(urllib.request.Request(self.base+'/v1/ingest',data=canonical(env),headers={'Content-Type':'application/json'},method='POST'),context=ctx,timeout=2)
         self.assertEqual(cm.exception.code,403)

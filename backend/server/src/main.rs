@@ -330,7 +330,7 @@ fn doctor(cfg: &Config, catalog: &Catalog) -> JResult<()> {
         } else {
             "MISSING"
         },
-        cfg.api_key_source
+        cfg.credential_origin
     );
     println!(
         "Permissions: {}",

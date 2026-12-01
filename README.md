@@ -24,6 +24,7 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 | --- | --- |
 | Install the binary | [Install](#install) |
 | Try it safely in a few minutes | [Quick start](#quick-start) |
+| Look at the browser workspace first | [See it](#see-it) |
 | Understand what stops a bad edit or command | [How authority works](#how-authority-works) |
 | Review the security posture | [SECURITY.md](SECURITY.md) and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) |
 | See exactly what is tested and what is not | [VALIDATION.md](VALIDATION.md) and [docs/TESTING.md](docs/TESTING.md) |
@@ -31,6 +32,29 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 | Change the code | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | See what changed | [CHANGELOG.md](CHANGELOG.md) |
 | Browse every subsystem document | [docs/INDEX.md](docs/INDEX.md) |
+
+## See it
+
+`jani ui` opens a local browser workspace. These pictures are of a seeded, fictional project and a scripted offline model, not of live work; [`tools/ui_screenshots.py`](tools/ui_screenshots.py) regenerates them from the real binary.
+
+**Today** shows what is waiting on you, what Jani is working on and what it finished, with the record check at a glance.
+
+![Today: counts, a decision waiting for you, tasks to pick up and recent work](docs/images/ui-today.png)
+
+**Approvals happen in the conversation.** Jani wrote a file inside the folder you allowed. Running `cargo test` is different, so it stops and asks. Nothing has run until you choose, and your choice is recorded in Proof.
+
+![Work: Jani asks before running a command; Allow once, Allow for this session, Always allow, Deny](docs/images/ui-approval.png)
+
+| | |
+| --- | --- |
+| ![Work: a finished answer with a diff, in light mode](docs/images/ui-work.png) | ![Work: the same answer in dark mode](docs/images/ui-work-dark.png) |
+| ![Tasks: each task keeps its place and has a short title taken from what you asked](docs/images/ui-tasks.png) | ![Proof: a plain record of who did what, with a check that nothing was altered](docs/images/ui-proof.png) |
+
+The same workspace fits a phone-width window:
+
+<img src="docs/images/ui-phone.png" alt="The workspace in a 390 px wide window" width="300">
+
+Regenerate every image with `python tools/ui_screenshots.py` after `cargo build -p jani` and `python -m pip install -r tools/requirements-browser.txt`. It uses a throw-away repository and state directory and touches none of yours.
 
 ## What Jani is, and is not
 

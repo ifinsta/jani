@@ -32,6 +32,7 @@ use tokio::net::TcpListener;
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
+mod title;
 mod views;
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
@@ -1355,7 +1356,55 @@ fn list_tasks(cfg: &Config, query: &BTreeMap<String, String>) -> Reply {
         .map(String::as_str)
         .filter(|s| !s.is_empty());
     let tasks = store.list(&tenant, status).map_err(server_error)?;
+    let tasks = tasks
+        .into_iter()
+        .map(|t| {
+            let title = task_title(&store, &tenant, &t.task_id, t.updated_at);
+            let mut v = serde_json::to_value(&t).map_err(|e| server_error(e.to_string()))?;
+            v["title"] = title.map_or(Value::Null, Value::String);
+            Ok(v)
+        })
+        .collect::<Result<Vec<Value>, _>>()?;
     Ok((200, json!({"tenant": tenant, "tasks": tasks})))
+}
+
+/// A readable title for a task, from the first thing the person asked. The interface polls this
+/// list every few seconds, so a title is remembered for as long as the task is unchanged
+/// (`updated_at`) rather than re-reading its saved transcript each time. A task that is
+/// updated is re-derived, so `/new` followed by a different request is named for that request.
+fn task_title(
+    store: &jani_store::tasks::TaskStore,
+    tenant: &str,
+    task_id: &str,
+    updated_at: u64,
+) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    /// `(task updated_at, title)` per tenant and task.
+    type TitleCache = Mutex<HashMap<String, (u64, Option<String>)>>;
+    static CACHE: OnceLock<TitleCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = format!("{tenant}\u{1f}{task_id}");
+    if let Some((_, title)) = cache
+        .lock()
+        .ok()
+        .and_then(|c| c.get(&key).cloned())
+        .filter(|(at, _)| *at == updated_at)
+    {
+        return title;
+    }
+    let title = store
+        .first_user_text(tenant, task_id)
+        .ok()
+        .flatten()
+        .and_then(|text| title::smart_title(&text));
+    if let Ok(mut c) = cache.lock() {
+        if c.len() >= 4096 {
+            c.clear();
+        }
+        c.insert(key, (updated_at, title.clone()));
+    }
+    title
 }
 
 fn resume_session(shared: &Shared, request: &Request) -> Reply {

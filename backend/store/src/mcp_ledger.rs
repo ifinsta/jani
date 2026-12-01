@@ -289,6 +289,8 @@ mod tests {
 
     #[test]
     fn approved_reservation_is_single_use_atomic_across_concurrent_writers() {
+        let nonce_expired = crate::fresh_nonce();
+        let nonce = crate::fresh_nonce();
         let dir = crate::test_temp_dir("jani-mcp-approval-race");
         drop(Ledger::open(&dir).unwrap());
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
@@ -296,6 +298,7 @@ mod tests {
         for i in 0..8 {
             let dir = dir.clone();
             let barrier = barrier.clone();
+            let nonce = nonce.clone();
             threads.push(std::thread::spawn(move || {
                 let opened = Ledger::open(&dir);
                 let effect = format!("{i:064x}");
@@ -308,7 +311,7 @@ mod tests {
                             &effect,
                             &"a".repeat(64),
                             "tenant",
-                            "nonce",
+                            &nonce,
                             &serde_json::json!({"signed":"fixture"}),
                             now() + 60,
                         )
@@ -330,7 +333,7 @@ mod tests {
                 &"b".repeat(64),
                 &"a".repeat(64),
                 "tenant",
-                "nonce",
+                &nonce,
                 &serde_json::json!({}),
                 now() + 60
             )
@@ -341,7 +344,7 @@ mod tests {
                 &"c".repeat(64),
                 &"a".repeat(64),
                 "tenant",
-                "expired",
+                &nonce_expired,
                 &serde_json::json!({}),
                 now()
             )
