@@ -26,6 +26,10 @@ This page records what changed and what it means for compatibility. It is a deve
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
+## Unreleased: documentation accuracy
+
+- README and architecture overview now say what exists: identity assertion verification and the SIWI sign-in in the `cloud/` prototype, task checkpoints that resume a conversation, signed sidecar plugin execution, and `jani work run --watch`. They no longer claim there is no identity integration, no checkpointing and no plugin executor, and they state the real limits instead.
+
 ## Unreleased: mission templates (proposal 08, R1a)
 
 - `jani-core` gains a strict, versioned `MissionTemplate` (canonical bytes and digest, size and depth limits), deterministic per-run materialization into a `WorkContract`, and a signed mission-run binding tied to the existing MCP assignment grant. Parameters can only narrow scope. Templates are validated by the same restricted-profile check `Scope::load` uses.

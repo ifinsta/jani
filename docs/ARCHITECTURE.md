@@ -30,8 +30,10 @@ verified identity, data-governance egress control, a mediating tool broker, a
 hash-chained journal, persisted budgets, approvals and OS sandbox selection. The
 proposal review in
 [`docs/jani_enterprise_proposals/IMPLEMENTATION_REVIEW.md`](jani_enterprise_proposals/IMPLEMENTATION_REVIEW.md)
-lists what is still missing; notably there is no IdP, policy administration,
-plugin executor or Windows enterprise confinement.
+lists what is still missing; notably there is no production identity provider
+integration (the `cloud/` prototype signs in through SIWI), no policy
+administration, no WASM plugin execution (only signed sidecar plugins run, on
+Linux with bubblewrap) and no Windows enterprise confinement.
 
 ## Authority
 
