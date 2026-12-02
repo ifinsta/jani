@@ -67,9 +67,15 @@ Even a read-only native operation is governed: it passes policy and identity and
 
 The browser never offers: `mirror record`, native operations that change state (`index build`, `context pin`/`assemble`, `planner create`/`report`, `pruner run`, `checkpoint create`, `workspace snapshot`, `evidence record`), operator-only operations (`planner verify`, `workspace rollback`, `verifier run`), agent registration and alert send/claim/resolve, `lab evaluate`, `update install`, and anything that would change authority or policy.
 
+## Permission modes in the browser
+
+The composer shows the live mode as a chip. Opening it lists Manual, Edit automatically, Plan and Auto with a sentence each; choosing one switches immediately (`POST /api/mode`, loopback and token only, journaled before it applies). The palette (`/`) has the same switches. In Manual the conversation shows an **edit** card with the exact path and content summary: **Allow once**, **Allow for this session** (moves to Edit automatically) or **Deny**. In Plan, Jani ends with a plan card instead of changes.
+
+Bypass permissions appears in the picker only when `jani ui` was started with `--dangerously-bypass-permissions`. Choosing it asks first, in plain words, and a banner stays on every page while it is on, with a one-click way back to Manual. The page cannot turn Bypass on in a session that was not started with the flag, and the model cannot switch modes. The browser never binds `Shift+Tab` (it would trap keyboard focus).
+
 ## Authority is the process's authority
 
-Scopes are frozen when `jani ui` starts, exactly as in the terminal session. The page cannot grant write or command rights, change policy or widen a budget. To change authority, restart with different `--allow-write`, `--write-path`, `--allow-exec`, `--exec-program`, `--policy`, `--identity` or `--contract` flags.
+Scopes are frozen when `jani ui` starts, exactly as in the terminal session. The page cannot grant write or command rights, change policy or widen a budget; the mode picker only changes how often Jani asks within them. To change authority, restart with different `--allow-write`, `--write-path`, `--allow-exec`, `--exec-program`, `--policy`, `--identity` or `--contract` flags.
 
 ## Approvals keep separation of duties
 

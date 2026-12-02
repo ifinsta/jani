@@ -7,7 +7,7 @@ use crate::exec;
 use crate::execpolicy::{self, Basis, Verdict};
 use crate::identity::VerifiedIdentity;
 use crate::journal::{decision as journal_decision, reason, EventInput, Journal};
-use crate::permissions::{Request as PermissionRequest, Verdict as PermissionVerdict};
+use crate::permissions::{Mode, Request as PermissionRequest, Verdict as PermissionVerdict};
 use crate::plugins::{self, PluginRegistry};
 use crate::policy::{action_profile, contract_allows_action, contract_allows_write, PolicyEngine};
 use crate::skills::Catalog;
@@ -515,11 +515,11 @@ impl<'a> Broker<'a> {
                         ),
                     ));
                 };
-                let answer = consent.ask(&ConsentRequest {
-                    argv: argv.clone(),
-                    reason: reason.clone(),
-                    suggest: suggest.clone(),
-                });
+                let answer = consent.ask(&ConsentRequest::command(
+                    argv.clone(),
+                    reason.clone(),
+                    suggest.clone(),
+                ));
                 if let Err(expired) = self
                     .policy
                     .authority_window(Some(self.identity))
@@ -575,6 +575,93 @@ impl<'a> Broker<'a> {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Manual mode: put an edit to the operator and act on the answer. "Session"
+    /// switches the live mode to Edit automatically, so the next edit does not ask.
+    fn edit_consent(
+        &mut self,
+        invocation_id: &str,
+        call: &Call,
+        args: &Value,
+        decision: &mut PolicyDecision,
+    ) -> Result<(), Box<ToolResult>> {
+        let path = call
+            .resource
+            .strip_prefix("repo:")
+            .unwrap_or(&call.resource)
+            .to_string();
+        let refuse = |this: &mut Self, code: &str, reason: String| {
+            let denial = PolicyDecision {
+                decision: Decision::Deny,
+                reason_code: code.into(),
+                decision_id: decision.decision_id.clone(),
+                policy_revision: decision.policy_revision.clone(),
+                constraints: Constraints {
+                    reason: Some(reason.clone()),
+                    ..Default::default()
+                },
+            };
+            Box::new(this.deny(invocation_id, call, &denial, reason))
+        };
+        let Some(consent) = self.consent else {
+            return Err(refuse(
+                self,
+                "edit_consent_required",
+                format!(
+                    "`{path}` was not changed: Manual mode asks the operator before every edit and nobody is attached who can answer. Tell the operator; they can restart with --permission-mode acceptEdits or work in `jani ui` or the interactive terminal. Do not try another route to change the file"
+                ),
+            ));
+        };
+        let bytes = args
+            .get("content")
+            .and_then(Value::as_str)
+            .map_or(0, str::len);
+        let verb = if self.cfg.root.join(&path).exists() {
+            "overwrite"
+        } else {
+            "create"
+        };
+        let answer = consent.ask(&ConsentRequest::edit(
+            path.clone(),
+            format!("{verb} {path} ({bytes} bytes)"),
+        ));
+        if let Err(expired) = self
+            .policy
+            .authority_window(Some(self.identity))
+            .require_current()
+        {
+            return Err(refuse(self, expired.reason(), expired.to_string()));
+        }
+        match answer {
+            ConsentAnswer::Deny => {
+                if self
+                    .cancelled
+                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                {
+                    return Err(refuse(
+                        self,
+                        reason::CANCELLED_BY_OPERATOR,
+                        format!("cancelled before editing `{path}`"),
+                    ));
+                }
+                Err(refuse(
+                    self,
+                    "edit_operator_declined",
+                    format!("the operator declined the edit to `{path}`. Do not retry it or work around it; continue without it or report what you need"),
+                ))
+            }
+            ConsentAnswer::Once => {
+                decision.reason_code = "edit_operator_once".into();
+                Ok(())
+            }
+            ConsentAnswer::Session | ConsentAnswer::Always => {
+                // Edits have no saved rule; "always" means the same as "session".
+                let _ = self.cfg.permission_mode.set(Mode::AcceptEdits);
+                decision.reason_code = "edit_operator_session".into();
+                Ok(())
             }
         }
     }
@@ -786,6 +873,25 @@ impl<'a> Broker<'a> {
             }
         }
 
+        // The live permission mode. Plan is read-only for every tool, with or
+        // without settings rules, and it narrows even a signed policy.
+        let live_mode = self.cfg.live_mode();
+        if live_mode == Mode::Plan && !matches!(call.effect, Effect::Read | Effect::ModelInvoke) {
+            let decision = PolicyDecision {
+                decision: Decision::Deny,
+                reason_code: "plan_mode_read_only".into(),
+                decision_id: new_id("dec"),
+                policy_revision: self.policy.effective.revision.clone(),
+                constraints: Constraints::default(),
+            };
+            return self.deny(
+                invocation_id,
+                &call,
+                &decision,
+                "Plan mode is read-only, so nothing was changed. Write the change into your plan instead; the operator leaves Plan mode (Shift+Tab, /mode or the mode picker) when they approve it".into(),
+            );
+        }
+
         // Project permission rules are a narrowing layer. They run before the
         // signed policy so a deny is recorded with its own reason, and an ask
         // can add an approval requirement but never remove one.
@@ -794,7 +900,7 @@ impl<'a> Broker<'a> {
             let cfg = self.cfg;
             if let Some(policy) = cfg.permissions.as_ref() {
                 let verdict = match self.permission_request(tool, args) {
-                    Ok(request) => policy.check(request.as_ref(), call.effect),
+                    Ok(request) => policy.check_in_mode(request.as_ref(), call.effect, live_mode),
                     Err(error) => PermissionVerdict::Deny {
                         rule: "settings request".into(),
                         reason: format!(
@@ -859,9 +965,29 @@ impl<'a> Broker<'a> {
                 };
             }
         }
+        // Local edits follow the mode: Manual asks, Auto and Edit automatically
+        // allow inside the startup scope, Bypass has no scope. Governed runs
+        // (a signed policy is loaded) use signed approvals instead of prompts.
+        if call.action == action::REPO_WRITE
+            && decision.decision == Decision::Permit
+            && self.policy.effective.bundle.is_none()
+        {
+            match live_mode {
+                Mode::Manual => {
+                    if let Err(result) =
+                        self.edit_consent(invocation_id, &call, args, &mut decision)
+                    {
+                        return *result;
+                    }
+                }
+                Mode::Auto => decision.reason_code = "edit_auto_mode".into(),
+                Mode::Bypass => decision.reason_code = "edit_bypass_permissions".into(),
+                Mode::AcceptEdits | Mode::Plan => {}
+            }
+        }
         let mut exec_grant: Option<exec::ExecGrant> = None;
         if matches!(tool, Tool::Command)
-            && self.cfg.exec_mode == ExecMode::Smart
+            && (self.cfg.exec_mode == ExecMode::Smart || live_mode == Mode::Bypass)
             && decision.decision != Decision::Deny
         {
             match self.smart_exec(invocation_id, &call, args, &mut decision) {
@@ -1969,7 +2095,7 @@ mod tests {
     fn settings_deny_blocks_reads_and_is_audited() {
         let mut env = TestEnv::new(None, &EffectiveLimits::default(), false);
         env.cfg.permissions = Some(permission_policy(
-            crate::permissions::Mode::Default,
+            crate::permissions::Mode::Manual,
             &[],
             &[],
             &["Read(./src/one.txt)"],
@@ -1995,7 +2121,7 @@ mod tests {
         let mut env = TestEnv::new(None, &EffectiveLimits::default(), false);
         env.cfg.allow_exec = true;
         env.cfg.permissions = Some(permission_policy(
-            crate::permissions::Mode::Default,
+            crate::permissions::Mode::Manual,
             &["Bash(cargo test *)"],
             &[],
             &[],
@@ -2019,7 +2145,7 @@ mod tests {
         let mut env = TestEnv::new(None, &EffectiveLimits::default(), false);
         env.cfg.allow_exec = false;
         env.cfg.permissions = Some(permission_policy(
-            crate::permissions::Mode::Default,
+            crate::permissions::Mode::Manual,
             &["Bash(cargo test *)"],
             &[],
             &[],
@@ -2045,7 +2171,7 @@ mod tests {
     fn settings_ask_forces_an_external_approval() {
         let mut env = TestEnv::new(None, &EffectiveLimits::default(), false);
         env.cfg.permissions = Some(permission_policy(
-            crate::permissions::Mode::Default,
+            crate::permissions::Mode::Manual,
             &[],
             &["Write(./src/**)"],
             &[],
@@ -2070,11 +2196,9 @@ mod tests {
     fn plan_mode_blocks_writes_and_commands() {
         let mut env = TestEnv::new(None, &EffectiveLimits::default(), false);
         env.cfg.allow_exec = true;
-        env.cfg.permissions = Some(permission_policy(
+        env.cfg.permission_mode = std::sync::Arc::new(crate::permissions::ModeCell::new(
             crate::permissions::Mode::Plan,
-            &[],
-            &[],
-            &[],
+            false,
         ));
         let write = {
             let mut broker = env.broker();
@@ -2089,7 +2213,7 @@ mod tests {
             .error
             .as_deref()
             .unwrap()
-            .contains("plan mode is read-only"));
+            .contains("Plan mode is read-only"));
         let command = {
             let mut broker = env.broker();
             broker.invoke(
@@ -2103,7 +2227,7 @@ mod tests {
             .error
             .as_deref()
             .unwrap()
-            .contains("plan mode is read-only"));
+            .contains("Plan mode is read-only"));
         let read = {
             let mut broker = env.broker();
             broker.invoke("inv-3", "read", &json!({"path": "src/one.txt"}))
@@ -2557,5 +2681,223 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(slots.available_permits(), 0);
+    }
+
+    // ---- permission modes ---------------------------------------------------
+
+    #[cfg(unix)]
+    fn mode_env(
+        mode: crate::permissions::Mode,
+        answers: &[ConsentAnswer],
+    ) -> (TestEnv, Arc<Mutex<Vec<Vec<String>>>>) {
+        use crate::permissions::{Mode, ModeCell};
+        let (mut env, asked) = smart_env(answers);
+        env.cfg.permission_mode = Arc::new(ModeCell::new(mode, mode == Mode::Bypass));
+        (env, asked)
+    }
+
+    #[cfg(unix)]
+    fn write_file(broker: &mut Broker<'_>, id: &str, path: &str) -> ToolResult {
+        broker.invoke(id, "write", &json!({"path": path, "content": "x"}))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manual_mode_asks_before_an_edit_and_writes_only_after_the_answer() {
+        use crate::permissions::Mode;
+        let (mut env, asked) = mode_env(Mode::Manual, &[ConsentAnswer::Once]);
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-1", "src/new.txt");
+            assert_eq!(result.status, "ok", "{:?}", result.error);
+        }
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![vec!["src/new.txt".to_string()]]
+        );
+        assert!(env.dir.join("src/new.txt").exists());
+        assert!(events(&env.dir)
+            .iter()
+            .any(|e| e.action == action::REPO_WRITE && e.reason_code == "edit_operator_once"));
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manual_mode_declined_edit_changes_nothing_and_says_not_to_retry() {
+        use crate::permissions::Mode;
+        let (mut env, _) = mode_env(Mode::Manual, &[ConsentAnswer::Deny]);
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-1", "src/new.txt");
+            assert_eq!(result.status, "denied");
+            let error = result.error.unwrap();
+            assert!(error.contains("declined"), "{error}");
+            assert!(error.contains("Do not retry"), "{error}");
+        }
+        assert!(!env.dir.join("src/new.txt").exists());
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn answering_session_to_an_edit_switches_to_edit_automatically() {
+        use crate::permissions::Mode;
+        let (mut env, asked) = mode_env(Mode::Manual, &[ConsentAnswer::Session]);
+        {
+            let mut broker = env.broker();
+            assert_eq!(write_file(&mut broker, "inv-1", "src/a.txt").status, "ok");
+            assert_eq!(write_file(&mut broker, "inv-2", "src/b.txt").status, "ok");
+        }
+        assert_eq!(asked.lock().unwrap().len(), 1, "only the first edit asks");
+        assert_eq!(env.cfg.live_mode(), Mode::AcceptEdits);
+        assert!(env.dir.join("src/b.txt").exists());
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manual_mode_with_nobody_to_ask_refuses_the_edit() {
+        use crate::permissions::Mode;
+        let (mut env, _) = mode_env(Mode::Manual, &[]);
+        env.consent = None;
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-1", "src/new.txt");
+            assert_eq!(result.status, "denied");
+            let error = result.error.unwrap();
+            assert!(error.contains("Manual mode asks"), "{error}");
+            assert!(error.contains("--permission-mode acceptEdits"), "{error}");
+        }
+        assert!(!env.dir.join("src/new.txt").exists());
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_automatically_and_auto_modes_do_not_ask_but_keep_the_write_scope() {
+        use crate::permissions::Mode;
+        for mode in [Mode::AcceptEdits, Mode::Auto] {
+            let (mut env, asked) = mode_env(mode, &[]);
+            {
+                let mut broker = env.broker();
+                assert_eq!(write_file(&mut broker, "inv-1", "src/ok.txt").status, "ok");
+                let outside = write_file(&mut broker, "inv-2", "elsewhere.txt");
+                assert_eq!(outside.status, "denied", "{mode:?}");
+            }
+            assert!(asked.lock().unwrap().is_empty(), "{mode:?} must not ask");
+            assert!(!env.dir.join("elsewhere.txt").exists());
+            cleanup(env);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plan_mode_refuses_edits_without_asking_even_when_someone_could_answer() {
+        use crate::permissions::Mode;
+        let (mut env, asked) = mode_env(Mode::Plan, &[ConsentAnswer::Once]);
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-1", "src/new.txt");
+            assert_eq!(result.status, "denied");
+            assert!(result.error.unwrap().contains("Plan mode is read-only"));
+            let command = command(&mut broker, "inv-2", &["ls", "src"]);
+            assert_eq!(command.status, "denied", "Plan runs no commands");
+        }
+        assert!(asked.lock().unwrap().is_empty());
+        assert!(!env.dir.join("src/new.txt").exists());
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bypass_lifts_the_startup_scope_and_leaving_it_puts_the_ceilings_back() {
+        use crate::permissions::Mode;
+        let (mut env, asked) = mode_env(Mode::Bypass, &[]);
+        env.cfg.allow_write = false;
+        env.cfg.write_paths = Vec::new();
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-1", "src/free.txt");
+            assert_eq!(result.status, "ok", "{:?}", result.error);
+        }
+        assert!(env.dir.join("src/free.txt").exists());
+        assert!(asked.lock().unwrap().is_empty(), "Bypass never asks");
+        // The ceilings were never edited, only ignored, so they return with the mode.
+        env.cfg.permission_mode.set(Mode::Manual).unwrap();
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-2", "src/again.txt");
+            assert_eq!(result.status, "denied");
+        }
+        assert!(!env.dir.join("src/again.txt").exists());
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bypass_runs_unclassified_commands_with_no_exec_grant_and_journals_why() {
+        use crate::permissions::Mode;
+        let (mut env, asked) = mode_env(Mode::Bypass, &[]);
+        env.cfg.exec_mode = ExecMode::Off;
+        env.cfg.allow_exec = false;
+        {
+            let mut broker = env.broker();
+            let result = command(&mut broker, "inv-1", &["touch", "src/made.txt"]);
+            assert_eq!(result.status, "ok", "{:?}", result.error);
+        }
+        assert!(env.dir.join("src/made.txt").exists());
+        assert!(asked.lock().unwrap().is_empty());
+        assert!(permit_reasons(&env.dir)
+            .iter()
+            .any(|r| r == "permit:exec_bypass_permissions"));
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bypass_does_not_override_the_hard_deny_list_or_settings_deny_rules() {
+        use crate::permissions::Mode;
+        let (mut env, _) = mode_env(Mode::Bypass, &[]);
+        env.cfg.permissions = Some(permission_policy(
+            Mode::Manual,
+            &[],
+            &[],
+            &["Bash(touch *)", "Write(./src/secret/**)"],
+        ));
+        std::fs::create_dir_all(env.dir.join("src/secret")).unwrap();
+        {
+            let mut broker = env.broker();
+            let sudo = command(&mut broker, "inv-1", &["sudo", "true"]);
+            assert_eq!(sudo.status, "denied");
+            let denied = command(&mut broker, "inv-2", &["touch", "src/made.txt"]);
+            assert_eq!(denied.status, "denied", "{:?}", denied.error);
+            let write = write_file(&mut broker, "inv-3", "src/secret/x.txt");
+            assert_eq!(write.status, "denied", "{:?}", write.error);
+        }
+        assert!(!env.dir.join("src/made.txt").exists());
+        assert!(!env.dir.join("src/secret/x.txt").exists());
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auto_mode_blocks_unclassified_commands_without_asking() {
+        use crate::permissions::Mode;
+        let (mut env, asked) = mode_env(Mode::Auto, &[ConsentAnswer::Once]);
+        {
+            let mut broker = env.broker();
+            assert_eq!(
+                command(&mut broker, "inv-1", &["ls", "src"]).status,
+                "ok",
+                "inspection still runs"
+            );
+            let blocked = command(&mut broker, "inv-2", &["touch", "src/made.txt"]);
+            assert_eq!(blocked.status, "denied");
+            assert!(blocked.error.unwrap().contains("Auto mode"));
+        }
+        assert!(asked.lock().unwrap().is_empty(), "Auto must not ask");
+        assert!(!env.dir.join("src/made.txt").exists());
+        cleanup(env);
     }
 }

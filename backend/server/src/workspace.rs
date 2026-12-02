@@ -133,19 +133,14 @@ impl<'a> Workspace<'a> {
     }
 
     pub fn write(&self, name: &str, text: &str) -> JResult<String> {
-        if !self.cfg.allow_write {
+        if !self.cfg.writes_enabled() {
             return Err(crate::config::Config::WRITE_DISABLED_MESSAGE.into());
         }
         if text.len() as u64 > MAX_FILE_BYTES {
             return Err("write exceeds 180 KB limit".into());
         }
         let rel = Path::new(name);
-        if !self
-            .cfg
-            .write_paths
-            .iter()
-            .any(|scope| rel.starts_with(scope))
-        {
+        if !self.cfg.write_scope_allows(rel) {
             return Err(self.cfg.write_scope_denial(name));
         }
         let target = self.target(name, false)?;
@@ -223,7 +218,7 @@ mod tests {
         let mut cfg = test_config(root.clone());
         cfg.permissions = Some(
             crate::permissions::Policy::compile(
-                crate::permissions::Mode::Default,
+                crate::permissions::Mode::Manual,
                 &[],
                 &[],
                 &["Read(./src/private/**)".into()],

@@ -8,36 +8,218 @@
 use crate::schema::{glob_match, glob_match_command};
 use crate::types::Effect;
 
+/// How much the operator is asked, never how much is allowed.
+///
+/// A mode decides whether Jani stops to ask before an edit or a command. It
+/// cannot widen the ceilings fixed at startup (`--allow-write`, `--write-path`,
+/// `--exec`), a signed policy or a work contract. The one deliberate exception
+/// is [`Mode::Bypass`], which exists only when the operator typed
+/// `--dangerously-bypass-permissions` on the command line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
+    /// Ask before edits and before most commands ("Manual").
     #[default]
-    Default,
+    Manual,
+    /// Edit and delete files inside the write scope without asking ("Edit automatically").
     AcceptEdits,
+    /// Read-only: explore and present a plan, change nothing.
     Plan,
+    /// Run what deterministic rules classify as lower-risk, block the rest, rarely ask.
+    Auto,
+    /// No prompts and no startup ceilings; explicit denials and audit remain.
+    Bypass,
 }
 
 impl Mode {
+    /// Every mode, in the order Shift+Tab and the pickers cycle through them.
+    pub const ALL: [Mode; 5] = [
+        Mode::Manual,
+        Mode::AcceptEdits,
+        Mode::Plan,
+        Mode::Auto,
+        Mode::Bypass,
+    ];
+
+    /// Parse a settings or environment value. `bypassPermissions` is refused here:
+    /// it can only be enabled by `--dangerously-bypass-permissions`.
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "default" => Ok(Self::Default),
-            "acceptEdits" => Ok(Self::AcceptEdits),
-            "plan" => Ok(Self::Plan),
-            "bypassPermissions" => Err(
-                "permissions.defaultMode 'bypassPermissions' is refused: Jani never bypasses policy"
+        match Self::parse_any(value)? {
+            Self::Bypass => Err(
+                "permission mode 'bypassPermissions' cannot come from settings or the environment; it is enabled only by --dangerously-bypass-permissions on the command line"
                     .into(),
             ),
+            mode => Ok(mode),
+        }
+    }
+
+    /// Parse a mode name including `bypassPermissions` (the caller must still
+    /// require the explicit command-line acknowledgement).
+    pub fn parse_any(value: &str) -> Result<Self, String> {
+        match value {
+            "default" | "manual" => Ok(Self::Manual),
+            "acceptEdits" => Ok(Self::AcceptEdits),
+            "plan" => Ok(Self::Plan),
+            "auto" => Ok(Self::Auto),
+            "bypassPermissions" => Ok(Self::Bypass),
             other => Err(format!(
-                "unknown permissions.defaultMode '{other}'; use default, acceptEdits or plan"
+                "unknown permission mode '{other}'; use manual, acceptEdits, plan or auto"
             )),
         }
     }
 
+    /// Parse what a person types for `/mode` or picks in a menu: the stable
+    /// identifiers plus the names shown in the interface, any case.
+    pub fn from_input(value: &str) -> Result<Self, String> {
+        let key: String = value
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match key.as_str() {
+            "manual" | "default" | "ask" => Ok(Self::Manual),
+            "acceptedits" | "edit" | "edits" | "editautomatically" => Ok(Self::AcceptEdits),
+            "plan" => Ok(Self::Plan),
+            "auto" => Ok(Self::Auto),
+            "bypass" | "bypasspermissions" | "bypassallpermissions" => Ok(Self::Bypass),
+            _ => Err(format!(
+                "unknown mode '{}'; use manual, edit, plan, auto or bypass",
+                value.trim()
+            )),
+        }
+    }
+
+    /// The stable identifier used by flags, settings and the web API.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Default => "default",
+            Self::Manual => "default",
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
+            Self::Auto => "auto",
+            Self::Bypass => "bypassPermissions",
         }
+    }
+
+    /// The name people see.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::AcceptEdits => "Edit automatically",
+            Self::Plan => "Plan",
+            Self::Auto => "Auto",
+            Self::Bypass => "Bypass permissions",
+        }
+    }
+
+    /// One line saying what the mode does, for pickers and `/mode`.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Manual => "Jani will ask before edits and most commands",
+            Self::AcceptEdits => "Jani will edit and delete project files without asking",
+            Self::Plan => "Jani will explore the code and present a plan before editing",
+            Self::Auto => {
+                "Jani will run actions it judges lower-risk, block the rest, and rarely ask"
+            }
+            Self::Bypass => {
+                "Jani will not ask, and the startup limits on edits and commands are lifted"
+            }
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Manual => 0,
+            Self::AcceptEdits => 1,
+            Self::Plan => 2,
+            Self::Auto => 3,
+            Self::Bypass => 4,
+        }
+    }
+
+    fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::AcceptEdits,
+            2 => Self::Plan,
+            3 => Self::Auto,
+            4 => Self::Bypass,
+            _ => Self::Manual,
+        }
+    }
+}
+
+/// The live permission mode, shared by the broker and every interface.
+///
+/// Only the person at the keyboard or the token-protected workspace may call
+/// [`ModeCell::set`]; the model has no tool that reaches it. Bypass is selectable
+/// only when the process was started with the explicit bypass flag, so a running
+/// session can never move itself into it.
+#[derive(Debug)]
+pub struct ModeCell {
+    current: std::sync::atomic::AtomicU8,
+    bypass_available: bool,
+}
+
+impl ModeCell {
+    pub fn new(initial: Mode, bypass_available: bool) -> Self {
+        let initial = if initial == Mode::Bypass && !bypass_available {
+            Mode::Manual
+        } else {
+            initial
+        };
+        Self {
+            current: std::sync::atomic::AtomicU8::new(initial.code()),
+            bypass_available,
+        }
+    }
+
+    pub fn get(&self) -> Mode {
+        Mode::from_code(self.current.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    pub fn bypass_available(&self) -> bool {
+        self.bypass_available
+    }
+
+    /// The modes this process may switch between.
+    pub fn available(&self) -> Vec<Mode> {
+        Mode::ALL
+            .into_iter()
+            .filter(|mode| *mode != Mode::Bypass || self.bypass_available)
+            .collect()
+    }
+
+    pub fn set(&self, mode: Mode) -> Result<(), String> {
+        if mode == Mode::Bypass && !self.bypass_available {
+            return Err(
+                "Bypass permissions is not enabled for this session; restart Jani with --dangerously-bypass-permissions to allow it"
+                    .into(),
+            );
+        }
+        self.current
+            .store(mode.code(), std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The mode Shift+Tab would move to, without moving.
+    pub fn peek_next(&self, forward: bool) -> Mode {
+        let modes = self.available();
+        let at = modes
+            .iter()
+            .position(|mode| *mode == self.get())
+            .unwrap_or(0);
+        if forward {
+            modes[(at + 1) % modes.len()]
+        } else {
+            modes[(at + modes.len() - 1) % modes.len()]
+        }
+    }
+
+    /// Move to the next (or previous) available mode and return it.
+    pub fn cycle(&self, forward: bool) -> Mode {
+        let next = self.peek_next(forward);
+        self.current
+            .store(next.code(), std::sync::atomic::Ordering::SeqCst);
+        next
     }
 }
 
@@ -147,6 +329,17 @@ impl Policy {
     }
 
     pub fn check(&self, request: Option<&Request<'_>>, effect: Effect) -> Verdict {
+        self.check_in_mode(request, effect, self.mode)
+    }
+
+    /// Decide one call under the live `mode`. `deny` rules apply in every mode,
+    /// Bypass included: they are the operator's own explicit refusals.
+    pub fn check_in_mode(
+        &self,
+        request: Option<&Request<'_>>,
+        effect: Effect,
+        mode: Mode,
+    ) -> Verdict {
         if let Some(request) = request {
             if let Some(rule) = self
                 .deny
@@ -160,7 +353,7 @@ impl Policy {
             }
         }
 
-        if self.mode == Mode::Plan && !matches!(effect, Effect::Read | Effect::ModelInvoke) {
+        if mode == Mode::Plan && !matches!(effect, Effect::Read | Effect::ModelInvoke) {
             return Verdict::Deny {
                 rule: "defaultMode:plan".into(),
                 reason: "plan mode is read-only; mutating actions are disabled".into(),
@@ -170,6 +363,11 @@ impl Policy {
         let Some(request) = request else {
             return Verdict::Unrestricted;
         };
+
+        // Bypass skips the narrowing `ask` and `allow` rules; `deny` already ran.
+        if mode == Mode::Bypass {
+            return Verdict::Unrestricted;
+        }
 
         if let Some(rule) = self
             .ask
@@ -476,7 +674,7 @@ mod tests {
     #[test]
     fn deny_wins_over_ask_and_allow() {
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &["Read(./src/**)"],
             &["Read(./src/private/**)"],
             &["Read(./src/private/key.txt)"],
@@ -497,7 +695,7 @@ mod tests {
 
     #[test]
     fn allow_is_a_per_category_allowlist() {
-        let policy = policy(Mode::Default, &["Bash(cargo test *)"], &[], &[]);
+        let policy = policy(Mode::Manual, &["Bash(cargo test *)"], &[], &[]);
         assert_eq!(
             policy.check(Some(&command("cargo test --workspace")), Effect::Control),
             Verdict::Allow
@@ -549,7 +747,7 @@ mod tests {
 
     #[test]
     fn deny_reads_cover_directories_and_subtrees() {
-        let policy = policy(Mode::Default, &[], &[], &["Read(./secrets)"]);
+        let policy = policy(Mode::Manual, &[], &[], &["Read(./secrets)"]);
         assert!(matches!(
             policy.check(Some(&read("secrets")), Effect::Read),
             Verdict::Deny { .. }
@@ -575,7 +773,7 @@ mod tests {
     #[test]
     fn repeated_separators_and_dot_components_cannot_bypass_path_rules() {
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &[],
             &[],
             &["Read(./secrets/./**)", "Write(./secrets/./**)"],
@@ -624,7 +822,7 @@ mod tests {
 
     #[test]
     fn empty_and_dot_root_listings_match_a_worktree_wide_deny() {
-        let policy = policy(Mode::Default, &[], &[], &["Read(./**)"]);
+        let policy = policy(Mode::Manual, &[], &[], &["Read(./**)"]);
         for path in ["", ".", "./", ".//./", r".\"] {
             assert_eq!(normalize_path(path), ".");
             let listing = Request::Read {
@@ -648,7 +846,7 @@ mod tests {
             "Read(./secrets/**)",
             "Read(./secrets)",
         ] {
-            let policy = policy(Mode::Default, &["Read(./**)"], &[], &[deny]);
+            let policy = policy(Mode::Manual, &["Read(./**)"], &[], &[deny]);
             for path in ["", ".", "./"] {
                 let listing = Request::Read {
                     path,
@@ -672,7 +870,7 @@ mod tests {
         );
         assert_eq!(normalize_path(r".\SÉCRETS\\.\KÉY.TXT"), "sécrets/kéy.txt");
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &["Read(./SRC/**)", "Write(./SRC/**)"],
             &["Read(./SRC/PRIVATE/**)"],
             &[
@@ -720,7 +918,7 @@ mod tests {
         assert!(command_matches("echo *?", "echo origin/main?"));
         assert!(!command_matches("echo *?", "echo origin/mainx"));
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &["Bash(git *)"],
             &["Bash(git * --force-with-lease)"],
             &["Bash(git * --force)"],
@@ -748,7 +946,7 @@ mod tests {
     #[test]
     fn adversarial_argv_option_matrix() {
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &["Bash(git *)"],
             &["Bash(git * --force-with-lease)"],
             &["Bash(git * --force)"],
@@ -780,7 +978,7 @@ mod tests {
     #[test]
     fn argv_boundaries_and_restrictive_option_matching() {
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &["Bash(git *)", "Bash(echo hello world)"],
             &["Bash(git * --force-with-lease)"],
             &["Bash(git * --force)"],
@@ -824,7 +1022,7 @@ mod tests {
             assert!(!command_matches(pattern, "cargo test-other"));
         }
         let policy = policy(
-            Mode::Default,
+            Mode::Manual,
             &["Bash(cargo test:*)", "Bash(git status *)"],
             &[],
             &[],
@@ -851,21 +1049,21 @@ mod tests {
     fn malformed_and_bypass_rules_fail_closed() {
         assert!(Mode::parse("bypassPermissions")
             .unwrap_err()
-            .contains("never bypasses"));
-        assert!(Policy::compile(Mode::Default, &["Read(./.env".into()], &[], &[]).is_err());
-        assert!(Policy::compile(Mode::Default, &["Fetch(https://x)".into()], &[], &[]).is_err());
-        assert!(Policy::compile(Mode::Default, &["Read(/etc/passwd)".into()], &[], &[]).is_err());
-        assert!(Policy::compile(Mode::Default, &["Read(./../outside)".into()], &[], &[]).is_err());
-        assert!(Policy::compile(Mode::Default, &["Bash()".into()], &[], &[]).is_err());
+            .contains("--dangerously-bypass-permissions"));
+        assert!(Policy::compile(Mode::Manual, &["Read(./.env".into()], &[], &[]).is_err());
+        assert!(Policy::compile(Mode::Manual, &["Fetch(https://x)".into()], &[], &[]).is_err());
+        assert!(Policy::compile(Mode::Manual, &["Read(/etc/passwd)".into()], &[], &[]).is_err());
+        assert!(Policy::compile(Mode::Manual, &["Read(./../outside)".into()], &[], &[]).is_err());
+        assert!(Policy::compile(Mode::Manual, &["Bash()".into()], &[], &[]).is_err());
     }
 
     #[test]
     fn write_intent_distinguishes_settings_from_denials() {
         assert!(policy(Mode::AcceptEdits, &[], &[], &[]).requests_write());
-        assert!(policy(Mode::Default, &["Write(./src/**)"], &[], &[]).requests_write());
-        assert!(policy(Mode::Default, &[], &["Edit(./src/**)"], &[]).requests_write());
-        assert!(!policy(Mode::Default, &[], &[], &["Write(./src/**)"]).requests_write());
-        assert!(!policy(Mode::Default, &["Read(./src/**)"], &[], &[]).requests_write());
+        assert!(policy(Mode::Manual, &["Write(./src/**)"], &[], &[]).requests_write());
+        assert!(policy(Mode::Manual, &[], &["Edit(./src/**)"], &[]).requests_write());
+        assert!(!policy(Mode::Manual, &[], &[], &["Write(./src/**)"]).requests_write());
+        assert!(!policy(Mode::Manual, &["Read(./src/**)"], &[], &[]).requests_write());
         assert!(!policy(Mode::Plan, &[], &[], &[]).requests_write());
     }
 
@@ -880,7 +1078,7 @@ mod tests {
 
     #[test]
     fn directory_listing_does_not_inherit_allow_from_child_and_wildcard_prefix_respects_glob() {
-        let policy = policy(Mode::Default, &["Read(./src/main.rs)"], &[], &[]);
+        let policy = policy(Mode::Manual, &["Read(./src/main.rs)"], &[], &[]);
         let listing = Request::Read {
             path: "src",
             directory: true,
@@ -894,5 +1092,88 @@ mod tests {
             "git * status *",
             "git -c foo status --short"
         ));
+    }
+
+    // ---- the live mode cell -------------------------------------------------
+
+    #[test]
+    fn a_session_without_the_bypass_flag_can_never_enter_bypass() {
+        let cell = ModeCell::new(Mode::Manual, false);
+        let error = cell.set(Mode::Bypass).unwrap_err();
+        assert!(
+            error.contains("--dangerously-bypass-permissions"),
+            "{error}"
+        );
+        assert_eq!(cell.get(), Mode::Manual);
+        assert!(!cell.available().contains(&Mode::Bypass));
+        // A full lap of Shift+Tab never lands on Bypass either.
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(cell.cycle(true));
+        }
+        assert!(!seen.contains(&Mode::Bypass), "{seen:?}");
+        // Even constructing it in Bypass falls back, so a bug upstream cannot start there.
+        assert_eq!(ModeCell::new(Mode::Bypass, false).get(), Mode::Manual);
+    }
+
+    #[test]
+    fn with_the_bypass_flag_the_cycle_visits_every_mode_and_wraps() {
+        let cell = ModeCell::new(Mode::Manual, true);
+        let order: Vec<Mode> = (0..5).map(|_| cell.cycle(true)).collect();
+        assert_eq!(
+            order,
+            vec![
+                Mode::AcceptEdits,
+                Mode::Plan,
+                Mode::Auto,
+                Mode::Bypass,
+                Mode::Manual
+            ]
+        );
+        assert_eq!(cell.cycle(false), Mode::Bypass, "backwards wraps");
+        assert_eq!(cell.peek_next(true), Mode::Manual, "peeking does not move");
+        assert_eq!(cell.get(), Mode::Bypass);
+    }
+
+    #[test]
+    fn settings_and_environment_names_cannot_select_bypass_but_the_flag_parser_can_name_it() {
+        for name in ["default", "manual", "acceptEdits", "plan", "auto"] {
+            assert!(Mode::parse(name).is_ok(), "{name}");
+        }
+        assert!(Mode::parse("bypassPermissions").is_err());
+        assert_eq!(Mode::parse_any("bypassPermissions"), Ok(Mode::Bypass));
+        assert!(Mode::parse("yolo").is_err());
+        // What people type for /mode.
+        assert_eq!(
+            Mode::from_input("Edit automatically"),
+            Ok(Mode::AcceptEdits)
+        );
+        assert_eq!(Mode::from_input("  PLAN "), Ok(Mode::Plan));
+        assert_eq!(Mode::from_input("bypass"), Ok(Mode::Bypass));
+        assert!(Mode::from_input("everything").is_err());
+        for mode in Mode::ALL {
+            assert_eq!(Mode::parse_any(mode.as_str()), Ok(mode), "round trip");
+        }
+    }
+
+    #[test]
+    fn bypass_skips_ask_and_allow_narrowing_but_never_deny() {
+        let policy = policy(
+            Mode::Manual,
+            &["Read(./src/**)"],
+            &["Write(./src/**)"],
+            &["Write(./src/locked/**)"],
+        );
+        let ask = policy.check_in_mode(Some(&write("src/a.rs")), Effect::LocalWrite, Mode::Manual);
+        assert!(matches!(ask, Verdict::Ask { .. }), "{ask:?}");
+        let bypass =
+            policy.check_in_mode(Some(&write("src/a.rs")), Effect::LocalWrite, Mode::Bypass);
+        assert_eq!(bypass, Verdict::Unrestricted);
+        let locked = policy.check_in_mode(
+            Some(&write("src/locked/a.rs")),
+            Effect::LocalWrite,
+            Mode::Bypass,
+        );
+        assert!(matches!(locked, Verdict::Deny { .. }), "{locked:?}");
     }
 }

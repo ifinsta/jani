@@ -537,7 +537,7 @@ mod tests {
         );
 
         let deny = jani_core::permissions::Policy::compile(
-            jani_core::permissions::Mode::Default,
+            jani_core::permissions::Mode::Manual,
             &[],
             &[],
             &["Read(./src/private/**)".to_string()],
@@ -591,7 +591,7 @@ mod tests {
         );
 
         let ask = jani_core::permissions::Policy::compile(
-            jani_core::permissions::Mode::Default,
+            jani_core::permissions::Mode::Manual,
             &[],
             &["Read(./src/private/**)".to_string()],
             &[],

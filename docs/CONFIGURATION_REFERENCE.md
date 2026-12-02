@@ -81,10 +81,10 @@ The file is optional, capped at 128 KiB, and strict. Unknown fields fail closed.
 | `models.<name>.protocol` | No | `openai` or `anthropic` |
 | `models.<name>.maxOutputTokens` | No | Integer from 1 through 200000 |
 | `maxSteps` | No | Integer from 1 through 80 |
-| `permissions.defaultMode` | No | `default`, `acceptEdits` or `plan`; `bypassPermissions` is refused |
+| `permissions.defaultMode` | No | `default` (same as `manual`), `acceptEdits`, `plan` or `auto`; `bypassPermissions` is refused here and in `JANI_PERMISSION_MODE`. See [permission modes](CLI_REFERENCE.md#permission-modes) |
 | `permissions.allow`, `ask`, `deny` | No | Up to 128 rules each, at most 512 bytes per rule |
 
-Select a profile with `--model-profile NAME`. Without it, a top-level `model` naming a profile applies, then `defaultModel`. A top-level `model` that does not name a profile is used as a raw model ID. Settings can change the model, API base, credential source, transport and step limit, and add narrowing permission rules; they cannot grant write or command authority.
+Select a profile with `--model-profile NAME`. Without it, a top-level `model` naming a profile applies, then `defaultModel`. A top-level `model` that does not name a profile is used as a raw model ID. Settings can change the model, API base, credential source, transport and step limit, add narrowing permission rules and choose the mode a session starts in; they cannot grant write or command authority. Order for the starting mode: `--permission-mode`, then `JANI_PERMISSION_MODE`, then `permissions.defaultMode`, then the surface default (`acceptEdits` for `run` and `--print`, `manual` for `repl`, the full-screen terminal and `ui`).
 
 Permission rules use `Read(./path)`, `Write(./path)` and `Bash(command *)`. Evaluation is deny > plan read-only > ask > per-category allowlist; a `deny` on a directory covers its subtree. An `ask` match adds an external approval of class `settings-permission`; it cannot waive a policy approval. If any `allow` rule exists for a category, unmatched calls in that category are denied. Path rules reject absolute paths and `..`. Unsupported tools and malformed rules fail closed.
 
