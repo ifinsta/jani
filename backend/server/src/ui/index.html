@@ -994,15 +994,15 @@ function closePalette(){$('#pal').hidden=true}
   sash.addEventListener('dblclick',function(){P.sbw=232;applyPrefs();store('jani.sbw','232')});
 })();
 function signOut(everywhere){
-  var h={'x-siwi':'1','Content-Type':'application/json'};
+  var h={'x-ifinsta-auth':'1','Content-Type':'application/json'};
   fetch('/cloud/stop',{method:'POST',credentials:'same-origin',headers:h,body:'{}'}).catch(function(){})
-    .then(function(){return fetch('/siwi/logout',{method:'POST',credentials:'same-origin',headers:h,body:'{}'})})
+    .then(function(){return fetch('/auth/ifinsta/logout',{method:'POST',credentials:'same-origin',headers:h,body:'{}'})})
     .then(function(r){return r.json().catch(function(){return {}})})
     .then(function(j){if(everywhere&&j&&j.end_session_url)location.href=j.end_session_url;else location.reload()})
     .catch(function(){location.reload()});
 }
 function initAccount(){
-  fetch('/siwi/session',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null}).then(function(s){
+  fetch('/auth/ifinsta/session',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null}).then(function(s){
     if(s&&s.signed_in){S.acct=s.email||'your account';renderTop();renderPage(true)}
   }).catch(function(){});
   function approverCount(){
@@ -1955,7 +1955,7 @@ function renderApprovals(soft,force){
       var key=b.getAttribute('data-k'),ap=b.getAttribute('data-ap')==='1';
       if(!(S.armed&&S.armed.key===key&&S.armed.approve===ap)){S.armed={key:key,approve:ap};S.apMsg='Press again to confirm. One stray click cannot decide anything.';renderApprovals(true);return}
       S.armed=null;S.apMsg='Recording…';var id=key.slice(key.indexOf(':')+1),user=key.slice(0,key.indexOf(':'));
-      var req=hosted()?fetch('/cloud/approvals/decide',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-siwi':'1'},body:JSON.stringify({user:user,id:id,approve:ap})}).then(function(r){return r.json().catch(function(){return {}}).then(function(o){if(!r.ok)throw new Error(o.message||'Refused ('+r.status+')')})}):api('/api/approvals/decide',{id:id,approve:ap,role:'approver'});
+      var req=hosted()?fetch('/cloud/approvals/decide',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-ifinsta-auth':'1'},body:JSON.stringify({user:user,id:id,approve:ap})}).then(function(r){return r.json().catch(function(){return {}}).then(function(o){if(!r.ok)throw new Error(o.message||'Refused ('+r.status+')')})}):api('/api/approvals/decide',{id:id,approve:ap,role:'approver'});
       req.then(function(){S.apMsg=ap?'Approved.':'Rejected.';toast(S.apMsg);return loadAll()}).catch(function(e){S.apMsg=e.message;toast(e.message,true)}).then(function(){renderApprovals(true)});
     }});
   }).catch(function(e){if(tk===renderApprovals.tk&&S.page==='approvals')view.innerHTML=failHtml(e)});
@@ -1975,7 +1975,7 @@ function renderOrg(){
   var k=$('#kill');if(k)k.onclick=function(){
     if(!S.killArmed){S.killArmed=true;k.textContent='Confirm: stop everyone now';return}
     S.killArmed=false;k.textContent='Pause everything';$('#killMsg').textContent='Stopping…';
-    fetch('/cloud/kill-switch',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-siwi':'1'},body:JSON.stringify({reason:'approver console trigger'})}).then(function(r){return r.json().catch(function(){return {}}).then(function(j){$('#killMsg').textContent=r.ok?'Stopped. '+(j.stopped||0)+' workspaces were paused.':(j.message||'Refused ('+r.status+').')})}).catch(function(e){$('#killMsg').textContent=e.message});
+    fetch('/cloud/kill-switch',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-ifinsta-auth':'1'},body:JSON.stringify({reason:'approver console trigger'})}).then(function(r){return r.json().catch(function(){return {}}).then(function(j){$('#killMsg').textContent=r.ok?'Stopped. '+(j.stopped||0)+' workspaces were paused.':(j.message||'Refused ('+r.status+').')})}).catch(function(e){$('#killMsg').textContent=e.message});
   };
 }
 

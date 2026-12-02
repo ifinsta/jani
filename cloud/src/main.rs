@@ -1,6 +1,6 @@
 //! jani-cloud: a prototype single-container front end for Jani.
 //!
-//! People sign in with ifinsta (`siwi`, against ifinsta accounts). Each signed-in
+//! People sign in with ifinsta (`ifinsta-auth`, against ifinsta accounts). Each signed-in
 //! person is proxied to their own `jani ui` process. The browser never sees that
 //! process's token and cannot reach any other person's.
 
@@ -24,10 +24,10 @@ use axum::{
     Json, Router,
 };
 use cgroup::{Limits, Mode};
+use ifinsta_auth::{AccountsClient, Config, MemoryStore};
+use ifinsta_auth_axum::SensitiveAuthUser;
 use serde::Deserialize;
 use serde_json::json;
-use siwi::{Config, MemoryStore, Siwi};
-use siwi_axum::SensitiveSiwiUser;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use workspace::{Failure, Manager, NetMode, Sandbox, Settings};
 
@@ -48,7 +48,7 @@ pub struct App {
 
 #[derive(Clone, FromRef)]
 struct AppState {
-    siwi: Arc<Siwi>,
+    auth: Arc<AccountsClient>,
     app: Arc<App>,
 }
 
@@ -243,7 +243,7 @@ async fn run() -> Result<()> {
     if production {
         settings.require_production(&plan)?;
         if !config.secure_cookies() {
-            anyhow::bail!("production requires secure SIWI cookies");
+            anyhow::bail!("production requires secure ifinsta-auth cookies");
         }
         if std::env::var("JANI_CLOUD_ALLOW_CONSENT").as_deref() == Ok("1") {
             anyhow::bail!("production forbids direct command consent");
@@ -291,9 +291,9 @@ async fn run() -> Result<()> {
     for note in &plan.notes {
         tracing::warn!("{note}");
     }
-    let store: Arc<dyn siwi::Store> = match std::env::var("IFINSTA_REDIS_URL") {
+    let store: Arc<dyn ifinsta_auth::Store> = match std::env::var("IFINSTA_REDIS_URL") {
         #[cfg(feature = "redis")]
-        Ok(_) => Arc::new(siwi_redis::RedisStore::from_env().await?),
+        Ok(_) => Arc::new(ifinsta_auth_redis::RedisStore::from_env().await?),
         #[cfg(not(feature = "redis"))]
         Ok(_) => anyhow::bail!("IFINSTA_REDIS_URL is set but this build has no `redis` feature"),
         Err(_) => {
@@ -331,7 +331,7 @@ async fn run() -> Result<()> {
             None
         }
     };
-    let siwi = Arc::new(Siwi::new(config, store)?);
+    let auth = Arc::new(AccountsClient::new(config, store)?);
     let disk_check = settings.disk_check;
     let (data_dir, self_bin, uid_isolation) = (
         settings.data_dir.clone(),
@@ -395,7 +395,7 @@ async fn run() -> Result<()> {
         uid_isolation,
     });
     let router = router(AppState {
-        siwi: siwi.clone(),
+        auth: auth.clone(),
         app,
     });
     let bind: SocketAddr = std::env::var("JANI_CLOUD_BIND")
@@ -459,7 +459,7 @@ fn router(state: AppState) -> Router {
                 "/cloud/organisation/dashboard.js",
                 get(organisation::dashboard_script),
             )
-            .merge(siwi_axum::routes(state.siwi.clone()))
+            .merge(ifinsta_auth_axum::routes(state.auth.clone()))
             .fallback(organisation::unavailable)
             .with_state(state);
     }
@@ -484,7 +484,7 @@ fn router(state: AppState) -> Router {
             "/cloud-storage.js",
             get(|| async { asset(STORAGE_JS, "text/javascript; charset=utf-8").await }),
         )
-        .merge(siwi_axum::routes(state.siwi.clone()))
+        .merge(ifinsta_auth_axum::routes(state.auth.clone()))
         .fallback(gateway)
         .with_state(state)
 }
@@ -492,29 +492,29 @@ fn router(state: AppState) -> Router {
 const LOGIN: &str = r##"<!doctype html>
 <html lang="en" data-density="comfortable"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jani</title>
-<script src="/siwi/theme.js"></script>
-<link rel="stylesheet" href="/siwi/ui.css">
+<script src="/auth/ifinsta/theme.js"></script>
+<link rel="stylesheet" href="/auth/ifinsta/ui.css">
 <link rel="stylesheet" href="/cloud.css">
-<script type="module" src="/siwi/siwi.js"></script>
+<script type="module" src="/auth/ifinsta/client.js"></script>
 <script type="module" src="/cloud.js"></script>
 </head><body>
 <a class="c-skip-link" href="#main">Skip to content</a>
 <main class="c-cloud" id="main"><div class="c-panel"><div class="c-panel__body o-stack">
  <div class="o-stack o-stack--sm"><h1>Jani</h1><p class="u-muted">A governed coding assistant. Every action is checked against policy and written to an audit journal you can read.</p></div>
- <div class="o-cluster"><siwi-button data-testid="sign-in"></siwi-button><siwi-button intent="sign_up" theme="light" data-testid="sign-up"></siwi-button></div>
+ <div class="o-cluster"><ifinsta-signin data-testid="sign-in"></ifinsta-signin><ifinsta-signin intent="sign_up" theme="light" data-testid="sign-up"></ifinsta-signin></div>
  <p class="u-muted" id="status" role="status" aria-live="polite" data-testid="status"></p>
  <p class="u-muted c-cloud__fine">You sign in with your ifinsta account. Your workspace is private to you and runs in its own isolated process. Prototype: not for production use.</p>
 </div></div></main></body></html>"##;
 
 const CLOUD_JS: &str = r#"
-import { siwi } from "/siwi/siwi.js";
-const client = siwi();
+import { accounts } from "/auth/ifinsta/client.js";
+const client = accounts();
 const status = document.getElementById("status");
 const say = (t) => { status.textContent = t; };
 // The same address serves this page signed out and the workspace signed in,
 // so a reload after sign-in is the whole redirect.
-client.addEventListener("siwi:signed-in", () => { say("Signed in. Opening your workspace…"); location.reload(); });
-client.addEventListener("siwi:error", (e) => say("Sign-in did not complete (" + (e.detail && e.detail.error || "error") + "). Try again."));
+client.addEventListener("ifinsta:signed-in", () => { say("Signed in. Opening your workspace…"); location.reload(); });
+client.addEventListener("ifinsta:error", (e) => say("Sign-in did not complete (" + (e.detail && e.detail.error || "error") + "). Try again."));
 "#;
 
 const CLOUD_CSS: &str = r#"
@@ -569,8 +569,8 @@ async fn asset_js() -> Response {
     asset(CLOUD_JS, "text/javascript; charset=utf-8").await
 }
 
-async fn login_page(siwi: &Siwi) -> Response {
-    let frame = siwi.metadata().await.ok().and_then(|m| m.ui_origin());
+async fn login_page(auth: &AccountsClient) -> Response {
+    let frame = auth.metadata().await.ok().and_then(|m| m.ui_origin());
     headers(Html(LOGIN).into_response(), frame.as_deref())
 }
 
@@ -579,14 +579,14 @@ async fn login_page(siwi: &Siwi) -> Response {
 /// workspace, proxied.
 async fn gateway(
     State(app): State<Arc<App>>,
-    State(siwi): State<Arc<Siwi>>,
+    State(auth): State<Arc<AccountsClient>>,
     MaybePerson(user): MaybePerson,
     req: Request,
 ) -> Response {
     let path = req.uri().path().to_string();
     let Some(user) = user else {
         return if path == "/" && req.method() == axum::http::Method::GET {
-            login_page(&siwi).await
+            login_page(&auth).await
         } else if path.starts_with("/api/") {
             (
                 StatusCode::UNAUTHORIZED,
@@ -697,8 +697,8 @@ impl WithStatus for Response {
 const STORAGE_PAGE: &str = r##"<!doctype html>
 <html lang="en" data-density="comfortable"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Storage full</title>
-<script src="/siwi/theme.js"></script>
-<link rel="stylesheet" href="/siwi/ui.css"><link rel="stylesheet" href="/cloud.css">
+<script src="/auth/ifinsta/theme.js"></script>
+<link rel="stylesheet" href="/auth/ifinsta/ui.css"><link rel="stylesheet" href="/cloud.css">
 <script type="module" src="/cloud-storage.js"></script>
 </head><body><main class="c-cloud" id="main"><div class="c-panel"><div class="c-panel__body o-stack">
  <h1>Your workspace is full</h1>
@@ -712,7 +712,7 @@ const STORAGE_JS: &str = r#"
 const status = document.getElementById("status");
 document.getElementById("reset").addEventListener("click", async () => {
   status.textContent = "Deleting…";
-  const r = await fetch("/cloud/reset", { method: "POST", credentials: "same-origin", headers: { "x-siwi": "1", "content-type": "application/json" }, body: "{}" });
+  const r = await fetch("/cloud/reset", { method: "POST", credentials: "same-origin", headers: { "x-ifinsta-auth": "1", "content-type": "application/json" }, body: "{}" });
   if (r.ok) location.reload(); else if (r.status === 503) status.textContent = "Isolated maintenance is required. Contact your workspace administrator."; else status.textContent = "Could not delete (" + r.status + ").";
 });
 "#;
@@ -805,7 +805,7 @@ async fn approvals_list(State(app): State<Arc<App>>, person: Person) -> Response
 async fn approvals_decide(
     State(app): State<Arc<App>>,
     person: Person,
-    sensitive: SensitiveSiwiUser,
+    sensitive: SensitiveAuthUser,
     headers: axum::http::HeaderMap,
     Json(body): Json<DecideBody>,
 ) -> Response {
@@ -853,21 +853,21 @@ async fn approvals_decide(
 
 async fn approver_page(
     State(app): State<Arc<App>>,
-    State(siwi): State<Arc<Siwi>>,
+    State(auth): State<Arc<AccountsClient>>,
     person: Person,
 ) -> Response {
     if person.degraded || !app.approvers.is_approver(&person) {
         return not_an_approver();
     }
-    let _ = siwi;
+    let _ = auth;
     headers(Html(APPROVER_PAGE).into_response(), None)
 }
 
 const APPROVER_PAGE: &str = r##"<!doctype html>
 <html lang="en" data-density="comfortable"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Approvals</title>
-<script src="/siwi/theme.js"></script>
-<link rel="stylesheet" href="/siwi/ui.css"><link rel="stylesheet" href="/cloud.css">
+<script src="/auth/ifinsta/theme.js"></script>
+<link rel="stylesheet" href="/auth/ifinsta/ui.css"><link rel="stylesheet" href="/cloud.css">
 <script type="module" src="/cloud-approver.js"></script>
 </head><body><main class="c-cloud c-cloud--wide" id="main"><div class="c-panel"><div class="c-panel__body o-stack">
  <div class="o-cluster" style="justify-content:space-between"><h1>Approvals</h1><div class="o-cluster"><button class="c-button" type="button" id="kill-switch" data-testid="kill-switch">Activate org kill switch</button><a class="c-button" href="/">Back to my workspace</a></div></div>
@@ -888,8 +888,8 @@ if (killBtn) {
   killBtn.addEventListener("click", async () => {
     if (!killArmed) { killArmed = true; killBtn.textContent = "Confirm fleet kill switch"; return; }
     killArmed = false; killBtn.textContent = "Activate org kill switch"; status.textContent = "Stopping fleet…";
-    const res = await fetch("/cloud/kill-switch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-siwi": "1" }, body: JSON.stringify({ reason: "approver console trigger" }) });
-    if (res.status === 401) { location.assign("/siwi/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2Fcloud%2Fapprover"); return; }
+    const res = await fetch("/cloud/kill-switch", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-ifinsta-auth": "1" }, body: JSON.stringify({ reason: "approver console trigger" }) });
+    if (res.status === 401) { location.assign("/auth/ifinsta/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2Fcloud%2Fapprover"); return; }
     const out = await res.json().catch(() => ({}));
     status.textContent = res.ok ? ("Gateway halted. Stopped " + (out.stopped || 0) + " tracked workspaces; reconciliation required.") : (out.message || "Stop incomplete (" + res.status + ").");
   });
@@ -926,8 +926,8 @@ async function load() {
         b.addEventListener("click", async () => {
           if (!mine) { armed = { key, approve }; load(); return; }
           armed = null; status.textContent = "Recording…";
-          const res = await fetch("/cloud/approvals/decide", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-siwi": "1" }, body: JSON.stringify({ user: a.user, id: a.approvalId, approve }) });
-          if (res.status === 401) { location.assign("/siwi/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2Fcloud%2Fapprover"); return; }
+          const res = await fetch("/cloud/approvals/decide", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-ifinsta-auth": "1" }, body: JSON.stringify({ user: a.user, id: a.approvalId, approve }) });
+          if (res.status === 401) { location.assign("/auth/ifinsta/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2Fcloud%2Fapprover"); return; }
           const out = await res.json().catch(() => ({}));
           status.textContent = res.ok ? (approve ? "Approved." : "Rejected.") : (out.message || "Refused (" + res.status + ").");
           load();
@@ -952,7 +952,7 @@ struct KillSwitchBody {
 async fn kill_switch(
     State(app): State<Arc<App>>,
     person: Person,
-    sensitive: SensitiveSiwiUser,
+    sensitive: SensitiveAuthUser,
     req: Request,
 ) -> Response {
     if let Err(why) = proxy::same_origin(&app, req.headers()) {

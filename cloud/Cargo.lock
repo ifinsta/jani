@@ -874,6 +874,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "ifinsta-auth"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "ifinsta-auth-axum"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "ifinsta-auth",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "tracing",
+]
+
+[[package]]
+name = "ifinsta-auth-redis"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "async-trait",
+ "base64 0.22.1",
+ "ifinsta-auth",
+ "rand 0.8.8",
+ "redis",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "inout"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -904,15 +953,15 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ifinsta-auth",
+ "ifinsta-auth-axum",
+ "ifinsta-auth-redis",
  "jani-core",
  "jani-store",
  "libc",
  "serde",
  "serde_json",
  "sha2",
- "siwi",
- "siwi-axum",
- "siwi-redis",
  "tokio",
  "tower",
  "tracing",
@@ -1749,55 +1798,6 @@ dependencies = [
  "num-traits",
  "thiserror",
  "time",
-]
-
-[[package]]
-name = "siwi"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "aws-lc-rs",
- "base64 0.22.1",
- "jsonwebtoken",
- "rand 0.8.8",
- "reqwest",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "sha2",
- "subtle",
- "thiserror",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "siwi-axum"
-version = "0.1.0"
-dependencies = [
- "axum",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "siwi",
- "tracing",
-]
-
-[[package]]
-name = "siwi-redis"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "async-trait",
- "base64 0.22.1",
- "rand 0.8.8",
- "redis",
- "serde",
- "serde_json",
- "siwi",
- "tokio",
- "tracing",
 ]
 
 [[package]]

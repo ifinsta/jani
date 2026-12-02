@@ -7,10 +7,10 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use ifinsta_auth::AccountsClient;
 use jani_store::cloud_intake::{Inbox, ReceiptOutcome, ReceiptRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use siwi::Siwi;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -93,7 +93,7 @@ fn owns(session_sub: &str, claimed_sub: &str) -> bool {
 
 pub async fn submit(
     State(app): State<Arc<App>>,
-    State(siwi): State<Arc<Siwi>>,
+    State(auth): State<Arc<AccountsClient>>,
     MaybePerson(person): MaybePerson,
     req: Request,
 ) -> Response {
@@ -106,7 +106,7 @@ pub async fn submit(
             json!({"error":"fresh_session_required"}),
         );
     };
-    if req.headers().get("x-siwi").is_none_or(|v| v != "1")
+    if req.headers().get("x-ifinsta-auth").is_none_or(|v| v != "1")
         || proxy::same_origin(&app, req.headers()).is_err()
     {
         return denied();
@@ -132,8 +132,8 @@ pub async fn submit(
         return reply(StatusCode::BAD_REQUEST, json!({"error":"invalid_intake"}));
     }
     let Ok(principal) = jani_store::dispatch::principal_ref(
-        &siwi.config().issuer,
-        &siwi.config().client_id,
+        &auth.config().issuer,
+        &auth.config().client_id,
         &person.sub,
     ) else {
         return denied();
@@ -179,7 +179,7 @@ pub async fn submit(
 
 pub async fn list(
     State(app): State<Arc<App>>,
-    State(siwi): State<Arc<Siwi>>,
+    State(auth): State<Arc<AccountsClient>>,
     MaybePerson(person): MaybePerson,
 ) -> Response {
     let Some(dir) = app.inbox_dir.clone() else {
@@ -192,8 +192,8 @@ pub async fn list(
         );
     };
     let Ok(principal) = jani_store::dispatch::principal_ref(
-        &siwi.config().issuer,
-        &siwi.config().client_id,
+        &auth.config().issuer,
+        &auth.config().client_id,
         &person.sub,
     ) else {
         return denied();

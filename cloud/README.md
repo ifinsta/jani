@@ -1,7 +1,7 @@
 # jani-cloud
 
 A prototype that runs Jani as a hosted coding assistant in **one container**,
-signing people in with ifinsta (`ifinsta/siwi` against `ifinsta/accounts`).
+signing people in with ifinsta (`ifinsta/ifinsta-auth` against `ifinsta/accounts`).
 
 > **Status: prototype.** It has been exercised end to end against a real
 > `accounts-server`, but it is not production ready. See
@@ -11,7 +11,7 @@ signing people in with ifinsta (`ifinsta/siwi` against `ifinsta/accounts`).
 
 ```text
 browser ──https──▶ reverse proxy (TLS) ──▶ jani-cloud :8080
-                                              │  /siwi/*   siwi: sign in with ifinsta (BFF, server-side session)
+                                              │  /auth/ifinsta/*   ifinsta-auth: sign in with ifinsta (BFF, server-side session)
                                               │  /         signed out: sign-in page   signed in: the person's workspace
                                               │  /api/*    signed in only; same-origin enforced
                                               ▼
@@ -21,7 +21,7 @@ browser ──https──▶ reverse proxy (TLS) ──▶ jani-cloud :8080
                               inside bubblewrap with its own empty network and quotas
 ```
 
-- **Login** is `siwi`: the standard ifinsta modal (passkey, password, sign-up),
+- **Login** is `ifinsta-auth`: the standard ifinsta modal (passkey, password, sign-up),
   with popup and full-page fallbacks. Tokens stay on the server.
 - **One address.** `/` is the sign-in page when signed out and the workspace
   when signed in, so signing in is just a reload.
@@ -40,18 +40,16 @@ browser ──https──▶ reverse proxy (TLS) ──▶ jani-cloud :8080
 
 ## Identity integration boundary
 
-The gateway derives its application principal from the shared `siwi_axum::SiwiUser`
-extractor, including explicit provider email verification. It does not parse SIWI
+The gateway derives its application principal from the shared `ifinsta_auth_axum::AuthUser`
+extractor, including explicit provider email verification. It does not parse ifinsta-auth
 cookies or perform a second session lookup. Jani retains its current authorization
 checks, workspace keys, and fail-closed approver rules.
 
-**Paired dependency:** use a sibling `siwi/` checkout containing the verified-email
-API merged in [ifinsta/siwi PR #10](https://github.com/ifinsta/siwi/pull/10)
-(commit `b5863f9e1f1b24aa0e2dd80ce84c0b133a1dfdc4` or later). Full paired
-cloud runtime validation remains outstanding.
+**Paired dependency:** use a sibling `ifinsta-auth` checkout (at `../../siwi`) containing the verified-email
+API (`email_verified()`). Full paired cloud runtime validation remains outstanding.
 
-SIWI already provides OIDC discovery, step-up authentication and the
-`SensitiveSiwiUser` management-principal bridge. That bridge does not grant
+ifinsta-auth already provides OIDC discovery, step-up authentication and the
+`SensitiveAuthUser` management-principal bridge. That bridge does not grant
 roles on its own: the trusted application must resolve live membership by
 issuer, client ID and subject and check tenant, department and action. Jani's
 [session-bound dispatch authorization design](../docs/IRONCLAD_S010.md) is the
@@ -70,18 +68,15 @@ ACCOUNTS_ISSUER=https://accounts.example.com/oidc accounts-server register-servi
 ```
 
 The output contains the client secret; keep it secret. `--frame-origin` is what
-allows the embedded sign-in modal on your origin. Copy the printed values into
-the environment. **accounts prints `SIWI_*` names; this build reads the
-`IFINSTA_*` names** from the siwi/1 profile: `SIWI_ISSUER` → `IFINSTA_ISSUER`,
-`SIWI_CLIENT_ID` → `IFINSTA_CLIENT_ID`, `SIWI_CLIENT_SECRET` →
-`IFINSTA_CLIENT_SECRET`, `SIWI_REDIRECT_URI` → `IFINSTA_REDIRECT_URI`,
-`SIWI_POST_LOGOUT_REDIRECT_URI` → `IFINSTA_POST_LOGOUT_REDIRECT_URI`.
-(`SIWI_UI_ORIGIN` is discovered from the issuer.) Register the exact origin
-people browse.
+allows the embedded sign-in modal on your origin. Copy the printed `IFINSTA_*`
+values into the environment (`IFINSTA_ISSUER`, `IFINSTA_CLIENT_ID`,
+`IFINSTA_CLIENT_SECRET`, `IFINSTA_REDIRECT_URI`,
+`IFINSTA_POST_LOGOUT_REDIRECT_URI`; `IFINSTA_UI_ORIGIN` / `ifinsta_accounts_ui_origin`
+is discovered from the issuer). Register the exact origin people browse.
 
 ## Run it
 
-Layout: `jani/`, `siwi/` side by side (and `accounts/` for the tests).
+Layout: `jani/`, `siwi/` (the `ifinsta-auth` repo) side by side (and `accounts/` for the tests).
 
 ```bash
 cargo build --release --manifest-path jani/Cargo.toml -p jani
@@ -124,7 +119,7 @@ treat the container as one layer, and prefer a dedicated VM or node for it.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `IFINSTA_*` | required | siwi/1 relying-party settings, as above. `IFINSTA_REDIS_URL` + `IFINSTA_STORE_KEYS` select a shared encrypted store. |
+| `IFINSTA_*` | required | ifinsta-accounts/1 relying-party settings, as above. `IFINSTA_REDIS_URL` + `IFINSTA_STORE_KEYS` select a shared encrypted store. |
 | `JANI_CLOUD_BIND` | `127.0.0.1:8080` | Listen address. The image sets `0.0.0.0:8080`. |
 | `JANI_CLOUD_DATA` | `./data` | Per-person directories live under `users/`. |
 | `JANI_CLOUD_JANI_BIN` | `jani` | The `jani` binary. |
@@ -185,7 +180,7 @@ required layer missing.
 - *Memory and CPU* are hard limits only where cgroups are writable. cgroup v2 is implemented but **untested**; v1 is tested. `JANI_CLOUD_QUOTAS=require` turns "not enforceable" into a refusal to start.
 - *Processes per Unix user* (`RLIMIT_NPROC`) only bites with per-person Unix users; the cgroup limit is the one that applies otherwise.
 - *Disk* is a soft quota. A person can briefly exceed it between checks; the single-file cap bounds how much.
-- No network egress *bandwidth* limit, no per-person request rate limit on the gateway beyond siwi's, and no limit on how many people sign in.
+- No network egress *bandwidth* limit, no per-person request rate limit on the gateway beyond ifinsta-auth's, and no limit on how many people sign in.
 
 ## Approvals
 
@@ -201,7 +196,7 @@ Jani's approvals need a *different* person to decide. In the cloud that person i
 
 - **Approvers see what is being done and where, not the content.** Jani records a digest of the payload, not the payload.
 - **The approval store is a file in the person's own directory.** A person who can run arbitrary commands as their own Unix user can edit it, so approvals are a control on the *assistant and the UI session*, not on a person with a shell. Keep `--allow-exec` off, or accept that.
-- Approval decisions and emergency stop require SIWI same-origin POST, `X-Siwi: 1`, a non-degraded session and ACR2 step-up within 300 seconds. After step-up the approver must explicitly confirm again; no automatic retry. The deployment approver list still provides the separate local role check.
+- Approval decisions and emergency stop require ifinsta-auth same-origin POST, `X-Ifinsta-Auth: 1`, a non-degraded session and ACR2 step-up within 300 seconds. After step-up the approver must explicitly confirm again; no automatic retry. The deployment approver list still provides the separate local role check.
 - The approver list is not tied to accounts roles; if accounts gains them, map them here.
 
 ## Tests
@@ -247,7 +242,7 @@ Not verified:
 - TLS and a reverse proxy; the `__Host-` cookie path (tests use loopback HTTP).
 - `--features redis`, multi-instance operation, and surviving a restart.
 - A live model provider (tests use a scripted one), load, or abuse resistance.
-- Back-channel logout end to end (siwi's own suite covers it).
+- Back-channel logout end to end (ifinsta-auth's own suite covers it).
 - Windows and macOS, and the production accounts deployment.
 
 
@@ -260,8 +255,8 @@ the candidate. This requires separate per-workspace Unix UIDs and a
 gateway-owned, private receipt database outside worker mounts. The old
 `JANI_CLOUD_INTAKE_TOKEN` is ignored.
 
-- A fresh SIWI browser session may submit only to its own exact subject,
-  with a same-origin POST and `X-Siwi: 1`. Tenant and RP principal are
+- A fresh ifinsta-auth browser session may submit only to its own exact subject,
+  with a same-origin POST and `X-Ifinsta-Auth: 1`. Tenant and RP principal are
   resolved server-side. Service-token intake is not supported.
 - A successful POST returns a durable SQLite receipt, not a queued
   executable task. Retries with the same source/delivery and exact body
@@ -296,7 +291,7 @@ any production claim. No production deployment is approved.
 
 Set `JANI_CLOUD_PROFILE=production` to reject shared networking, missing
 bubblewrap, shared Unix UIDs, optional cgroup enforcement, missing resource
-ceilings, insecure SIWI cookies and direct command consent. Explicit CPU limits
+ceilings, insecure ifinsta-auth cookies and direct command consent. Explicit CPU limits
 are required; disk accounting remains a soft quota. The default development
 profile is not production authorization. Shell execution remains refused by
 the production profile. This startup check is not an independent attestation.
@@ -340,11 +335,11 @@ approved by this change.
 Production now requires an explicit `JANI_CLOUD_TENANT` and
 `JANI_CLOUD_DEPARTMENT`. In development, setting the department also selects
 the managed preview. Use a fresh, private gateway data root per deployment;
-it is permanently bound to the exact tenant, department, SIWI issuer and
+it is permanently bound to the exact tenant, department, ifinsta-auth issuer and
 client ID. Existing legacy workspaces are not migrated into it. Do not run
 older binaries against the new membership database.
 
-Managed mode is intentionally **read-only over HTTP** except for SIWI's
+Managed mode is intentionally **read-only over HTTP** except for ifinsta-auth's
 authentication protocol. No workspace proxy, legacy approval, intake,
 reset or emergency-stop HTTP route is exposed. Signed assignment/dispatch
 admission is not yet wired to this router; the execution flag is always false.
@@ -358,7 +353,7 @@ Routes:
 - GET /cloud/organisation/tasks: bounded redacted native dispatch summaries
   with membership rechecked inside the read transaction; operators see
   only their own assignments. Optional `after` and `limit` (1–100).
-- The SIWI login/logout routes, health and sign-in assets remain available.
+- The ifinsta-auth login/logout routes, health and sign-in assets remain available.
 
 An unenrolled, disabled, foreign-tenant or foreign-department principal has
 no management access; the gateway does not infer membership from an email,

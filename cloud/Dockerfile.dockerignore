@@ -1,4 +1,4 @@
-# Build context is the directory holding jani/ and siwi/ side by side. Send
+# Build context is the directory holding jani/ and siwi/ (ifinsta-auth) side by side. Send
 # only those two, without build output or history.
 *
 !jani

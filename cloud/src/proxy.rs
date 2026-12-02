@@ -2,7 +2,7 @@
 //!
 //! Only `/` and `/api/*` are forwarded. The gateway adds the workspace token and
 //! a fixed `Origin`/`Host`; it drops cookies and every other header, so the
-//! browser's siwi session cookie never reaches the workspace and the workspace's
+//! browser's ifinsta-auth session cookie never reaches the workspace and the workspace's
 //! token never reaches the browser. The workspace listens on a Unix socket in
 //! the person's own directory, so there is no network port to reach it by.
 
@@ -38,7 +38,7 @@ pub fn allowed_path(path: &str) -> bool {
         && !path.contains('\\')
 }
 
-/// CSRF defence for state-changing browser calls, matching siwi's own rules:
+/// CSRF defence for state-changing browser calls, matching ifinsta-auth's own rules:
 /// an exact `Origin`, and `Sec-Fetch-Site: same-origin` when the browser sends it.
 pub fn same_origin(app: &App, headers: &HeaderMap) -> Result<(), &'static str> {
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
@@ -235,7 +235,7 @@ mod tests {
             assert!(allowed_path(ok), "{ok}");
         }
         for bad in [
-            "/siwi/start",
+            "/auth/ifinsta/start",
             "/cloud/stop",
             "/etc/passwd",
             "/api/../x",

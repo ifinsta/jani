@@ -1,8 +1,8 @@
 # Single-container Jani cloud prototype: jani-cloud (the gateway) plus the
 # `jani` binary it starts once per signed-in person.
 #
-# The build context must contain jani/ and siwi/ side by side (siwi is a path
-# dependency of the gateway). From the directory that holds both checkouts:
+# The build context must contain jani/ and siwi/ (the ifinsta-auth checkout) side by side
+# (`ifinsta-auth` is a path dependency of the gateway). From the directory that holds both checkouts:
 #
 #   docker build -f jani/cloud/Dockerfile -t jani-cloud .
 #
