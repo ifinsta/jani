@@ -184,13 +184,22 @@ impl Settings {
             .filter(|model| !self.models.contains_key(*model))
     }
 
+    /// The mode named by `permissions.defaultMode`, if the file names one.
+    pub fn default_mode(&self) -> JResult<Option<Mode>> {
+        self.permissions
+            .as_ref()
+            .and_then(|raw| raw.default_mode.as_deref())
+            .map(Mode::parse)
+            .transpose()
+    }
+
     pub fn permissions(&self) -> JResult<Option<PermissionPolicy>> {
         let Some(raw) = self.permissions.as_ref() else {
             return Ok(None);
         };
         let mode = match raw.default_mode.as_deref() {
             Some(value) => Mode::parse(value)?,
-            None => Mode::Default,
+            None => Mode::Manual,
         };
         PermissionPolicy::compile(mode, &raw.allow, &raw.ask, &raw.deny).map(Some)
     }
@@ -482,7 +491,7 @@ mod tests {
             Some("JANI_API_KEY")
         );
         let policy = settings.permissions().unwrap().unwrap();
-        assert_eq!(policy.mode(), Mode::Default);
+        assert_eq!(policy.mode(), Mode::Manual);
         assert!(policy.describe().contains("deny=2"));
         assert!(settings.warnings().is_empty());
         fs::remove_dir_all(dir).unwrap();
@@ -612,7 +621,7 @@ mod tests {
         let (dir, path) =
             write_settings(r#"{"version":1,"permissions":{"defaultMode":"bypassPermissions"}}"#);
         let error = Settings::load(&path).unwrap().permissions().unwrap_err();
-        assert!(error.contains("never bypasses"), "{error}");
+        assert!(error.contains("cannot come from settings"), "{error}");
         fs::remove_dir_all(dir).unwrap();
 
         let (dir, path) = write_settings(

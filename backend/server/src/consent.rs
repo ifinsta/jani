@@ -8,12 +8,45 @@
 
 use std::sync::Arc;
 
+/// What the operator is being asked to allow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConsentKind {
+    /// Run a command (`argv` is the command).
+    #[default]
+    Command,
+    /// Edit a file in Manual mode (`argv` is the single repository path and
+    /// `reason` says what the edit does). "Session" means: switch to Edit
+    /// automatically; there is no saved "always" rule for edits.
+    Edit,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsentRequest {
+    pub kind: ConsentKind,
     pub argv: Vec<String>,
     pub reason: String,
     /// The prefix an "always" answer would remember.
     pub suggest: Vec<String>,
+}
+
+impl ConsentRequest {
+    pub fn command(argv: Vec<String>, reason: String, suggest: Vec<String>) -> Self {
+        Self {
+            kind: ConsentKind::Command,
+            argv,
+            reason,
+            suggest,
+        }
+    }
+
+    pub fn edit(path: String, summary: String) -> Self {
+        Self {
+            kind: ConsentKind::Edit,
+            argv: vec![path],
+            reason: summary,
+            suggest: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,14 +334,32 @@ fn ask_with(
     out: &mut dyn Write,
 ) -> ConsentAnswer {
     let prefix = request.suggest.join(" ");
-    let _ = writeln!(
-        out,
-        "\njani: needs your OK to run a command\n  {}\n  {}.\n  [y] once   [s] this session (\"{prefix}\")   [a] always (\"{prefix}\"; saves a rule)   [n] deny",
-        request.argv.join(" "),
-        request.reason,
-    );
+    let edit = request.kind == ConsentKind::Edit;
+    if edit {
+        let _ = writeln!(
+            out,
+            "\njani: needs your OK to edit a file\n  {}\n  {}.\n  [y] this edit   [s] edit automatically for the rest of the session   [n] deny",
+            request.argv.join(" "),
+            request.reason,
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\njani: needs your OK to run a command\n  {}\n  {}.\n  [y] once   [s] this session (\"{prefix}\")   [a] always (\"{prefix}\"; saves a rule)   [n] deny",
+            request.argv.join(" "),
+            request.reason,
+        );
+    }
     for _ in 0..3 {
-        let _ = write!(out, "allow? [y/s/a/N] ");
+        let _ = write!(
+            out,
+            "{}",
+            if edit {
+                "allow? [y/s/N] "
+            } else {
+                "allow? [y/s/a/N] "
+            }
+        );
         let _ = out.flush();
         let mut line = String::new();
         match read_line(&mut line) {
@@ -323,7 +374,7 @@ fn ask_with(
         {
             "y" | "yes" | "once" => return ConsentAnswer::Once,
             "s" | "session" => return ConsentAnswer::Session,
-            "a" | "always" => return ConsentAnswer::Always,
+            "a" | "always" if !edit => return ConsentAnswer::Always,
             "" | "n" | "no" | "deny" => return ConsentAnswer::Deny,
             _ => {
                 let _ = writeln!(out, "  answer y, s, a or n");
@@ -340,6 +391,7 @@ mod tests {
 
     fn request() -> ConsentRequest {
         ConsentRequest {
+            kind: ConsentKind::Command,
             argv: vec!["npm".into(), "install".into()],
             reason: "installs".into(),
             suggest: vec!["npm".into(), "install".into()],
@@ -541,5 +593,41 @@ mod tests {
         gate.cancel();
         assert_eq!(asker.join().unwrap(), None);
         gate.rearm();
+    }
+
+    fn ask_edit_with(input: &str) -> (ConsentAnswer, String) {
+        let mut out = Vec::new();
+        let mut reader = input.as_bytes();
+        let request = ConsentRequest::edit(
+            "src/main.rs".into(),
+            "overwrite src/main.rs (9 bytes)".into(),
+        );
+        let answer = super::ask_with(&request, &mut |line| reader.read_line(line), &mut out);
+        (answer, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn the_line_prompt_for_an_edit_has_no_always_and_says_what_session_means() {
+        let (answer, shown) = ask_edit_with("y\n");
+        assert_eq!(answer, ConsentAnswer::Once);
+        for want in [
+            "needs your OK to edit a file",
+            "src/main.rs",
+            "[y] this edit",
+            "edit automatically for the rest of the session",
+            "[n] deny",
+        ] {
+            assert!(shown.contains(want), "{want} missing in {shown}");
+        }
+        assert!(
+            !shown.contains("[a]") && !shown.contains("saves a rule"),
+            "{shown}"
+        );
+        assert_eq!(ask_edit_with("s\n").0, ConsentAnswer::Session);
+        assert_eq!(ask_edit_with("n\n").0, ConsentAnswer::Deny);
+        // "a" is not an answer for an edit: three tries of it end as a refusal.
+        let (answer, shown) = ask_edit_with("a\nalways\na\n");
+        assert_eq!(answer, ConsentAnswer::Deny);
+        assert!(shown.contains("answer y, s, a or n"), "{shown}");
     }
 }

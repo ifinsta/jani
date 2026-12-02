@@ -65,6 +65,18 @@ narrow the ones above it but never widen them.
 7. **Audit:** the journal is a SHA-256 hash chain. If a record cannot be written,
    the action is denied rather than executed unaudited.
 
+**Permission modes** sit beside these layers, not above them. `Mode` (Manual,
+Edit automatically, Plan, Auto, Bypass) lives in a shared `ModeCell` read by the
+broker on every call. A mode changes how often a call asks, and Plan makes every
+tool read-only; none widens a layer above it. Auto resolves every would-ask by a
+fixed rule and never prompts. Bypass is the one exception: it is selectable only
+by `--dangerously-bypass-permissions` on a local run (refused with enterprise
+mode, signed policy, identity, contract or MCP contract), it makes the broker
+ignore the operator write scope and exec ceiling without rewriting them (so
+leaving Bypass restores them), and it keeps the hard-deny list, deny rules and
+the journal. Switches are journaled before they take effect, are available to
+the person at the terminal or browser, and are never exposed to the model.
+
 ## Lifecycle
 
 1. Parse flags and environment; load policy and identity; validate the optional

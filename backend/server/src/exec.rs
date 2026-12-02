@@ -15,7 +15,7 @@ pub const MAX_TIMEOUT_SECS: u64 = 300;
 // scope and executable rules. Enforcement lives here because a SKILL.md is advisory.
 #[cfg(test)]
 pub fn run(cfg: &Config, argv: &[String], timeout: u64) -> JResult<Value> {
-    if !cfg.allow_exec {
+    if !cfg.exec_enabled() {
         return Err("command execution disabled; --allow-exec required".into());
     }
     if !(1..=MAX_TIMEOUT_SECS).contains(&timeout) {
@@ -72,7 +72,7 @@ pub fn run_confined(
     grant: &ExecGrant,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> JResult<(Value, SandboxReceipt)> {
-    if !cfg.allow_exec {
+    if !cfg.exec_enabled() {
         return Err("command execution disabled; --allow-exec required".into());
     }
     if !(1..=MAX_TIMEOUT_SECS).contains(&timeout) {
@@ -151,7 +151,7 @@ pub fn verify_staged_paths(cfg: &Config) -> JResult<()> {
     for path in out.stdout.split('\0').filter(|s| !s.is_empty()) {
         let p = Path::new(path);
         validate_relative(p)?;
-        if !cfg.write_paths.iter().any(|scope| p.starts_with(scope)) {
+        if !cfg.write_scope_allows(p) {
             return Err(format!("staged file outside approved write scope: {path}"));
         }
     }
@@ -202,7 +202,7 @@ fn validate_commit_paths(args: &[String], cfg: &Config) -> JResult<()> {
         }
         let path = Path::new(arg);
         validate_relative(path)?;
-        if !cfg.write_paths.iter().any(|scope| path.starts_with(scope)) {
+        if !cfg.write_scope_allows(path) {
             return Err(format!(
                 "git commit path outside approved write scope: {arg}"
             ));
@@ -320,7 +320,7 @@ pub fn validate(args: &[String], cfg: &Config) -> JResult<()> {
         return Err("unsafe executable override".into());
     }
     if first == "git" && sub == "add" {
-        if !cfg.allow_write {
+        if !cfg.writes_enabled() {
             return Err("git add requires --allow-write".into());
         }
         for a in args.iter().skip(2) {
@@ -340,7 +340,7 @@ pub fn validate(args: &[String], cfg: &Config) -> JResult<()> {
             }
             let p = Path::new(a);
             validate_relative(p)?;
-            if !cfg.write_paths.iter().any(|scope| p.starts_with(scope)) {
+            if !cfg.write_scope_allows(p) {
                 return Err("git add outside approved scope".into());
             }
             let full = cfg.root.join(p);
@@ -359,11 +359,11 @@ pub fn validate(args: &[String], cfg: &Config) -> JResult<()> {
     }
     if first == "git" && sub == "commit" {
         validate_commit_paths(args, cfg)?;
-        if !cfg.allow_write {
+        if !cfg.writes_enabled() {
             return Err("git commit requires --allow-write".into());
         }
     }
-    if first == "git" && matches!(sub, "add" | "commit") && !cfg.allow_exec {
+    if first == "git" && matches!(sub, "add" | "commit") && !cfg.exec_enabled() {
         return Err("git write operations require --allow-exec".into());
     }
     Ok(())

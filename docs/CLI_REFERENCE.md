@@ -118,10 +118,29 @@ Slash commands are read-only with respect to authority:
 
 Approvals stay external. A denied or approval-gated tool call reports the request ID, but the session never decides it. After a separate approver acts, `/approval ID` reloads the approval store and attaches it only if the request belongs to this tenant and task, is approved, has not expired, and was decided by someone other than the session principal. Unknown, pending, expired or foreign requests are refused.
 
+## Permission modes
+
+A mode decides how often Jani asks before it acts. It never grants authority the startup flags did not (Bypass is the one deliberate exception, below), and the model cannot read, request or change it.
+
+| Mode | `--permission-mode` | Edits | Commands |
+| --- | --- | --- | --- |
+| Manual | `default` (or `manual`) | Ask before each edit | Ask unless already allowed |
+| Edit automatically | `acceptEdits` | Inside `--write-path` scopes without asking | Ask unless already allowed |
+| Plan | `plan` | Refused for every tool; read-only | Refused |
+| Auto | `auto` | Inside scopes without asking | Fixed rules, never asks: known build and test commands run even without a sandbox, anything that would have asked is refused |
+| Bypass permissions | `--dangerously-bypass-permissions` only | Anywhere in the worktree | Everything except the hard-deny list and your deny rules |
+
+- **Starting mode.** `--permission-mode`, then `JANI_PERMISSION_MODE`, then `permissions.defaultMode` in settings, then the surface default: `acceptEdits` for `run` and `--print` (which cannot ask), `manual` for `repl`, the full-screen terminal and `jani ui`. Answering **Allow for this session** to an edit prompt moves the live mode to Edit automatically.
+- **Switching.** `Shift+Tab` in the full-screen terminal cycles Manual, Edit automatically, Plan, Auto; `/mode` lists the modes, `/mode plan|manual|edit|auto|next` switches; the web workspace has a mode picker and a palette entry. A session can only switch among the modes available at startup. The model has no tool or text that switches modes.
+- **Plan.** Every tool is read-only, including commands. Settings `deny` and the operator's ceilings still apply; Plan only subtracts. Leaving Plan restores the previous behaviour exactly.
+- **Bypass.** Typed on the command line only (`--dangerously-bypass-permissions`, or `--permission-mode bypassPermissions` together with it); neither the environment nor a settings file can select it. It lifts the write-scope and `--exec` limits and every prompt, so a local run can edit any file in the worktree and run any command. It does **not** lift the hard-deny list (privilege escalation, disk and system tools, force-push, publishing), operator `deny` rules, protected-path and symlink refusals, secret redaction, budgets or the journal. It is refused with `--mode enterprise`, a signed policy, identity, work contract or MCP contract. Startup ceilings are ignored while Bypass is on and are not rewritten, so switching to another mode restores them. A Bypass session shows a persistent banner in the terminal and in `jani ui`, and Bypass appears in the switch cycle only when the flag was given.
+- **Audit.** Every switch, and a Bypass start, is journaled (`agent.mode`, reasons `permission_mode_switched` and `permission_bypass_started`) before it takes effect; if the journal cannot be written, the switch is refused.
+
 ## Safety-relevant switches
 
 - `--repo` selects the worktree; `--state-dir` selects persistent state.
-- `--allow-write` requires explicit relative `--write-path` scopes (or comma-separated `JANI_WRITE_PATHS`). There is no implicit full-repository editing. Scopes are literal paths, not globs. Write authority is frozen at startup: settings and slash commands cannot widen it; restart Jani to change the grant. Example: `jani repl --allow-write --write-path backend/core/src`. Use `jani doctor` with the same flags to inspect the configured scopes and their sources.
+- `--allow-write` requires explicit relative `--write-path` scopes (or comma-separated `JANI_WRITE_PATHS`). There is no implicit full-repository editing. Scopes are literal paths, not globs. Write authority is frozen at startup: settings, permission modes and slash commands cannot widen it (only `--dangerously-bypass-permissions` lifts it, for the whole run); restart Jani to change the grant. Example: `jani repl --allow-write --write-path backend/core/src`. Use `jani doctor` with the same flags to inspect the configured scopes and their sources.
+- `--permission-mode MODE` and `--dangerously-bypass-permissions` choose the starting [permission mode](#permission-modes).
 - `--allow-exec` permits only approved executable commands; `--exec-program` adds a constrained list of extra test runners.
 - `--mode enterprise`, `--policy`, `--policy-key`, `--identity`, `--identity-key`, `--revoked-key`, `--audit-anchor`, and `--contract` supply enterprise authorization and tamper-evident anchoring. Missing, unverified, or revoked authority is refused.
 - Dedicated identity roots are required; policy fallback is refused. Duplicate identity key IDs or public keys and reuse of an identity public key in policy, plugin, Lab, MCP, verifier or update roots are rejected even under aliases. Authentication alone does not grant task authority.

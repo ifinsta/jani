@@ -108,8 +108,8 @@
       "additionalProperties": false,
       "properties": {
         "defaultMode": {
-          "enum": ["default", "acceptEdits", "plan"],
-          "description": "bypassPermissions is refused."
+          "enum": ["default", "manual", "acceptEdits", "plan", "auto"],
+          "description": "Mode a session starts in. bypassPermissions is refused here; it exists only as --dangerously-bypass-permissions on the command line."
         },
         "allow": {
           "$ref": "#/definitions/rules"

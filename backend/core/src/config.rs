@@ -1,10 +1,11 @@
-use crate::permissions::Policy as PermissionPolicy;
+use crate::permissions::{Mode, ModeCell, Policy as PermissionPolicy};
 use crate::settings::Settings;
 use crate::types::{ModelProtocol, NetworkPolicy, RuntimeMode, SandboxMode};
 use std::env;
 use std::fmt;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub type JResult<T> = Result<T, String>;
 
@@ -171,6 +172,15 @@ pub struct Config {
     pub settings_warnings: Vec<String>,
     pub credential_env_names: Vec<String>,
     pub permissions: Option<PermissionPolicy>,
+    /// The live permission mode, shared with every interface. Switching it never
+    /// changes the startup ceilings below, except while it is Bypass.
+    pub permission_mode: Arc<ModeCell>,
+    /// Mode named by `permissions.defaultMode`; settings can never name Bypass.
+    pub settings_permission_mode: Option<Mode>,
+    /// Mode named by `--permission-mode` (the only source that may name Bypass).
+    pub cli_permission_mode: Option<Mode>,
+    /// `--dangerously-bypass-permissions` was typed on the command line.
+    pub bypass_flag: bool,
     pub max_steps: usize,
     pub root: PathBuf,
     pub allow_write: bool,
@@ -408,6 +418,14 @@ OPTIONS:
   --repo PATH             Assigned Git worktree; defaults to current directory
   --max-steps N           Maximum model turns (default {max_steps}, ceiling {max_steps_ceiling})
   --allow-write           Enable gated file editing
+  --permission-mode MODE  Start in default (Manual), acceptEdits, plan or auto; switch live with
+                          Shift+Tab or /mode ({e_permission_mode} sets it too). Modes change how
+                          often Jani asks, never the startup edit and command limits
+  --dangerously-bypass-permissions
+                          Local mode only: no prompts and the startup write/exec limits are lifted
+                          (deny rules, the hard-deny list, protected paths and audit stay). Refused
+                          in enterprise mode and with a signed policy, identity or contract; adds Bypass
+                          to the Shift+Tab cycle. Never settable from settings, env or the web UI
   --write-path PATH       Approved relative edit scope; repeat as necessary
   --allow-exec            Enable allowlisted test/git commands
   --accept CMD            deliver: a check the host runs after the agent finishes (repeatable)
@@ -469,7 +487,7 @@ SETTINGS:
   inline apiKey. Precedence is CLI, then environment, then settings; a
   profile's own credential binding is authoritative so a generic key is never
   sent to another provider.
-  permissions.defaultMode is default, acceptEdits or plan; allow/ask/deny take
+  permissions.defaultMode is default, acceptEdits, plan or auto; allow/ask/deny take
   rules such as Bash(cargo test *) and Read(./.env). Settings rules can only
   narrow the CLI grants, contract and signed policy: they never enable writes,
   commands or policy approvals. Prefer apiKeyEnv over an inline apiKey.
@@ -502,6 +520,7 @@ verified backend is selected and attested.
         e_protocol = env::PROTOCOL,
         e_max_output_tokens = env::MAX_OUTPUT_TOKENS,
         e_write_paths = env::WRITE_PATHS,
+        e_permission_mode = env::PERMISSION_MODE,
         e_exec_programs = env::EXEC_PROGRAMS,
         e_skill_dirs = env::SKILL_DIRS,
         e_mode = env::MODE,
@@ -627,6 +646,12 @@ impl Config {
             settings_warnings: Vec::new(),
             credential_env_names: Vec::new(),
             permissions: None,
+            // Library and non-interactive callers keep the pre-modes behaviour:
+            // edits inside the startup scope do not prompt.
+            permission_mode: Arc::new(ModeCell::new(Mode::AcceptEdits, false)),
+            settings_permission_mode: None,
+            cli_permission_mode: None,
+            bypass_flag: false,
             max_steps: defaults::MAX_STEPS,
             root: root.clone(),
             allow_write: false,
@@ -754,6 +779,7 @@ impl Config {
             cfg.credential_env_names.sort();
             cfg.credential_env_names.dedup();
             cfg.permissions = settings.permissions()?;
+            cfg.settings_permission_mode = settings.default_mode()?;
             if let Some(steps) = settings.max_steps {
                 cfg.max_steps = steps;
             }
@@ -1071,6 +1097,13 @@ impl Config {
         if let Some(programs) = env_nonempty(crate::env::EXEC_PROGRAMS) {
             cfg.exec_programs = split_list(&programs);
         }
+        if let Some(value) = env_nonempty(crate::env::PERMISSION_MODE) {
+            // The environment is not a command-line acknowledgement, so
+            // bypassPermissions is refused here.
+            cfg.settings_permission_mode = Some(
+                Mode::parse(&value).map_err(|e| format!("{}: {e}", crate::env::PERMISSION_MODE))?,
+            );
+        }
         Ok(())
     }
 
@@ -1287,6 +1320,11 @@ impl Config {
                     }
                 }
                 "--allow-write" => cfg.allow_write = true,
+                "--permission-mode" => {
+                    let value = take_value(args, &mut i, a)?;
+                    cfg.cli_permission_mode = Some(Mode::parse_any(&value)?);
+                }
+                "--dangerously-bypass-permissions" => cfg.bypass_flag = true,
                 "--allow-exec" => {
                     cfg.allow_exec = true;
                     if cfg.exec_mode == ExecMode::Off {
@@ -1588,6 +1626,7 @@ impl Config {
                 return Err(format!("unsupported opt-in test runner {program}"));
             }
         }
+        Self::resolve_permission_mode(cfg)?;
         if cfg.allow_write && cfg.write_paths.is_empty() {
             return Err("--allow-write requires --write-path or JANI_WRITE_PATHS; no implicit full-repository editing".into());
         }
@@ -1636,6 +1675,64 @@ impl Config {
 
     pub fn is_enterprise(&self) -> bool {
         self.mode == RuntimeMode::Enterprise
+    }
+
+    /// Decide the startup permission mode and whether Bypass may ever be selected.
+    ///
+    /// Order: `--permission-mode`, then `JANI_PERMISSION_MODE` / settings
+    /// `permissions.defaultMode`, then the built-in default (Manual in the
+    /// interactive `repl` and `ui`, otherwise Edit automatically so scripted
+    /// runs behave as they did before modes existed).
+    fn resolve_permission_mode(cfg: &mut Config) -> JResult<()> {
+        let governed = cfg.mode == RuntimeMode::Enterprise
+            || cfg.policy_path.is_some()
+            || cfg.identity_path.is_some()
+            || cfg.contract_path.is_some()
+            || cfg.mcp_contract_path.is_some()
+            || cfg.mcp_federation_path.is_some()
+            || cfg.mcp_agent_only;
+        if cfg.bypass_flag && governed {
+            return Err("--dangerously-bypass-permissions is refused in enterprise mode and with a signed policy, identity, work contract or MCP contract: governed runs never bypass authority".into());
+        }
+        if cfg.cli_permission_mode == Some(Mode::Bypass) && !cfg.bypass_flag {
+            return Err("--permission-mode bypassPermissions also requires --dangerously-bypass-permissions".into());
+        }
+        let interactive = matches!(cfg.command.as_str(), "repl" | "ui");
+        let initial = cfg
+            .cli_permission_mode
+            .or(cfg.settings_permission_mode)
+            .unwrap_or(if cfg.bypass_flag {
+                Mode::Bypass
+            } else if interactive {
+                Mode::Manual
+            } else {
+                Mode::AcceptEdits
+            });
+        cfg.permission_mode = Arc::new(ModeCell::new(initial, cfg.bypass_flag));
+        Ok(())
+    }
+
+    /// The permission mode right now.
+    pub fn live_mode(&self) -> Mode {
+        self.permission_mode.get()
+    }
+
+    /// True while the operator-granted write ceiling (or Bypass) allows edits.
+    pub fn writes_enabled(&self) -> bool {
+        self.allow_write || self.live_mode() == Mode::Bypass
+    }
+
+    /// True while the operator-granted exec ceiling (or Bypass) allows commands.
+    pub fn exec_enabled(&self) -> bool {
+        self.allow_exec || self.live_mode() == Mode::Bypass
+    }
+
+    /// True if `path` (relative to the root) is inside the startup edit scope.
+    /// Bypass lifts the scope to the whole worktree; protected paths and the
+    /// sandbox boundary are enforced separately and are never lifted.
+    pub fn write_scope_allows(&self, path: &Path) -> bool {
+        self.live_mode() == Mode::Bypass
+            || self.write_paths.iter().any(|scope| path.starts_with(scope))
     }
 }
 
@@ -1837,6 +1934,145 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("repl takes no prompt"), "{error}");
+    }
+
+    // ---- permission modes -----------------------------------------------------
+
+    fn parse_args(args: &[&str]) -> JResult<Config> {
+        isolate();
+        Config::from_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_interactive_terminal_starts_in_manual_and_scripted_runs_keep_editing_unasked() {
+        // These read no JANI_PERMISSION_MODE: tests assume a clean environment.
+        assert_eq!(parse_args(&["repl"]).unwrap().live_mode(), Mode::Manual);
+        assert_eq!(
+            parse_args(&["--print", "hello"]).unwrap().live_mode(),
+            Mode::AcceptEdits,
+            "scripted runs behave as they did before modes existed"
+        );
+    }
+
+    #[test]
+    fn permission_mode_flag_chooses_the_start_mode_without_enabling_bypass() {
+        for (name, mode) in [
+            ("default", Mode::Manual),
+            ("acceptEdits", Mode::AcceptEdits),
+            ("plan", Mode::Plan),
+            ("auto", Mode::Auto),
+        ] {
+            let cfg = parse_args(&["repl", "--permission-mode", name]).unwrap();
+            assert_eq!(cfg.live_mode(), mode, "{name}");
+            assert!(!cfg.permission_mode.bypass_available(), "{name}");
+        }
+        assert!(parse_args(&["repl", "--permission-mode", "yolo"]).is_err());
+    }
+
+    #[test]
+    fn bypass_needs_the_explicit_command_line_flag() {
+        let error = match parse_args(&["repl", "--permission-mode", "bypassPermissions"]) {
+            Ok(_) => panic!("naming bypass without the flag must fail"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("--dangerously-bypass-permissions"),
+            "{error}"
+        );
+
+        let cfg = parse_args(&["repl", "--dangerously-bypass-permissions"]).unwrap();
+        assert_eq!(cfg.live_mode(), Mode::Bypass);
+        assert!(cfg.permission_mode.bypass_available());
+
+        // Starting in another mode still puts Bypass in the cycle, because the flag was typed.
+        let cfg = parse_args(&[
+            "repl",
+            "--dangerously-bypass-permissions",
+            "--permission-mode",
+            "plan",
+        ])
+        .unwrap();
+        assert_eq!(cfg.live_mode(), Mode::Plan);
+        assert!(cfg.permission_mode.available().contains(&Mode::Bypass));
+    }
+
+    #[test]
+    fn bypass_is_refused_for_governed_runs() {
+        for extra in [
+            &[
+                "--mode",
+                "enterprise",
+                "--policy",
+                "p.json",
+                "--policy-key",
+                "k",
+            ][..],
+            &["--policy", "p.json"][..],
+            &["--identity", "id.json"][..],
+            &["--contract", "c.json"][..],
+        ] {
+            let mut args = vec!["repl", "--dangerously-bypass-permissions"];
+            args.extend_from_slice(extra);
+            let error = match parse_args(&args) {
+                Ok(_) => panic!("bypass must be refused with {extra:?}"),
+                Err(error) => error,
+            };
+            assert!(
+                error.contains("never bypass authority"),
+                "{extra:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn live_ceilings_follow_the_mode_without_rewriting_the_startup_grants() {
+        let mut cfg = Config::baseline();
+        cfg.allow_write = false;
+        cfg.allow_exec = false;
+        cfg.write_paths = vec![PathBuf::from("src")];
+        cfg.permission_mode = Arc::new(ModeCell::new(Mode::Manual, true));
+        assert!(!cfg.writes_enabled() && !cfg.exec_enabled());
+        assert!(!cfg.write_scope_allows(Path::new("docs/a.md")));
+        assert!(cfg.write_scope_allows(Path::new("src/a.rs")));
+
+        cfg.permission_mode.set(Mode::Bypass).unwrap();
+        assert!(cfg.writes_enabled() && cfg.exec_enabled());
+        assert!(cfg.write_scope_allows(Path::new("docs/a.md")));
+
+        cfg.permission_mode.set(Mode::AcceptEdits).unwrap();
+        assert!(
+            !cfg.writes_enabled() && !cfg.exec_enabled(),
+            "ceilings are back"
+        );
+        assert!(!cfg.write_scope_allows(Path::new("docs/a.md")));
+    }
+
+    #[test]
+    fn settings_default_mode_sets_the_start_mode_and_the_flag_wins() {
+        let dir = std::env::temp_dir().join(format!("jani-mode-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"permissions":{"defaultMode":"plan"}}"#,
+        )
+        .unwrap();
+        let path = file.to_str().unwrap();
+        let cfg = parse_args(&["repl", "--settings", path]).unwrap();
+        assert_eq!(cfg.live_mode(), Mode::Plan);
+        let cfg = parse_args(&["repl", "--settings", path, "--permission-mode", "auto"]).unwrap();
+        assert_eq!(cfg.live_mode(), Mode::Auto, "the flag outranks settings");
+
+        std::fs::write(
+            &file,
+            r#"{"version":1,"permissions":{"defaultMode":"bypassPermissions"}}"#,
+        )
+        .unwrap();
+        assert!(
+            parse_args(&["repl", "--settings", path]).is_err(),
+            "settings can never select bypass"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -123,6 +123,17 @@ struct Shared {
     shutting_down: AtomicBool,
     /// Where the agent asks about commands `--exec smart` cannot classify as safe.
     gate: std::sync::Arc<crate::consent::ConsentGate>,
+    /// Journals and applies permission-mode changes from the picker while a turn
+    /// owns the agent. Replaced when the session resumes another task.
+    mode_audit: Mutex<Option<crate::mode::ModeAudit>>,
+}
+
+impl Shared {
+    fn set_mode_audit(&self, audit: crate::mode::ModeAudit) {
+        if let Ok(mut slot) = self.mode_audit.lock() {
+            *slot = Some(audit);
+        }
+    }
 }
 
 fn random_hex(bytes: usize) -> JResult<String> {
@@ -181,6 +192,7 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
         cancel: AtomicBool::new(false),
         shutting_down: AtomicBool::new(false),
         gate: Arc::new(crate::consent::ConsentGate::default()),
+        mode_audit: Mutex::new(None),
     });
     {
         // A closed stdout must not take the server down.
@@ -188,10 +200,17 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
         let _ = writeln!(out, "Jani workspace: {address}/#token={}", shared.token);
         let _ = writeln!(
             out,
-            "Local only. Authority is frozen at startup (writes: {}, commands: {}). Press Ctrl+C to stop.",
+            "Local only. Authority is frozen at startup (writes: {}, commands: {}; permission mode: {}). Press Ctrl+C to stop.",
             cfg.allow_write,
-            cfg.exec_mode.as_str()
+            cfg.exec_mode.as_str(),
+            cfg.live_mode().label()
         );
+        if cfg.permission_mode.bypass_available() {
+            let _ = writeln!(
+                out,
+                "WARNING: --dangerously-bypass-permissions is on. Bypass can be chosen in this workspace; it lifts the edit and command limits and stops all prompts. Deny rules, the hard-deny list, protected paths and the audit record still apply."
+            );
+        }
     }
     // One supervised async actor owns the session and its mutable ledgers.
     // A busy session rejects extra turns rather than accumulating work.
@@ -316,6 +335,7 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
         }
     };
     agent.set_consent(shared.gate.clone());
+    shared.set_mode_audit(agent.mode_audit());
     shared.meta(|t| {
         t.model = agent.model().to_string();
         t.task_id = agent.task_id().to_string();
@@ -357,6 +377,7 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
                 }) {
                     Ok(mut resumed) => {
                         resumed.set_consent(shared.gate.clone());
+                        shared.set_mode_audit(resumed.mode_audit());
                         agent = resumed;
                         shared.push(
                             "note",
@@ -859,6 +880,8 @@ fn route(shared: &Shared, request: &Request) -> Reply {
         ("GET", "/api/tasks") => list_tasks(cfg, &request.query),
         ("POST", "/api/session/send") => send(shared, request),
         ("POST", "/api/session/resume") => resume_session(shared, request),
+        ("GET", "/api/mode") => Ok((200, mode_view(cfg))),
+        ("POST", "/api/mode") => set_mode(shared, request),
         ("POST", "/api/consent") => answer_consent(shared, request),
         ("POST", "/api/answer") => answer_question(shared, request),
         ("POST", "/api/session/cancel") => {
@@ -927,6 +950,9 @@ fn overview(shared: &Shared) -> JResult<Value> {
             "sandbox": cfg.sandbox_mode.as_str(),
             "network": cfg.sandbox_net.as_str(),
             "permissions": cfg.permissions.as_ref().map(|p| p.describe()),
+            "writesEnabled": cfg.writes_enabled(),
+            "execEnabled": cfg.exec_enabled(),
+            "mode": mode_view(cfg),
         },
         "model": {
             "name": cfg.model,
@@ -1290,8 +1316,10 @@ fn session(shared: &Shared, request: &Request) -> Value {
             "text": q.text,
             "options": q.options,
         })),
+        "mode": mode_view(&shared.cfg),
         "consent": shared.gate.pending().map(|(id, q)| json!({
             "id": id,
+            "kind": if q.kind == crate::consent::ConsentKind::Edit { "edit" } else { "command" },
             "argv": q.argv,
             "command": q.argv.join(" "),
             "reason": q.reason,
@@ -1323,6 +1351,51 @@ fn answer_question(shared: &Shared, request: &Request) -> Reply {
     } else {
         Err((409, "that question is no longer waiting".into()))
     }
+}
+
+/// The permission mode and the modes this session may switch to. Bypass is
+/// listed only when the process was started with --dangerously-bypass-permissions.
+fn mode_view(cfg: &Config) -> Value {
+    let live = cfg.live_mode();
+    json!({
+        "id": live.as_str(),
+        "label": live.label(),
+        "summary": live.summary(),
+        "bypassAvailable": cfg.permission_mode.bypass_available(),
+        "modes": cfg.permission_mode.available().into_iter().map(|mode| json!({
+            "id": mode.as_str(),
+            "label": mode.label(),
+            "summary": mode.summary(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The operator picks a mode. The model has no tool that reaches this route, and
+/// Bypass is refused unless the process was started with the explicit flag.
+fn set_mode(shared: &Shared, request: &Request) -> Reply {
+    let body = json_body(request)?;
+    let wanted = body["mode"]
+        .as_str()
+        .ok_or((400, "mode is required".to_string()))?;
+    let mode = crate::permissions::Mode::from_input(wanted).map_err(|e| (400, e))?;
+    let audit = shared
+        .mode_audit
+        .lock()
+        .map_err(|_| server_error("session state unavailable".into()))?
+        .clone()
+        .ok_or((503, "the session has not started yet".to_string()))?;
+    if mode == crate::permissions::Mode::Bypass && !shared.cfg.permission_mode.bypass_available() {
+        return Err((
+            403,
+            "Bypass permissions is not enabled for this workspace. It can only be turned on by restarting with --dangerously-bypass-permissions".into(),
+        ));
+    }
+    let from = audit.cell().get();
+    let applied = audit.switch(mode).map_err(|e| (422, e))?;
+    if applied != from {
+        shared.push("note", crate::agent::mode_notice(applied), json!({}));
+    }
+    Ok((200, mode_view(&shared.cfg)))
 }
 
 /// The operator's answer to a "may I run this?" card.
