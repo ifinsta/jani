@@ -31,7 +31,7 @@ hash-chained journal, persisted budgets, approvals and OS sandbox selection. The
 proposal review in
 [`docs/jani_enterprise_proposals/IMPLEMENTATION_REVIEW.md`](jani_enterprise_proposals/IMPLEMENTATION_REVIEW.md)
 lists what is still missing; notably there is no production identity provider
-integration (the `cloud/` prototype signs in through SIWI), no policy
+integration (the `cloud/` prototype signs in through ifinsta-auth), no policy
 administration, no WASM plugin execution (only signed sidecar plugins run, on
 Linux with bubblewrap) and no Windows enterprise confinement.
 

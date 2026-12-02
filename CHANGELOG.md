@@ -28,7 +28,7 @@ This page records what changed and what it means for compatibility. It is a deve
 
 ## Unreleased: documentation accuracy
 
-- README and architecture overview now say what exists: identity assertion verification and the SIWI sign-in in the `cloud/` prototype, task checkpoints that resume a conversation, signed sidecar plugin execution, and `jani work run --watch`. They no longer claim there is no identity integration, no checkpointing and no plugin executor, and they state the real limits instead.
+- README and architecture overview now say what exists: identity assertion verification and the ifinsta-auth sign-in in the `cloud/` prototype, task checkpoints that resume a conversation, signed sidecar plugin execution, and `jani work run --watch`. They no longer claim there is no identity integration, no checkpointing and no plugin executor, and they state the real limits instead.
 
 ## Unreleased: mission templates (proposal 08, R1a)
 

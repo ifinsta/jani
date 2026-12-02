@@ -62,7 +62,7 @@ Jani is a standalone coding agent. The agent loop, tool dispatch, workspace hand
 
 Jani is **not** a production hosted control plane (`cloud/` is a one-container prototype), a multi-agent runtime (coordination between agents is external to this binary), an OS sandbox on every platform, or an unattended operator for many users. What exists today, and where it stops:
 
-- **Identity:** enterprise mode verifies signed identity assertions (issuer, tenant, principal, expiry, nonce replay protection), and the `cloud/` prototype signs people in through SIWI against ifinsta accounts. There is no qualified production identity provider integration and no external entitlement (Authority) service.
+- **Identity:** enterprise mode verifies signed identity assertions (issuer, tenant, principal, expiry, nonce replay protection), and the `cloud/` prototype signs people in through ifinsta-auth against ifinsta accounts. There is no qualified production identity provider integration and no external entitlement (Authority) service.
 - **Coordination:** state is local SQLite. There is no distributed coordinator and no cross-host lease or fencing.
 - **Checkpoints:** a task's conversation is saved in a checkpoint, with secrets scrubbed, and a later run with the same task id resumes it. A model request interrupted mid-way is not resumed, and a task whose worker died mid-way is quarantined, not replayed.
 - **Plugins:** only signed sidecar plugins can run, brokered through bubblewrap on Linux. WASM and builtin plugin types are declared but not executable. The end-to-end test of the sidecar path is skipped in CI because it needs a bubblewrap host.
