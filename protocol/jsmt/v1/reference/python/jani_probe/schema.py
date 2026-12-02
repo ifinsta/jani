@@ -93,3 +93,55 @@ def validate(envelope: dict) -> None:
             raise ValueError("invalid coverage details")
     if len(canonical(envelope)) > MAX_PAYLOAD_BYTES:
         raise ValueError("oversized envelope")
+
+def validate_portable(raw: bytes) -> tuple[dict, bytes, str]:
+    """Opt-in common-domain admission for new producers, not a spool rewrite."""
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_PAYLOAD_BYTES:
+        raise ValueError("payload_bounds")
+    def pairs(items):
+        result = {}
+        for k, v in items:
+            if k in result:
+                raise ValueError("duplicate_json_key")
+            result[k] = v
+        return result
+    def integer(v):
+        n = int(v)
+        if not -(2**63) <= n < 2**63:
+            raise ValueError("portable_integer_range")
+        return n
+    def floating(v):
+        n = float(v)
+        if not math.isfinite(n) or abs(n) > 1048576 or not (n * 256).is_integer():
+            raise ValueError("portable_float_range")
+        return n
+    def reject(_):
+        raise ValueError("nonfinite_json")
+    try:
+        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
+                         parse_int=integer, parse_float=floating, parse_constant=reject)
+        validate(obj)
+        def text_bytes(v, low, high):
+            return type(v) is str and low <= len(v.encode("utf-8")) <= high
+        def labels(v):
+            return type(v) is dict and len(v) <= 8 and all(
+                text_bytes(k, 1, 100) and text_bytes(x, 0, 100) for k, x in v.items())
+        if not text_bytes(obj["observed_at"], 1, 64):
+            raise ValueError("invalid_time")
+        for m in obj["metrics"]:
+            if not labels(m["attributes"]):
+                raise ValueError("invalid_labels")
+        for log in obj["logs"]:
+            if (not 0 <= log["time_unix_nano"] < 2**63 or type(log["body"]) is not str
+                    or set(log["resource"]) != {"service.name"} or not labels(log["attributes"])):
+                raise ValueError("invalid_log")
+        for item in obj["coverage"]:
+            if not all(text_bytes(item[k], 1 if k == "service" else 0, 160)
+                       for k in ("service", "source", "reason")):
+                raise ValueError("invalid_coverage")
+        canonical_bytes = canonical(obj)
+        if raw != canonical_bytes:
+            raise ValueError("portable_noncanonical")
+        return obj, canonical_bytes, hashlib.sha256(canonical_bytes).hexdigest()
+    except (TypeError, KeyError, UnicodeError, RecursionError, OverflowError) as e:
+        raise ValueError("portable_json") from e
