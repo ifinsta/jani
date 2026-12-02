@@ -13,6 +13,8 @@ Status: source-reviewed capability inventory and roadmap, not production certifi
 | Audit | [Journal](../../backend/core/src/journal.rs), [dispatch audit](../../backend/store/src/dispatch.rs) | Scoped cross-workspace search, signed export, legal holds and immutable archival |
 | Residency/retention | [Data controls](../../backend/core/src/data.rs), [telemetry purge](../../backend/monitoring/src/store.rs) | Verified geography, tenant retention, backup lifecycle and erasure evidence |
 
+Later increment: [09 — Enterprise controls in the dispatch store and policy kernel](09_ENTERPRISE_STORE_CONTROLS.md) adds tested library implementations for each row above (partly connected to the managed `cloud/` gateway, see 09; not independently verified); the "Remaining enterprise gate" column still applies to everything it lists as not built.
+
 The legacy hosted workspace and fixed-scope read-only management preview are separate profiles. Do not relax this boundary to wire a screen. The enterprise HTML is a fictional design, not a deployed application. Earlier controlled test results and limits are in [the implementation tracker](06_IMPLEMENTATION_TRACKER.md).
 
 ## Responsibility boundaries (proposed; verify contracts first)

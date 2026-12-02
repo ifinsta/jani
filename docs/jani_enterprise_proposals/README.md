@@ -18,6 +18,7 @@ requirement-by-requirement status, evidence and remaining gaps.
 
 6. [06 — Asynchronous, domain-independent intelligence runtime](06_ASYNC_DOMAIN_INDEPENDENT_INTELLIGENCE_RUNTIME.md) — [implementation tracker](06_IMPLEMENTATION_TRACKER.md), current migration and release gates.
 7. [07 — Enterprise consolidation](07_ENTERPRISE_CONSOLIDATION.md) and [08 — Reliable enterprise completion](08_RELIABLE_ENTERPRISE_COMPLETION.md) — [08 implementation tracker](08_IMPLEMENTATION_TRACKER.md), first-increment state and evidence.
+8. [09 — Enterprise controls in the dispatch store and policy kernel](09_ENTERPRISE_STORE_CONTROLS.md) — what the seven "Not built" rows became, what is still not connected, and the limits.
 
 ## Architectural decisions
 
