@@ -7,10 +7,12 @@
 mod approvals;
 mod auth;
 mod cgroup;
+mod controls;
 mod egress;
 mod intake;
 mod organisation;
 mod proxy;
+mod scim;
 mod secure_fs;
 mod workspace;
 
@@ -20,7 +22,7 @@ use axum::{
     extract::{FromRef, Request, State},
     http::{header, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Json, Router,
 };
 use cgroup::{Limits, Mode};
@@ -37,6 +39,8 @@ pub struct App {
     pub origin: String,
     pub tenant: String,
     pub organisation: Option<organisation::Scope>,
+    /// Lowercase-hex SHA-256 of the SCIM bearer token. SCIM routes answer 404 when this is unset.
+    pub scim_token_sha256: Option<String>,
     pub allow_consent_proxy: bool,
     pub inbox_dir: Option<PathBuf>,
     pub approvers: approvals::Approvers,
@@ -169,7 +173,7 @@ fn main() -> Result<()> {
     }
     if args.get(1).map(String::as_str) == Some("org-admin") {
         if args.len() != 3 || !is_root() {
-            anyhow::bail!("org-admin requires root and one operation: enroll, disable or offboard");
+            anyhow::bail!("org-admin requires root and one operation: enroll, disable, offboard, attest-region or purge");
         }
         use std::io::Read;
         let config = Config::from_env()?;
@@ -331,6 +335,19 @@ async fn run() -> Result<()> {
             None
         }
     };
+    let scim_token_sha256 = match std::env::var("JANI_CLOUD_SCIM_TOKEN_SHA256") {
+        Ok(hash) => {
+            if organisation.is_none() {
+                anyhow::bail!("JANI_CLOUD_SCIM_TOKEN_SHA256 requires a managed scope");
+            }
+            if !scim::valid_token_hash(&hash) {
+                anyhow::bail!("JANI_CLOUD_SCIM_TOKEN_SHA256 must be a lowercase hex SHA-256");
+            }
+            Some(hash)
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => return Err(e.into()),
+    };
     let auth = Arc::new(AccountsClient::new(config, store)?);
     let disk_check = settings.disk_check;
     let (data_dir, self_bin, uid_isolation) = (
@@ -386,6 +403,7 @@ async fn run() -> Result<()> {
         origin,
         tenant,
         organisation,
+        scim_token_sha256,
         allow_consent_proxy,
         inbox_dir,
         approvers,
@@ -432,36 +450,71 @@ async fn shutdown_signal() {
     }
 }
 
+/// The managed-scope route table. An explicit allowlist: all other HTTP paths, including the legacy
+/// worker proxy, approvals, intake and stop/reset, are denied before routing.
+fn managed_routes(auth: Arc<AccountsClient>) -> Router<AppState> {
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/cloud.css", get(asset_css))
+        .route("/cloud.js", get(asset_js))
+        .route("/", get(organisation::root))
+        .route("/cloud/identity", get(organisation::identity))
+        .route("/cloud/organisation", get(organisation::summary))
+        .route("/cloud/organisation/tasks", get(organisation::tasks))
+        .route("/cloud/organisation/missions", get(organisation::missions))
+        .route(
+            "/cloud/organisation/missionAdmin",
+            get(organisation::mission_admin_list).post(organisation::mission_change),
+        )
+        .route(
+            "/cloud/organisation/missionHistory",
+            get(organisation::mission_history),
+        )
+        .route("/cloud/organisation/members", get(organisation::members))
+        .route("/cloud/organisation/events", get(organisation::events))
+        .route("/cloud/organisation/groups", get(controls::groups))
+        .route(
+            "/cloud/organisation/groupAdmin",
+            post(controls::group_admin),
+        )
+        .route(
+            "/cloud/organisation/entitlements",
+            get(controls::entitlements).post(controls::entitlement_admin),
+        )
+        .route("/cloud/organisation/audit", get(controls::audit))
+        .route(
+            "/cloud/organisation/auditExport",
+            post(controls::audit_export),
+        )
+        .route(
+            "/cloud/organisation/auditControls",
+            get(controls::audit_controls),
+        )
+        .route("/cloud/organisation/holds", post(controls::holds))
+        .route("/cloud/organisation/usage", get(controls::usage))
+        .route(
+            "/cloud/organisation/settings",
+            get(controls::settings).post(controls::settings_admin),
+        )
+        .route(
+            "/scim/v2/ServiceProviderConfig",
+            get(scim::service_provider_config),
+        )
+        .route("/scim/v2/Groups", any(scim::groups))
+        .route("/scim/v2/Groups/{id}", any(scim::group))
+        .route("/scim/v2/Users", any(scim::users))
+        .route("/scim/v2/Users/{id}", any(scim::user))
+        .route(
+            "/cloud/organisation/dashboard.js",
+            get(organisation::dashboard_script),
+        )
+        .merge(ifinsta_auth_axum::routes(auth))
+        .fallback(organisation::unavailable)
+}
+
 fn router(state: AppState) -> Router {
     if state.app.organisation.is_some() {
-        // Explicit allowlist. All other HTTP paths, including legacy worker
-        // proxy, approvals, intake and stop/reset, are denied before routing.
-        return Router::new()
-            .route("/health", get(|| async { "ok" }))
-            .route("/cloud.css", get(asset_css))
-            .route("/cloud.js", get(asset_js))
-            .route("/", get(organisation::root))
-            .route("/cloud/identity", get(organisation::identity))
-            .route("/cloud/organisation", get(organisation::summary))
-            .route("/cloud/organisation/tasks", get(organisation::tasks))
-            .route("/cloud/organisation/missions", get(organisation::missions))
-            .route(
-                "/cloud/organisation/missionAdmin",
-                get(organisation::mission_admin_list).post(organisation::mission_change),
-            )
-            .route(
-                "/cloud/organisation/missionHistory",
-                get(organisation::mission_history),
-            )
-            .route("/cloud/organisation/members", get(organisation::members))
-            .route("/cloud/organisation/events", get(organisation::events))
-            .route(
-                "/cloud/organisation/dashboard.js",
-                get(organisation::dashboard_script),
-            )
-            .merge(ifinsta_auth_axum::routes(state.auth.clone()))
-            .fallback(organisation::unavailable)
-            .with_state(state);
+        return managed_routes(state.auth.clone()).with_state(state);
     }
     Router::new()
         .route("/health", get(|| async { "ok" }))
@@ -1031,5 +1084,220 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"],
             "intake_temporarily_disabled"
         );
+    }
+
+    mod managed_http {
+        use super::*;
+        use sha2::{Digest, Sha256};
+        use tower::ServiceExt;
+        use workspace::Plan;
+
+        const ISS: &str = "https://issuer.test";
+
+        fn app(scim_hash: Option<String>) -> (Router, std::path::PathBuf) {
+            let dir = std::env::temp_dir().join(format!(
+                "jani-http-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let scope = organisation::Scope::configure(&dir, "org-a", "risk", ISS, "jani").unwrap();
+            let settings = Settings {
+                data_dir: dir.clone(),
+                jani_bin: "/bin/sh".into(),
+                self_bin: "/bin/sh".into(),
+                jani_args: vec![],
+                passthrough_env: vec![],
+                template: None,
+                settings_file: None,
+                max_active: 1,
+                max_waiting: 0,
+                idle_ttl: Duration::from_secs(60),
+                sandbox: Sandbox::Off,
+                uid_base: None,
+                net: NetMode::Auto,
+                egress_allow: vec![],
+                limits: Limits::default(),
+                quotas: cgroup::Mode::Auto,
+                disk_check: Duration::from_secs(10),
+            };
+            let manager = Manager::new(
+                settings,
+                Plan {
+                    sandbox: Sandbox::Off,
+                    bwrap_path: None,
+                    isolated_net: false,
+                    egress: Arc::new(egress::Allow::default()),
+                    cgroups: None,
+                    notes: vec![],
+                },
+            );
+            let config = Config::new(
+                ISS,
+                "jani",
+                "https://jani.example.test/auth/callback",
+                ifinsta_auth::ClientAuth::ClientSecretBasic("x".repeat(40)),
+            )
+            .unwrap();
+            let auth = Arc::new(AccountsClient::new(config, Arc::new(MemoryStore::new())).unwrap());
+            let app = Arc::new(App {
+                manager,
+                origin: "https://jani.example.test".into(),
+                tenant: "org-a".into(),
+                organisation: Some(scope),
+                scim_token_sha256: scim_hash,
+                allow_consent_proxy: false,
+                inbox_dir: None,
+                approvers: approvals::Approvers::from_env(),
+                profiles: approvals::Profiles::new(&dir),
+                data_dir: dir.clone(),
+                self_bin: "/bin/sh".into(),
+                uid_isolation: false,
+            });
+            let state = AppState {
+                auth: auth.clone(),
+                app,
+            };
+            (managed_routes(auth).with_state(state), dir)
+        }
+
+        fn req(method: &str, uri: &str, token: Option<&str>, body: &str) -> Request {
+            let mut b = axum::http::Request::builder().method(method).uri(uri);
+            if let Some(t) = token {
+                b = b.header("authorization", format!("Bearer {t}"));
+            }
+            if !body.is_empty() {
+                b = b.header("content-type", "application/scim+json");
+            }
+            b.body(axum::body::Body::from(body.to_string())).unwrap()
+        }
+
+        async fn status(router: &Router, r: Request) -> (StatusCode, serde_json::Value) {
+            let resp = router.clone().oneshot(r).await.unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            )
+        }
+
+        #[tokio::test]
+        async fn scim_is_bearer_only_and_off_unless_configured() {
+            let hash = format!("{:x}", Sha256::digest(b"directory-token"));
+            let group = r#"{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"externalId":"eng","displayName":"Engineering","members":[]}"#;
+            // Not configured: indistinguishable from an absent route.
+            let (off, dir_off) = app(None);
+            let (st, _) = status(
+                &off,
+                req("POST", "/scim/v2/Groups", Some("directory-token"), group),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND);
+            let (on, dir) = app(Some(hash));
+            for token in [None, Some("wrong")] {
+                let (st, _) = status(&on, req("POST", "/scim/v2/Groups", token, group)).await;
+                assert_eq!(st, StatusCode::UNAUTHORIZED);
+            }
+            let (st, body) = status(
+                &on,
+                req("POST", "/scim/v2/Groups", Some("directory-token"), group),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+            assert_eq!(body["displayName"], "Engineering");
+            let (st, body) = status(
+                &on,
+                req("GET", "/scim/v2/Groups/eng", Some("directory-token"), ""),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(body["id"], "eng");
+            // A bad id never reaches the store; a wrong method is refused; bad content type too.
+            let (st, _) = status(
+                &on,
+                req("GET", "/scim/v2/Groups/a%2Fb", Some("directory-token"), ""),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND);
+            let (st, _) = status(
+                &on,
+                req(
+                    "GET",
+                    "/scim/v2/Users/not-a-principal",
+                    Some("directory-token"),
+                    "",
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND);
+            let (st, _) = status(
+                &on,
+                req("DELETE", "/scim/v2/Groups", Some("directory-token"), ""),
+            )
+            .await;
+            assert_eq!(st, StatusCode::METHOD_NOT_ALLOWED);
+            let mut r = req("POST", "/scim/v2/Groups", Some("directory-token"), group);
+            r.headers_mut()
+                .insert("content-type", "text/plain".parse().unwrap());
+            let (st, _) = status(&on, r).await;
+            assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            let (st, _) = status(
+                &on,
+                req(
+                    "GET",
+                    "/scim/v2/ServiceProviderConfig",
+                    Some("directory-token"),
+                    "",
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let (st, _) = status(&on, req("GET", "/scim/v2/ServiceProviderConfig", None, "")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            std::fs::remove_dir_all(dir).unwrap();
+            std::fs::remove_dir_all(dir_off).unwrap();
+        }
+
+        #[tokio::test]
+        async fn control_routes_need_a_session_and_legacy_routes_stay_closed() {
+            let (router, dir) = app(Some(format!("{:x}", Sha256::digest(b"t"))));
+            // No cookie: every session route refuses before touching the store. The SCIM token is
+            // not a session and does not open them.
+            for (method, uri) in [
+                ("GET", "/cloud/organisation/groups"),
+                ("POST", "/cloud/organisation/groupAdmin"),
+                ("GET", "/cloud/organisation/entitlements?mission=m"),
+                ("POST", "/cloud/organisation/entitlements"),
+                ("GET", "/cloud/organisation/audit"),
+                ("POST", "/cloud/organisation/auditExport"),
+                ("GET", "/cloud/organisation/auditControls"),
+                ("POST", "/cloud/organisation/holds"),
+                ("GET", "/cloud/organisation/usage"),
+                ("GET", "/cloud/organisation/settings"),
+                ("POST", "/cloud/organisation/settings"),
+            ] {
+                let (st, _) = status(&router, req(method, uri, Some("t"), "")).await;
+                assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {uri}");
+            }
+            // Legacy execution and mutation routes remain denied in the managed profile.
+            for (method, uri) in [
+                ("POST", "/cloud/stop"),
+                ("POST", "/cloud/reset"),
+                ("GET", "/cloud/approvals"),
+                ("POST", "/cloud/approvals/decide"),
+                ("GET", "/cloud/storage"),
+                ("POST", "/scim/v2/Bulk"),
+            ] {
+                let (st, _) = status(&router, req(method, uri, None, "")).await;
+                assert_eq!(st, StatusCode::FORBIDDEN, "{method} {uri}");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

@@ -170,7 +170,9 @@ impl AdmissionQueue {
         }
         if let Some(index) = self.waiting.iter().position(|(waiting, _)| waiting == key) {
             self.waiting[index].1 = now;
-            return Err(Failure::Queued { position: index + 1 });
+            return Err(Failure::Queued {
+                position: index + 1,
+            });
         }
         if self.waiting.len() >= max_waiting {
             return Err(Failure::Capacity);

@@ -1559,6 +1559,7 @@ mod tests {
                 revision: "pol-test".into(),
                 issuer: "test".into(),
                 tenant: Some("t1".into()),
+                department: None,
                 issued_at: None,
                 expires_at: None,
             },

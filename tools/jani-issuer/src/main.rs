@@ -245,6 +245,7 @@ mod tests {
                 revision: "r1".into(),
                 issuer: "sec".into(),
                 tenant: Some("acme".into()),
+                department: None,
                 issued_at: Some(now_unix()),
                 expires_at: Some(now_unix() + 600),
             },

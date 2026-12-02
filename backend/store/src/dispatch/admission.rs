@@ -9,7 +9,7 @@
 //! different store, so the outbox is delivered at least once and a consumer must call
 //! [`DispatchStore::admission_ready`] before it enqueues and again before any effect. Entitlement from
 //! an external authority service is not modelled here.
-use super::{digest, id, missions, sql, DispatchStore, Result, Role};
+use super::{digest, entitlement, id, missions, sql, DispatchStore, Result, Role};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -48,7 +48,14 @@ pub(super) fn setup(db: &Connection) -> Result<()> {
              OR NEW.seq IS NOT OLD.seq OR NEW.tenant IS NOT OLD.tenant OR NEW.task_id IS NOT OLD.task_id
              OR NEW.kind IS NOT OLD.kind OR NEW.request_digest IS NOT OLD.request_digest
              OR NEW.created_at IS NOT OLD.created_at
-           BEGIN SELECT RAISE(ABORT,'mission outbox rows are immutable'); END;",
+           BEGIN SELECT RAISE(ABORT,'mission outbox rows are immutable'); END;
+         CREATE TABLE IF NOT EXISTS mission_outbox_result(
+           seq INTEGER PRIMARY KEY, outcome TEXT NOT NULL CHECK(outcome IN ('enqueued','refused','not_actionable')),
+           detail TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS mission_outbox_result_no_update BEFORE UPDATE ON mission_outbox_result
+           BEGIN SELECT RAISE(ABORT,'outbox results are append-only'); END;
+         CREATE TRIGGER IF NOT EXISTS mission_outbox_result_no_delete BEFORE DELETE ON mission_outbox_result
+           BEGIN SELECT RAISE(ABORT,'outbox results are append-only'); END;",
     )
     .map_err(sql)
 }
@@ -89,6 +96,16 @@ pub struct OutboxItem {
     pub task_id: String,
     pub kind: String,
     pub request_digest: String,
+}
+
+/// Result of one [`DispatchStore::drain_outbox`] pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    pub enqueued: u32,
+    pub refused: u32,
+    pub skipped: u32,
+    /// Set when `enqueue` failed: the outbox sequence left pending and the error it returned.
+    pub stopped_on: Option<(u64, String)>,
 }
 
 const COLS: &str = "tenant,department,mission,revision,idempotency_key,request_digest,task_id,initiator,state,approver";
@@ -142,6 +159,14 @@ fn current(db: &Connection, a: &Admission) -> Result<()> {
     }
 }
 
+fn require_entitled(db: &Connection, a: &Admission, who: &str) -> Result<()> {
+    if entitlement::entitled(db, &a.tenant, &a.department, &a.mission, who)? {
+        Ok(())
+    } else {
+        Err("ADMISSION_NOT_ENTITLED".into())
+    }
+}
+
 fn manager(db: &Connection, a: &Admission, who: &str) -> Result<()> {
     if missions::role(db, &a.tenant, &a.department, who)?.as_deref() == Some(Role::Manager.name()) {
         Ok(())
@@ -177,6 +202,7 @@ impl DispatchStore {
             return Err("ADMISSION_REQUEST_INVALID".into());
         }
         let tx = self.tx()?;
+        super::residency::require_resident(&tx, req.tenant)?;
         if let Some(old) = load(&tx, req.tenant, req.idempotency_key)? {
             if old.department == req.department
                 && old.mission == req.mission
@@ -212,6 +238,7 @@ impl DispatchStore {
         }
         requester(&tx, &a, initiator)?;
         current(&tx, &a)?;
+        require_entitled(&tx, &a, initiator)?;
         let open: u32 = tx
             .query_row(
                 "SELECT COUNT(*) FROM mission_admission
@@ -364,6 +391,8 @@ impl DispatchStore {
         manager(&self.db, &a, approver).map_err(|_| "ADMISSION_PRINCIPAL_REVOKED".to_string())?;
         requester(&self.db, &a, &a.initiator)
             .map_err(|_| "ADMISSION_PRINCIPAL_REVOKED".to_string())?;
+        require_entitled(&self.db, &a, &a.initiator)
+            .map_err(|_| "ADMISSION_ENTITLEMENT_REVOKED".to_string())?;
         Ok(a)
     }
 
@@ -388,6 +417,69 @@ impl DispatchStore {
             })
             .map_err(sql)?;
         rows.collect::<std::result::Result<_, _>>().map_err(sql)
+    }
+
+    /// Delivers pending outbox events to a task queue, at least once and with a recheck.
+    ///
+    /// Only `mission.approved` events are actionable. For each one the admission is re-verified with
+    /// [`Self::admission_ready`] immediately before `enqueue` runs, so a revoked approver, a retired
+    /// revision or a removed entitlement stops the run; that refusal is recorded and the event is
+    /// closed, never retried. `enqueue` must be idempotent on `task_id` and must itself fence on the
+    /// admission before any effect: if it returns an error the event stays pending and draining stops,
+    /// so nothing is skipped or reordered. Every closed event leaves an append-only result row.
+    pub fn drain_outbox<F>(&mut self, limit: u32, mut enqueue: F) -> Result<DrainReport>
+    where
+        F: FnMut(&Admission) -> std::result::Result<(), String>,
+    {
+        let mut report = DrainReport::default();
+        for item in self.pending_outbox(limit)? {
+            let (outcome, detail) = if item.kind != "mission.approved" {
+                ("not_actionable", item.kind.clone())
+            } else {
+                let key: Option<String> = self
+                    .db
+                    .query_row(
+                        "SELECT idempotency_key FROM mission_admission WHERE tenant=?1 AND task_id=?2",
+                        params![item.tenant, item.task_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(sql)?;
+                let ready = match key {
+                    Some(k) => self.admission_ready(&item.tenant, &k),
+                    None => Err("ADMISSION_NOT_FOUND".to_string()),
+                };
+                match ready {
+                    Ok(a) if a.request_digest == item.request_digest => match enqueue(&a) {
+                        Ok(()) => ("enqueued", a.task_id.clone()),
+                        Err(e) => {
+                            report.stopped_on = Some((item.seq, e));
+                            return Ok(report);
+                        }
+                    },
+                    Ok(_) => ("refused", "ADMISSION_DIGEST_MISMATCH".to_string()),
+                    Err(code) => ("refused", code),
+                }
+            };
+            let tx = self.tx()?;
+            tx.execute(
+                "INSERT INTO mission_outbox_result(seq,outcome,detail,at) VALUES(?1,?2,?3,unixepoch())",
+                params![item.seq, outcome, detail],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "UPDATE mission_outbox SET delivered_at=unixepoch() WHERE seq=?1 AND delivered_at IS NULL",
+                [item.seq],
+            )
+            .map_err(sql)?;
+            tx.commit().map_err(sql)?;
+            match outcome {
+                "enqueued" => report.enqueued += 1,
+                "refused" => report.refused += 1,
+                _ => report.skipped += 1,
+            }
+        }
+        Ok(report)
     }
 
     /// Marks an event delivered once; a repeat is a harmless `false`.
@@ -741,5 +833,189 @@ mod tests {
             "UPDATE mission_outbox SET delivered_at=5 WHERE seq=1"
         ));
         assert_eq!(w.db.pending_outbox(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn entitlement_restricts_who_may_request_and_is_rechecked_before_enqueue() {
+        let mut w = world();
+        let run = "1".repeat(64);
+        // Unrestricted until a group is entitled: the role gate alone applies.
+        w.db.upsert_group(&w.manager, "a", "eng", "Engineering")
+            .unwrap();
+        w.db.entitle_mission(&w.manager, "a", "risk", "check", "eng", true)
+            .unwrap();
+        assert_eq!(
+            code(w.db.admit_mission_run(&w.operator, &req("k1", "t1", &run), 5)),
+            "ADMISSION_NOT_ENTITLED"
+        );
+        w.db.set_group_member(&w.manager, "a", "eng", &w.operator, true)
+            .unwrap();
+        w.db.admit_mission_run(&w.operator, &req("k1", "t1", &run), 5)
+            .unwrap();
+        w.db.approve_admission(&w.second_manager, "a", "k1", &run)
+            .unwrap();
+        w.db.admission_ready("a", "k1").unwrap();
+        // Removing the person from the group stops the approved run from being ready.
+        w.db.set_group_member(&w.manager, "a", "eng", &w.operator, false)
+            .unwrap();
+        assert_eq!(
+            code(w.db.admission_ready("a", "k1")),
+            "ADMISSION_ENTITLEMENT_REVOKED"
+        );
+        // Entitlement never grants a role: a group member without an operator role is still refused.
+        w.db.set_group_member(&w.manager, "a", "eng", &w.reviewer, true)
+            .unwrap();
+        assert_eq!(
+            code(w.db.admit_mission_run(&w.reviewer, &req("k2", "t2", &run), 5)),
+            "ADMISSION_REQUESTER_ROLE_DENIED"
+        );
+        // Dropping the last entitlement reopens the mission to the role gate.
+        w.db.entitle_mission(&w.manager, "a", "risk", "check", "eng", false)
+            .unwrap();
+        w.db.admission_ready("a", "k1").unwrap();
+    }
+
+    #[test]
+    fn only_the_department_manager_may_entitle_a_real_mission_to_a_real_group() {
+        let mut w = world();
+        w.db.upsert_group(&w.manager, "a", "eng", "E").unwrap();
+        for who in [&w.operator, &w.reviewer, &w.foreign_manager] {
+            assert_eq!(
+                code(w.db.entitle_mission(who, "a", "risk", "check", "eng", true)),
+                "ENTITLEMENT_MANAGER_ROLE_DENIED"
+            );
+        }
+        assert_eq!(
+            code(w.db.entitle_mission(&w.manager, "a", "risk", "nope", "eng", true)),
+            "ENTITLEMENT_MISSION_NOT_FOUND"
+        );
+        assert_eq!(
+            code(w.db.entitle_mission(&w.manager, "a", "risk", "check", "ghost", true)),
+            "GROUP_NOT_FOUND"
+        );
+        w.db.entitle_mission(&w.manager, "a", "risk", "check", "eng", true)
+            .unwrap();
+        assert_eq!(
+            w.db.mission_entitlements(&w.manager, "a", "risk", "check")
+                .unwrap(),
+            Some(vec!["eng".to_string()])
+        );
+        assert!(w
+            .db
+            .mission_entitlements(&w.operator, "a", "risk", "check")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn drain_enqueues_only_ready_approvals_exactly_once_and_logs_every_outcome() {
+        let mut w = world();
+        let (r1, r2, r3) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+        w.db.admit_mission_run(&w.operator, &req("k1", "t1", &r1), 9)
+            .unwrap();
+        w.db.approve_admission(&w.second_manager, "a", "k1", &r1)
+            .unwrap();
+        w.db.admit_mission_run(&w.operator, &req("k2", "t2", &r2), 9)
+            .unwrap(); // never approved
+        w.db.admit_mission_run(&w.operator, &req("k3", "t3", &r3), 9)
+            .unwrap();
+        w.db.approve_admission(&w.second_manager, "a", "k3", &r3)
+            .unwrap();
+        // The initiator is revoked after approval but before delivery: k3 must not run.
+        w.db.disable("a", "risk", &w.operator).unwrap();
+        let mut queue: Vec<String> = Vec::new();
+        let report =
+            w.db.drain_outbox(100, |a| {
+                queue.push(a.task_id.clone());
+                Ok(())
+            })
+            .unwrap();
+        // Both approvals belong to the now-disabled operator, so neither is ready.
+        assert!(queue.is_empty());
+        assert_eq!(report.refused, 2);
+        assert_eq!(report.skipped, 3);
+        assert!(report.stopped_on.is_none());
+        assert!(w.db.pending_outbox(100).unwrap().is_empty());
+        let detail: String =
+            w.db.db
+                .query_row(
+                    "SELECT detail FROM mission_outbox_result r JOIN mission_outbox o USING(seq)
+             WHERE o.task_id='t1' AND o.kind='mission.approved'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(detail, "ADMISSION_PRINCIPAL_REVOKED");
+        // The result log is append-only.
+        assert!(w
+            .db
+            .db
+            .execute("DELETE FROM mission_outbox_result", [])
+            .is_err());
+        assert!(w
+            .db
+            .db
+            .execute("UPDATE mission_outbox_result SET outcome='enqueued'", [])
+            .is_err());
+        // A second drain has nothing to do.
+        let again =
+            w.db.drain_outbox(100, |_| Err("must not be called".into()))
+                .unwrap();
+        assert_eq!(again, DrainReport::default());
+    }
+
+    #[test]
+    fn drain_hands_a_ready_admission_to_the_queue_once_and_resumes_after_a_failure() {
+        let mut w = world();
+        let run = "4".repeat(64);
+        w.db.admit_mission_run(&w.operator, &req("k1", "t1", &run), 9)
+            .unwrap();
+        w.db.approve_admission(&w.second_manager, "a", "k1", &run)
+            .unwrap();
+        // The queue is down: the event stays pending and nothing after it is skipped.
+        let report =
+            w.db.drain_outbox(100, |_| Err("queue unavailable".into()))
+                .unwrap();
+        assert_eq!(report.enqueued, 0);
+        assert_eq!(
+            report.stopped_on.as_ref().map(|s| s.1.as_str()),
+            Some("queue unavailable")
+        );
+        let pending = w.db.pending_outbox(100).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "mission.approved");
+        // The queue recovers: the run is enqueued exactly once and the event is closed.
+        let mut seen = Vec::new();
+        let report =
+            w.db.drain_outbox(100, |a| {
+                seen.push((a.task_id.clone(), a.request_digest.clone()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(report.enqueued, 1);
+        assert_eq!(seen, vec![("t1".to_string(), run.clone())]);
+        let again =
+            w.db.drain_outbox(100, |_| Err("must not be called".into()))
+                .unwrap();
+        assert_eq!(again.enqueued, 0);
+        // A retired revision blocks a later approval's delivery as well.
+        let run2 = "5".repeat(64);
+        w.db.admit_mission_run(&w.operator, &req("k2", "t2", &run2), 9)
+            .unwrap();
+        w.db.approve_admission(&w.second_manager, "a", "k2", &run2)
+            .unwrap();
+        let draft = MissionDraft {
+            tenant: "a",
+            department: "risk",
+            mission: "check",
+            revision: 1,
+            contract_digest: &w.digest,
+        };
+        w.db.retire_mission(&w.manager, &draft).unwrap();
+        let report =
+            w.db.drain_outbox(100, |_| Err("must not be called".into()))
+                .unwrap();
+        assert_eq!(report.refused, 1);
+        let _ = &w.reviewer;
     }
 }
