@@ -378,7 +378,7 @@ body of at most 4 KiB.
 | GET `/cloud/organisation/usage` | a manager or auditor, per department they hold that role in |
 | GET, POST `/cloud/organisation/settings` | any member reads; an organisation admin sets region and retention |
 
-Amounts are micro-USD. The agent does not yet reserve against these limits, so
+The Organisation dashboard (served at `/` to a signed-in person; tabs appear per role) is a client of exactly these routes and adds no routes of its own. Amounts are micro-USD. The agent does not yet reserve against these limits, so
 usage reports are empty until something calls the store's reservation API.
 Regions are labels an operator attests, not verified geography.
 

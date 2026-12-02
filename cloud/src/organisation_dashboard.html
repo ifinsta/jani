@@ -1,40 +1,219 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Jani organisation management</title><link rel="stylesheet" href="/cloud.css">
+<html lang="en" data-density="compact"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Jani organisation controls</title>
+<script src="/auth/ifinsta/theme.js"></script>
+<link rel="stylesheet" href="/auth/ifinsta/ui.css">
 <script src="/cloud/organisation/dashboard.js" defer></script></head>
-<body><main><h1>Organisation management</h1>
-<p>Scoped management. Agent execution is disabled in this profile.</p>
-<p id="status" role="status">Checking access…</p>
-<section id="scope" hidden><h2>Authorised scope</h2><p id="identity"></p>
-<h2>Assignments</h2><p id="tasks-status" role="status"></p>
-<table><thead><tr><th>Task</th><th>State</th><th>Agent</th><th>Epoch</th><th>Expiry (Unix)</th></tr></thead><tbody id="tasks"></tbody></table>
-<button id="tasks-next" type="button" hidden>Next assignments</button>
-<section id="directory" hidden><h2>Active departmental members</h2><p id="members-status" role="status"></p>
-<table><thead><tr><th>Principal reference</th><th>Role</th></tr></thead><tbody id="members"></tbody></table>
-<button id="members-next" type="button" hidden>Next members</button></section>
-<section id="audit" hidden><h2>Dispatch history</h2><p>Metadata only; not a consolidated journal or legal-hold export.</p><form id="audit-filter"><label>Exact task <input name="task" maxlength="128"></label>
-<label>Exact action <input name="action" maxlength="128"></label>
-<button type="submit">Search</button></form>
-<button id="audit-export" type="button">Export current filtered page (unsigned JSON)</button>
-<p id="events-status" role="status"></p>
-<table><thead><tr><th>Sequence</th><th>Task</th><th>Actor</th><th>Action</th><th>Epoch</th><th>Time (Unix)</th></tr></thead><tbody id="events"></tbody></table>
-<button id="events-next" type="button" hidden>Next events</button></section>
-<h2>Published mission references</h2><p>Publication is not an execution grant. Contract verification and invocation remain separate.</p><p id="missions-status" role="status"></p>
-<table><thead><tr><th>Mission</th><th>Revision</th><th>Contract digest</th><th>State</th></tr></thead><tbody id="missions"></tbody></table>
-<button id="missions-next" type="button" hidden>Next missions</button>
-<section id="mission-admin" hidden><h2>Mission administration</h2>
-<p>Register an exact contract digest or review a revision. This does not verify a contract or permit execution.</p>
-<p id="missionAdmin-status" role="status"></p>
-<table><thead><tr><th>Mission</th><th>Revision</th><th>Digest</th><th>State</th></tr></thead><tbody id="missionAdmin"></tbody></table>
-<button id="missionAdmin-next" type="button" hidden>Next revisions</button>
-<form id="mission-form"><label>Mission identifier <input name="mission" maxlength="128" required></label>
-<label>Revision <input name="revision" type="number" min="1" max="4294967295" required></label>
-<label>Exact contract SHA-256 <input name="contractDigest" pattern="[0-9a-f]{64}" required></label>
-<label>Action <select name="action" id="mission-action"></select></label>
-<button type="submit">Confirm mission change</button></form><p id="mission-change-status" role="status"></p>
+<body>
+<a class="c-skip-link" href="#main">Skip to content</a>
+<main id="main" class="o-container o-container--wide o-stack o-stack--lg">
+<header class="c-page-head">
+<div class="c-page-head__text">
+<p class="c-page-head__kicker">Organisation management</p>
+<h1 class="c-page-head__title">Organisation controls</h1>
+<p class="c-page-head__aside">Agent execution is switched off in this profile. Everything here is read from, and written to, the organisation&rsquo;s own record; changes are logged with who made them.</p>
+</div>
+</header>
+<p id="status" class="u-muted" role="status" aria-live="polite">Checking access…</p>
+
+<div id="scope" class="o-stack o-stack--lg" hidden>
+<section class="c-stats" aria-label="Your scope">
+<div class="c-stats__item"><span class="c-stats__label">Organisation</span><span class="c-stats__value" id="scope-org"></span></div>
+<div class="c-stats__item"><span class="c-stats__label">Department</span><span class="c-stats__value" id="scope-dept"></span></div>
+<div class="c-stats__item"><span class="c-stats__label">Your role</span><span class="c-stats__value" id="scope-role"></span></div>
+<div class="c-stats__item"><span class="c-stats__label">Agent execution</span><span class="c-stats__value">Off</span></div>
 </section>
-<section id="mission-audit" hidden><h2>Mission lifecycle history</h2><p id="missionHistory-status" role="status"></p>
-<table><thead><tr><th>Sequence</th><th>Mission</th><th>Revision</th><th>Digest</th><th>Actor</th><th>Action</th><th>Time (Unix)</th></tr></thead><tbody id="missionHistory"></tbody></table>
-<button id="missionHistory-next" type="button" hidden>Next mission events</button></section>
-<h2>Other enterprise capabilities</h2><p>Mission invocation, shared budgets, distributed fleet, domain policy administration and verified residency are not available in this management profile.</p>
-</section></main></body></html>
+
+<div class="c-tabs">
+<div class="c-tabs__list" role="tablist" aria-label="Sections" id="tabs">
+<button class="c-tabs__tab" role="tab" type="button" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" data-tab="work" hidden>Work</button>
+<button class="c-tabs__tab" role="tab" type="button" id="tab-people" aria-controls="panel-people" aria-selected="false" tabindex="-1" data-tab="people" hidden>People and groups</button>
+<button class="c-tabs__tab" role="tab" type="button" id="tab-missions" aria-controls="panel-missions" aria-selected="false" tabindex="-1" data-tab="missions" hidden>Missions</button>
+<button class="c-tabs__tab" role="tab" type="button" id="tab-audit" aria-controls="panel-audit" aria-selected="false" tabindex="-1" data-tab="audit" hidden>Audit and holds</button>
+<button class="c-tabs__tab" role="tab" type="button" id="tab-usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1" data-tab="usage" hidden>Usage</button>
+<button class="c-tabs__tab" role="tab" type="button" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-tab="settings" hidden>Residency and retention</button>
+</div>
+
+<section class="c-tabs__panel o-stack o-stack--lg" role="tabpanel" id="panel-work" aria-labelledby="tab-work" tabindex="0" hidden>
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Assignments</h2><span class="c-panel__meta" id="tasks-meta"></span></div>
+<div id="tasks-table"></div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--sm" type="button" id="tasks-next" hidden>Show more assignments</button><p class="u-muted" id="tasks-status" role="status"></p></div></div>
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Published missions</h2><span class="c-panel__meta" id="missions-meta"></span></div>
+<p class="c-panel__body u-muted">Publishing a mission is not permission to run it. Checking its contract and running it are separate steps that are not available in this profile.</p>
+<div id="missions-table"></div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--sm" type="button" id="missions-next" hidden>Show more missions</button><p class="u-muted" id="missions-status" role="status"></p></div></div>
+</section>
+
+<section class="c-tabs__panel o-stack o-stack--lg" role="tabpanel" id="panel-people" aria-labelledby="tab-people" tabindex="0" hidden>
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Groups</h2><span class="c-panel__meta" id="groups-meta"></span></div>
+<p class="c-panel__body u-muted">A group can give everyone in it a role in this department. Your directory can keep groups up to date through the SCIM endpoint, if your operator has switched it on. A person removed from a group loses the role only that group gave them.</p>
+<div id="groups-table"></div>
+<div class="c-panel__foot"><p class="u-muted" id="groups-status" role="status"></p></div></div>
+
+<div class="o-grid o-grid--lg">
+<form class="c-panel c-panel--keep" id="group-form" data-status="group-form-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Create or rename a group</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-field"><label class="c-field__label" for="group-id">Group identifier</label><input class="c-input c-input--mono" id="group-id" name="group" maxlength="128" pattern="[A-Za-z0-9._\-]+" autocomplete="off" required list="group-ids"><p class="c-field__hint">Letters, digits, dot, dash and underscore. It matches the group id your directory uses.</p></div>
+<div class="c-field"><label class="c-field__label" for="group-name">Display name</label><input class="c-input" id="group-name" name="displayName" maxlength="256" autocomplete="off" required></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit">Save group</button><p class="u-muted" id="group-form-status" role="status"></p></div>
+</form>
+
+<form class="c-panel c-panel--keep" id="member-form" data-status="member-form-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Add or remove a member</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-field"><label class="c-field__label" for="member-group">Group identifier</label><input class="c-input c-input--mono" id="member-group" name="group" maxlength="128" pattern="[A-Za-z0-9._\-]+" autocomplete="off" required list="group-ids"></div>
+<div class="c-field"><label class="c-field__label" for="member-principal">Person&rsquo;s reference</label><input class="c-input c-input--mono" id="member-principal" name="principal" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" required><p class="c-field__hint">64 characters. Copy it from the list of people below, or from the reference printed when an operator enrols someone.</p></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit" value="add">Add to group</button><button class="c-button c-button--danger" type="submit" value="remove">Remove from group</button><p class="u-muted" id="member-form-status" role="status"></p></div>
+</form>
+
+<form class="c-panel c-panel--keep" id="bind-form" data-status="bind-form-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Give a group a role</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-field"><label class="c-field__label" for="bind-group">Group identifier</label><input class="c-input c-input--mono" id="bind-group" name="group" maxlength="128" pattern="[A-Za-z0-9._\-]+" autocomplete="off" required list="group-ids"></div>
+<div class="c-field"><label class="c-field__label" for="bind-role">Role in <span id="bind-dept"></span></label><select class="c-select" id="bind-role" name="role" required>
+<option value="operator">Operator</option><option value="supervisor">Supervisor</option><option value="reviewer">Reviewer</option><option value="auditor">Auditor</option><option value="manager">Manager</option></select><p class="c-field__hint">Only this department can be changed here. Someone who already holds a different role keeps it, and is listed as a conflict.</p></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit" value="bind">Give role</button><button class="c-button c-button--danger" type="submit" value="unbind">Take role away</button><p class="u-muted" id="bind-form-status" role="status"></p></div>
+</form>
+</div>
+<datalist id="group-ids"></datalist>
+
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">People in this department</h2><span class="c-panel__meta" id="members-meta"></span></div>
+<div id="members-table"></div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--sm" type="button" id="members-next" hidden>Show more people</button><p class="u-muted" id="members-status" role="status"></p></div></div>
+</section>
+
+<section class="c-tabs__panel o-stack o-stack--lg" role="tabpanel" id="panel-missions" aria-labelledby="tab-missions" tabindex="0" hidden>
+<div class="c-panel c-panel--keep" id="mission-admin"><div class="c-panel__head"><h2 class="c-panel__title">Mission revisions</h2><span class="c-panel__meta" id="missionAdmin-meta"></span></div>
+<p class="c-panel__body u-muted">Register the exact contract digest of a revision, or review one. This does not verify the contract and does not permit anything to run.</p>
+<div id="missionAdmin-table"></div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--sm" type="button" id="missionAdmin-next" hidden>Show more revisions</button><p class="u-muted" id="missionAdmin-status" role="status"></p></div></div>
+
+<div class="o-grid o-grid--lg">
+<form class="c-panel c-panel--keep" id="mission-form" data-status="mission-change-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Change a mission revision</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-field"><label class="c-field__label" for="mission-id">Mission identifier</label><input class="c-input c-input--mono" id="mission-id" name="mission" maxlength="128" pattern="[A-Za-z0-9._\-]+" autocomplete="off" required></div>
+<div class="c-field"><label class="c-field__label" for="mission-revision">Revision</label><input class="c-input c-input--mono" id="mission-revision" name="revision" type="number" min="1" max="4294967295" required></div>
+<div class="c-field"><label class="c-field__label" for="mission-digest">Exact contract SHA-256</label><input class="c-input c-input--mono" id="mission-digest" name="contractDigest" pattern="[0-9a-f]{64}" maxlength="64" autocomplete="off" required><p class="c-field__hint">64 lowercase hexadecimal characters.</p></div>
+<div class="c-field"><label class="c-field__label" for="mission-action">What to do</label><select class="c-select" id="mission-action" name="action" required></select></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit">Confirm mission change</button><p class="u-muted" id="mission-change-status" role="status"></p></div>
+</form>
+
+<form class="c-panel c-panel--keep" id="entitle-form" data-status="entitle-status" novalidate hidden>
+<div class="c-panel__head"><h2 class="c-panel__title">Who may request a mission</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<p class="u-muted">With no group chosen, a mission is open to this department&rsquo;s operators and supervisors. Once a group is allowed, only its members may request it.</p>
+<div class="c-field"><label class="c-field__label" for="entitle-mission">Mission identifier</label><input class="c-input c-input--mono" id="entitle-mission" name="mission" maxlength="128" pattern="[A-Za-z0-9._\-]+" autocomplete="off" required></div>
+<div class="c-field"><label class="c-field__label" for="entitle-group">Group identifier</label><input class="c-input c-input--mono" id="entitle-group" name="group" maxlength="128" pattern="[A-Za-z0-9._\-]+" autocomplete="off" list="group-ids"><p class="c-field__hint">Needed to allow or stop allowing a group. Leave it empty to just list who is allowed.</p></div>
+<p class="u-muted" id="entitle-list" role="status"></p>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button" type="submit" value="list">Show who is allowed</button><button class="c-button c-button--primary" type="submit" value="allow">Allow group</button><button class="c-button c-button--danger" type="submit" value="deny">Stop allowing group</button><p class="u-muted" id="entitle-status" role="status"></p></div>
+</form>
+</div>
+</section>
+
+<section class="c-tabs__panel o-stack o-stack--lg" role="tabpanel" id="panel-audit" aria-labelledby="tab-audit" tabindex="0" hidden>
+<form class="c-panel c-panel--keep" id="audit-form" data-status="events-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Search the record</h2><span class="c-panel__meta">Only departments you audit</span></div>
+<div class="c-panel__body o-grid o-grid--sm">
+<div class="c-field"><label class="c-field__label" for="audit-department">Department</label><input class="c-input c-input--mono" id="audit-department" name="department" maxlength="128" pattern="[A-Za-z0-9._\-]*" autocomplete="off"></div>
+<div class="c-field"><label class="c-field__label" for="audit-task">Task</label><input class="c-input c-input--mono" id="audit-task" name="task" maxlength="128" pattern="[A-Za-z0-9._\-]*" autocomplete="off"></div>
+<div class="c-field"><label class="c-field__label" for="audit-action">Action</label><input class="c-input c-input--mono" id="audit-action" name="action" maxlength="128" pattern="[A-Za-z0-9._\-]*" autocomplete="off"></div>
+<div class="c-field"><label class="c-field__label" for="audit-actor">Person&rsquo;s reference</label><input class="c-input c-input--mono" id="audit-actor" name="actor" maxlength="64" pattern="([0-9a-f]{64})?" autocomplete="off"></div>
+<div class="c-field"><label class="c-field__label" for="audit-from">From (UTC date)</label><input class="c-input" id="audit-from" name="from" type="date"></div>
+<div class="c-field"><label class="c-field__label" for="audit-to">Up to and including (UTC date)</label><input class="c-input" id="audit-to" name="to" type="date"></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit">Search</button><button class="c-button" type="button" id="audit-export">Export matching events</button><p class="u-muted" id="events-status" role="status"></p></div>
+</form>
+
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Events</h2><span class="c-panel__meta" id="events-meta"></span></div>
+<div id="events-table"></div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--sm" type="button" id="events-next" hidden>Show more events</button><p class="u-muted" id="export-status" role="status"></p></div></div>
+
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Legal holds</h2><span class="c-panel__meta" id="holds-meta"></span></div>
+<p class="c-panel__body u-muted">Events under an active hold are never deleted by a retention purge. A hold can only be released by a different auditor from the one who placed it.</p>
+<div id="holds-table"></div>
+<div class="c-panel__foot"><p class="u-muted" id="holds-status" role="status"></p></div></div>
+
+<form class="c-panel c-panel--keep" id="hold-form" data-status="hold-form-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Place a hold</h2></div>
+<div class="c-panel__body o-grid o-grid--sm">
+<div class="c-field"><label class="c-field__label" for="hold-scope">Covers</label><select class="c-select" id="hold-scope" name="scope" required><option value="department">One department</option><option value="task">One task</option><option value="tenant">The whole organisation</option></select></div>
+<div class="c-field"><label class="c-field__label" for="hold-target">Department or task identifier</label><input class="c-input c-input--mono" id="hold-target" name="target" maxlength="128" pattern="[A-Za-z0-9._\-]*" autocomplete="off"><p class="c-field__hint">Leave empty for the whole organisation.</p></div>
+<div class="c-field"><label class="c-field__label" for="hold-reason">Reason</label><input class="c-input" id="hold-reason" name="reason" maxlength="500" autocomplete="off" required><p class="c-field__hint">Recorded with your name. Up to 500 characters.</p></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit">Place hold</button><p class="u-muted" id="hold-form-status" role="status"></p></div>
+</form>
+
+<div class="o-grid o-grid--lg">
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Exports</h2><span class="c-panel__meta" id="exports-meta"></span></div>
+<div id="exports-table"></div></div>
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Erasure evidence</h2><span class="c-panel__meta" id="purges-meta"></span></div>
+<p class="c-panel__body u-muted">Records of what the retention purge removed: counts and a fingerprint, never content. The purge is run by an operator; nothing here runs it.</p>
+<div id="purges-table"></div></div>
+</div>
+
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Mission lifecycle history</h2><span class="c-panel__meta" id="missionHistory-meta"></span></div>
+<div id="missionHistory-table"></div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--sm" type="button" id="missionHistory-next" hidden>Show more mission events</button><p class="u-muted" id="missionHistory-status" role="status"></p></div></div>
+</section>
+
+<section class="c-tabs__panel o-stack o-stack--lg" role="tabpanel" id="panel-usage" aria-labelledby="tab-usage" tabindex="0" hidden>
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Usage and cost</h2><span class="c-panel__meta" id="usage-meta"></span></div>
+<div class="c-panel__body c-toolbar" role="group" aria-label="Period">
+<button class="c-chip" type="button" data-days="7" aria-pressed="false">Last 7 days</button>
+<button class="c-chip" type="button" data-days="30" aria-pressed="true">Last 30 days</button>
+<button class="c-chip" type="button" data-days="90" aria-pressed="false">Last 90 days</button>
+</div>
+<p class="c-panel__body u-muted">Amounts are in US dollars as the agent reported them. They are not checked against a provider invoice. Money on hold is reserved for work that has not finished.</p>
+<section class="c-stats" aria-label="Organisation total" id="usage-total" hidden>
+<div class="c-stats__item"><span class="c-stats__label">Charged</span><span class="c-stats__value" id="usage-total-charged"></span></div>
+<div class="c-stats__item"><span class="c-stats__label">On hold</span><span class="c-stats__value" id="usage-total-held"></span></div>
+<div class="c-stats__item"><span class="c-stats__label">Entries</span><span class="c-stats__value" id="usage-total-entries"></span></div>
+<div class="c-stats__item"><span class="c-stats__label">Over their hold</span><span class="c-stats__value" id="usage-total-overruns"></span></div>
+</section>
+<h3 class="c-panel__body c-detail__title">By department</h3>
+<div id="usage-dept-table"></div>
+<h3 class="c-panel__body c-detail__title">By person in this department</h3>
+<div id="usage-people-table"></div>
+<div class="c-panel__foot"><p class="u-muted" id="usage-status" role="status"></p></div></div>
+</section>
+
+<section class="c-tabs__panel o-stack o-stack--lg" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" tabindex="0" hidden>
+<div class="c-panel c-panel--keep"><div class="c-panel__head"><h2 class="c-panel__title">Where data lives and how long it is kept</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-alert c-alert--warn" id="settings-mismatch" role="alert" hidden><div class="c-alert__body"><p class="c-alert__title">Region mismatch</p><p id="settings-mismatch-text"></p></div></div>
+<dl class="c-kv" id="settings-kv"></dl>
+<p class="u-muted">A region is a label an operator attests for this deployment. Nothing checks where a machine really is, and backups are not covered. Keeping events for a set time only makes older ones eligible for deletion: an operator runs the purge, and a legal hold always wins.</p>
+</div>
+<div class="c-panel__foot"><p class="u-muted" id="settings-status" role="status"></p></div></div>
+
+<div class="o-grid o-grid--lg" id="settings-forms" hidden>
+<form class="c-panel c-panel--keep" id="region-form" data-status="region-form-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Region label</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-field"><label class="c-field__label" for="region-value">Region</label><input class="c-input c-input--mono" id="region-value" name="value" maxlength="64" pattern="[A-Za-z0-9._\-]+" autocomplete="off"><p class="c-field__hint">For example eu-west-1. If it differs from the deployment&rsquo;s attested region, new work is refused until they match.</p></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit" value="set">Set region</button><button class="c-button c-button--danger" type="submit" value="clear">Remove region</button><p class="u-muted" id="region-form-status" role="status"></p></div>
+</form>
+<form class="c-panel c-panel--keep" id="retention-form" data-status="retention-form-status" novalidate>
+<div class="c-panel__head"><h2 class="c-panel__title">Retention period</h2></div>
+<div class="c-panel__body o-stack o-stack--sm">
+<div class="c-field"><label class="c-field__label" for="retention-value">Days to keep events</label><input class="c-input c-input--mono" id="retention-value" name="value" type="number" min="1" max="3650"><p class="c-field__hint">1 to 3650. Removing it means nothing is ever purged.</p></div>
+</div>
+<div class="c-panel__foot o-cluster"><button class="c-button c-button--primary" type="submit" value="set">Set retention</button><button class="c-button c-button--danger" type="submit" value="clear">Remove retention</button><p class="u-muted" id="retention-form-status" role="status"></p></div>
+</form>
+</div>
+<p class="u-muted" id="settings-readonly" hidden>Only an organisation admin, someone who manages every department, can change these settings.</p>
+
+<div class="c-panel c-panel--keep" id="settings-history-panel" hidden><div class="c-panel__head"><h2 class="c-panel__title">Change history</h2><span class="c-panel__meta" id="settings-history-meta"></span></div>
+<div id="settings-history-table"></div></div>
+</section>
+</div>
+</div>
+</main></body></html>
