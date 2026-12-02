@@ -70,6 +70,11 @@ fn run() -> JResult<()> {
         println!("{}", config::help());
         return Ok(());
     }
+    if cfg.command != "doctor" {
+        for warning in &cfg.settings_warnings {
+            eprintln!("Settings warning: {warning}");
+        }
+    }
     if recovery::restore_held(&cfg.state_dir)? {
         return inspect_restored(&cfg);
     }
@@ -352,6 +357,18 @@ fn doctor(cfg: &Config, catalog: &Catalog) -> JResult<()> {
                 .join(", ")
         }
     );
+    for path in &cfg.write_paths {
+        let mut origins = cfg
+            .write_path_origins
+            .iter()
+            .filter(|(p, _)| p == path)
+            .map(|(_, origin)| *origin)
+            .collect::<Vec<_>>();
+        origins.sort_unstable();
+        origins.dedup();
+        println!("Write scope source: {path:?}: {}", origins.join(", "));
+    }
+    println!("Execution mode: {}", cfg.exec_mode.as_str());
     let journal_path = cfg.state_dir.join(journal::JOURNAL_FILE);
     if journal_path.is_file() {
         let verification = journal::verify(&cfg.state_dir)?;

@@ -104,7 +104,7 @@ The full example is [settings.example.json](schemas/settings.example.json) and t
 ## Workspace and effects
 
 - `--repo` selects a worktree; `--state-dir` selects persistent state.
-- `--allow-write` requires explicit relative `--write-path` scopes. There is no implicit full-repository editing.
+- `--allow-write` requires explicit relative `--write-path` scopes (or comma-separated `JANI_WRITE_PATHS`). There is no implicit full-repository editing. Scopes are literal paths, not globs. Write authority is frozen at startup: settings and slash commands cannot widen it; restart Jani to change the grant. Example: `jani repl --allow-write --write-path backend/core/src`. Use `jani doctor` with the same flags to inspect the configured scopes and their sources.
 - `--allow-exec` permits only approved commands; `--exec-program` adds a constrained list of extra test runners.
 - `JANI_WRITE_PATHS`, `JANI_EXEC_PROGRAMS` and `JANI_SKILL_DIRS` provide environment equivalents where supported.
 - `JANI_UPDATE_SOURCE` supplies the release origin for `jani update`; `--source` overrides it. It selects where artifacts are fetched from and grants no workspace, model or authority settings. `JANI_UPDATE_KEYS` supplies comma-separated trusted Ed25519 release signers (`ID:HEX` or bare `HEX`); repeatable `--update-key` appends CLI trust roots. Update trust roots are never read from worktree settings. `JANI_UPDATE_RETRY_BASE_MS` tunes the exponential backoff base for update fetches (default 400; the cap is 8 seconds).

@@ -121,7 +121,7 @@ Approvals stay external. A denied or approval-gated tool call reports the reques
 ## Safety-relevant switches
 
 - `--repo` selects the worktree; `--state-dir` selects persistent state.
-- `--allow-write` requires at least one explicit relative `--write-path`. There is no implicit full-repository editing.
+- `--allow-write` requires explicit relative `--write-path` scopes (or comma-separated `JANI_WRITE_PATHS`). There is no implicit full-repository editing. Scopes are literal paths, not globs. Write authority is frozen at startup: settings and slash commands cannot widen it; restart Jani to change the grant. Example: `jani repl --allow-write --write-path backend/core/src`. Use `jani doctor` with the same flags to inspect the configured scopes and their sources.
 - `--allow-exec` permits only approved executable commands; `--exec-program` adds a constrained list of extra test runners.
 - `--mode enterprise`, `--policy`, `--policy-key`, `--identity`, `--identity-key`, `--revoked-key`, `--audit-anchor`, and `--contract` supply enterprise authorization and tamper-evident anchoring. Missing, unverified, or revoked authority is refused.
 - Dedicated identity roots are required; policy fallback is refused. Duplicate identity key IDs or public keys and reuse of an identity public key in policy, plugin, Lab, MCP, verifier or update roots are rejected even under aliases. Authentication alone does not grant task authority.

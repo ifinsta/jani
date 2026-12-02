@@ -7,7 +7,13 @@ version: 1.0.0
 last-reviewed: 2026-10-25
 source:
   - backend/core/src/policy.rs
-tests: []
+  - backend/core/src/config.rs
+  - backend/server/src/workspace.rs
+  - backend/server/src/broker.rs
+tests:
+  - backend/server/src/workspace.rs
+  - backend/server/src/broker.rs
+  - backend/server/tests/cli.rs
 ---
 
 # Authorization matrix
@@ -32,6 +38,7 @@ Authorization is the intersection of operator ceilings, signed identity, signed 
 - CLI approval roles are caller asserted; there is no centralized IdP, immutable key registry or real-time revocation broker.
 ## Acceptance
 - Reject self-approval, stale grants, revoked source permissions, wrong tenant, untrusted receipt and user_commit from agent.
+- Refuse writes without the operator startup grant or outside its literal relative path scopes. Explain how to restart with a valid grant without changing the decision or reason code; settings and contracts may still narrow access.
 
 ## Change control
 Source modifications require documentation review and negative tests. Neither passing compilation nor an AI claim alone proves runtime enforcement.

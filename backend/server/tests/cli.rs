@@ -1564,3 +1564,100 @@ fn ambiguous_api_urls_are_rejected_by_the_real_cli() {
     assert!(!root.join("state").exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn write_diagnostics_explain_frozen_startup_grants_and_scope_sources() {
+    let root = settings_workspace(
+        r#"{"version":1,"permissions":{"defaultMode":"acceptEdits","allow":["Edit(./src/**)"]}}"#,
+    );
+    let invoke = |command: &str, paths: Option<&str>, flags: &[&str]| {
+        let mut cmd = support::jani();
+        cmd.arg(command)
+            .arg("--repo")
+            .arg(&root)
+            .arg("--settings")
+            .arg(".jani/settings.json")
+            .args(flags)
+            .env_remove("JANI_WRITE_PATHS");
+        if let Some(paths) = paths {
+            cmd.env("JANI_WRITE_PATHS", paths);
+        }
+        cmd.output().unwrap()
+    };
+    let disabled = invoke("doctor", None, &[]);
+    assert!(disabled.status.success());
+    let out = String::from_utf8_lossy(&disabled.stdout);
+    assert!(
+        out.contains("Settings warning: settings Write/Edit"),
+        "{out}"
+    );
+    assert!(
+        out.contains("restart Jani with --allow-write and --write-path"),
+        "{out}"
+    );
+    assert!(out.contains("Writes: false"), "{out}");
+
+    let enabled = invoke(
+        "doctor",
+        Some("src, , docs,,"),
+        &[
+            "--allow-write",
+            "--write-path",
+            "tests",
+            "--write-path",
+            "src",
+        ],
+    );
+    assert!(
+        enabled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    let out = String::from_utf8_lossy(&enabled.stdout);
+    assert!(out.contains("Writes: true"), "{out}");
+    assert!(
+        out.contains(r#"Write scope source: "docs": JANI_WRITE_PATHS"#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#"Write scope source: "tests": --write-path"#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#"Write scope source: "src": --write-path, JANI_WRITE_PATHS"#),
+        "{out}"
+    );
+    assert!(out.contains("Execution mode: off"), "{out}");
+    assert!(
+        !out.contains("Settings warning: settings Write/Edit"),
+        "{out}"
+    );
+
+    let empty = invoke("doctor", Some(" , , "), &["--allow-write"]);
+    assert!(!empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stderr)
+        .contains("--allow-write requires --write-path or JANI_WRITE_PATHS"));
+
+    let startup = invoke("skills", None, &[]);
+    assert!(
+        String::from_utf8_lossy(&startup.stderr).contains("Settings warning: settings Write/Edit")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn write_diagnostics_do_not_warn_for_deny_only_rules() {
+    let root = settings_workspace(r#"{"version":1,"permissions":{"deny":["Write(./src/**)"]}}"#);
+    let out = support::jani()
+        .arg("doctor")
+        .arg("--repo")
+        .arg(&root)
+        .arg("--settings")
+        .arg(".jani/settings.json")
+        .env_remove("JANI_WRITE_PATHS")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Settings warning: settings Write/Edit"));
+    fs::remove_dir_all(root).unwrap();
+}

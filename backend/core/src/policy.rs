@@ -512,11 +512,11 @@ impl PolicyEngine {
         match request.effect {
             Effect::LocalWrite | Effect::ExternalWrite | Effect::Irreversible => {
                 if !cfg.allow_write && request.effect == Effect::LocalWrite {
-                    return deny("operator_write_denied", "file editing is not enabled");
+                    return deny("operator_write_denied", Config::WRITE_DISABLED_MESSAGE);
                 }
                 if request.action.starts_with(crate::tools::action::REPO_WRITE) && !cfg.allow_write
                 {
-                    return deny("operator_write_denied", "file editing is not enabled");
+                    return deny("operator_write_denied", Config::WRITE_DISABLED_MESSAGE);
                 }
             }
             _ => {}
@@ -534,10 +534,7 @@ impl PolicyEngine {
                 .iter()
                 .any(|scope| std::path::Path::new(path).starts_with(scope))
             {
-                return deny(
-                    "write_scope_denied",
-                    "resource is outside the operator-approved write scope",
-                );
+                return deny("write_scope_denied", &cfg.write_scope_denial(path));
             }
         }
 
