@@ -107,12 +107,12 @@
       try {
         const response = await fetch("/cloud/organisation/missionAdmin", {
           method:"POST", credentials:"same-origin", cache:"no-store", redirect:"error",
-          headers:{"content-type":"application/json","x-siwi":"1"}, body:JSON.stringify(body)
+          headers:{"content-type":"application/json","x-ifinsta-auth":"1"}, body:JSON.stringify(body)
         });
         if (response.status === 401) {
           status.textContent = "Sign in again with step-up, then confirm the change manually.";
           const link = document.createElement("a");
-          link.href = "/siwi/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2F";
+          link.href = "/auth/ifinsta/login?intent=step_up&acr=urn%3Aifinsta%3Aacr%3A2&max_age=300&return_to=%2F";
           link.textContent = "Step up";
           status.append(" ",link);
           return;

@@ -1,4 +1,4 @@
-"""Compile and test the exact cloud boundary modules without mocking SIWI.
+"""Compile and test the exact cloud boundary modules without mocking ifinsta-auth.
 
 This is a component gate, not a substitute for the full jani-cloud integration.
 Use --cross-uid on a disposable Linux runner with root or passwordless sudo.

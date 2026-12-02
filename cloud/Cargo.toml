@@ -1,5 +1,5 @@
 # Standalone on purpose: the gateway depends on a sibling checkout of
-# ifinsta/siwi (../../siwi), which the main Jani workspace must not require.
+# ifinsta/ifinsta-auth (../../siwi), which the main Jani workspace must not require.
 [workspace]
 
 [package]
@@ -12,9 +12,9 @@ publish = false
 rust-version = "1.95"
 
 [dependencies]
-siwi = { path = "../../siwi/crates/siwi" }
-siwi-axum = { path = "../../siwi/crates/siwi-axum" }
-siwi-redis = { path = "../../siwi/crates/siwi-redis", optional = true }
+ifinsta-auth = { path = "../../siwi/crates/ifinsta-auth" }
+ifinsta-auth-axum = { path = "../../siwi/crates/ifinsta-auth-axum" }
+ifinsta-auth-redis = { path = "../../siwi/crates/ifinsta-auth-redis", optional = true }
 anyhow = "1"
 libc = "0.2"
 axum = { version = "0.8", features = ["json", "macros"] }
@@ -33,7 +33,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [features]
 # Shared, encrypted session store for more than one gateway instance.
-redis = ["dep:siwi-redis"]
+redis = ["dep:ifinsta-auth-redis"]
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

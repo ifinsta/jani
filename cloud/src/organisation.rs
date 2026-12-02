@@ -11,10 +11,10 @@ use axum::{
     response::{Html, IntoResponse, Response},
     Json,
 };
+use ifinsta_auth::AccountsClient;
 use jani_store::dispatch::{principal_ref, DispatchStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use siwi::Siwi;
 use std::{
     fs,
     io::Write,
@@ -463,7 +463,7 @@ pub async fn mission_admin_list(
 pub async fn mission_change(
     State(app): State<Arc<App>>,
     person: Person,
-    sensitive: siwi_axum::SensitiveSiwiUser,
+    sensitive: ifinsta_auth_axum::SensitiveAuthUser,
     req: axum::extract::Request,
 ) -> Response {
     let Some(scope) = app.organisation.clone() else {
@@ -476,7 +476,11 @@ pub async fn mission_change(
         );
     }
     if crate::proxy::same_origin(&app, req.headers()).is_err()
-        || req.headers().get("x-siwi").and_then(|v| v.to_str().ok()) != Some("1")
+        || req
+            .headers()
+            .get("x-ifinsta-auth")
+            .and_then(|v| v.to_str().ok())
+            != Some("1")
     {
         return reply(StatusCode::FORBIDDEN, json!({"error":"origin_denied"}));
     }
@@ -651,12 +655,12 @@ pub async fn dashboard_script() -> Response {
 
 pub async fn root(
     State(app): State<Arc<App>>,
-    State(siwi): State<Arc<Siwi>>,
+    State(auth): State<Arc<AccountsClient>>,
     MaybePerson(person): MaybePerson,
 ) -> Response {
     match person {
         Some(person) => dashboard(State(app), person).await,
-        None => login_page(&siwi).await,
+        None => login_page(&auth).await,
     }
 }
 

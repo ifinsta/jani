@@ -99,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Verify cloud modules independently of private SIWI checkout
+      - name: Verify cloud modules independently of private ifinsta-auth checkout
         run: python3 tools/check_cloud_boundaries.py --cross-uid
   browser-security:
     runs-on: ubuntu-latest
@@ -121,15 +121,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: jani
-      - name: Require private SIWI read credential
+      - name: Require private ifinsta-auth read credential
         env:
-          SIWI_TOKEN: ${{ secrets.JANI_SIWI_READ_TOKEN }}
-        run: test -n "$SIWI_TOKEN" || { echo "Missing JANI_SIWI_READ_TOKEN; cloud integration not certified"; exit 1; }
+          IFINSTA_AUTH_TOKEN: ${{ secrets.JANI_IFINSTA_AUTH_READ_TOKEN }}
+        run: test -n "$IFINSTA_AUTH_TOKEN" || { echo "Missing JANI_IFINSTA_AUTH_READ_TOKEN; cloud integration not certified"; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: ifinsta/siwi
+          repository: ifinsta/ifinsta-auth
           path: siwi
-          token: ${{ secrets.JANI_SIWI_READ_TOKEN }}
+          token: ${{ secrets.JANI_IFINSTA_AUTH_READ_TOKEN }}
           persist-credentials: false
       - working-directory: jani
         run: cargo check --manifest-path cloud/Cargo.toml --all-targets

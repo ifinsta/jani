@@ -1,4 +1,4 @@
-//! One-use session-to-dispatch handoff. Only a trusted SIWI host can issue
+//! One-use session-to-dispatch handoff. Only a trusted ifinsta-auth host can issue
 //! records and only an OS-privileged broker can inspect/claim them. Signed
 //! identity is NEVER sent to the browser or workers. This is single-host.
 use super::{digest, id, principal_ref, sql, DispatchStore, Result, Role, PLANNING_CONTEXT};
@@ -74,7 +74,7 @@ fn read(db: &Connection, id_value: &str) -> Result<SessionIntent> {
     .map_err(sql)
 }
 impl DispatchStore {
-    /// Caller must derive every field from the server-verified SIWI user,
+    /// Caller must derive every field from the server-verified ifinsta-auth user,
     /// except tenant/task chosen as a requested scope. All organization
     /// permissions and maker-checker state are checked in this transaction.
     /// The signature is later independently validated by native Jani.
@@ -93,7 +93,7 @@ impl DispatchStore {
             return Err("invalid authenticated session intent".into());
         }
         let assertion: serde_json::Value = serde_json::from_slice(i.identity_json)
-            .map_err(|_| "invalid signed SIWI identity JSON")?;
+            .map_err(|_| "invalid signed ifinsta-auth identity JSON")?;
         let signature = assertion
             .get("signature")
             .ok_or("missing identity signature")?;
@@ -103,7 +103,7 @@ impl DispatchStore {
             || assertion["tenant"] != i.tenant
             || assertion["principal"] != i.principal
             || assertion["subjectType"] != "human"
-            || assertion["issuer"] != "siwi-bridge"
+            || assertion["issuer"] != "ifinsta-auth-bridge"
             || assertion["nonce"].as_str().is_none_or(|n| !id(n))
             || issued == 0
             || issued > now
@@ -172,7 +172,7 @@ impl DispatchStore {
         read(&self.db, id_value)
     }
     /// Call ONLY after verifying the exact session_hash is still active in
-    /// the shared, encrypted SIWI Redis store. Retries fail after consumption.
+    /// the shared, encrypted ifinsta-auth Redis store. Retries fail after consumption.
     pub fn claim_session(
         &mut self,
         id_value: &str,
@@ -294,7 +294,7 @@ mod tests {
         serde_json::to_vec(&serde_json::json!({
             "apiVersion":"jani.dev/v1alpha1","kind":"IdentityAssertion",
             "principal":principal,"tenant":"bank-a","subjectType":"human",
-            "issuer":"siwi-bridge",
+            "issuer":"ifinsta-auth-bridge",
             "issuedAt":101,"expiresAt":expires,"nonce":"synthetic-nonce",
             "signature":{"keyId":"fixture-key","value":"b".repeat(128)}
         }))
@@ -396,7 +396,7 @@ mod tests {
                 102
             )
             .is_err());
-        bad["issuer"] = "siwi-bridge".into();
+        bad["issuer"] = "ifinsta-auth-bridge".into();
         bad["issuedAt"] = 0.into();
         assert!(db
             .issue_session(

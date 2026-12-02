@@ -76,7 +76,7 @@ export async function startStack({ gatewayEnv = {}, files = {} } = {}) {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     writeFileSync(join(dir, "idp.key"), privateKey.export({ type: "pkcs8", format: "pem" }));
     mkdirSync(join(dir, "mail"));
-    const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ACCOUNTS_|IFINSTA_|JANI_|SIWI_)/i.test(k)));
+    const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ACCOUNTS_|IFINSTA_|JANI_)/i.test(k)));
     const accountsEnv = {
       ...base,
       ACCOUNTS_RSA_PRIVATE_KEY_FILE: join(dir, "idp.key"),
@@ -114,11 +114,11 @@ export async function startStack({ gatewayEnv = {}, files = {} } = {}) {
     const data = join(dir, "data");
     const gatewayEnvFull = {
       ...base,
-      IFINSTA_ISSUER: registration.env.SIWI_ISSUER,
-      IFINSTA_CLIENT_ID: registration.env.SIWI_CLIENT_ID,
-      IFINSTA_CLIENT_SECRET: registration.env.SIWI_CLIENT_SECRET,
-      IFINSTA_REDIRECT_URI: registration.env.SIWI_REDIRECT_URI,
-      IFINSTA_POST_LOGOUT_REDIRECT_URI: `${APP}/`,
+      IFINSTA_ISSUER: registration.env.IFINSTA_ISSUER,
+      IFINSTA_CLIENT_ID: registration.env.IFINSTA_CLIENT_ID,
+      IFINSTA_CLIENT_SECRET: registration.env.IFINSTA_CLIENT_SECRET,
+      IFINSTA_REDIRECT_URI: registration.env.IFINSTA_REDIRECT_URI,
+      IFINSTA_POST_LOGOUT_REDIRECT_URI: registration.env.IFINSTA_POST_LOGOUT_REDIRECT_URI || `${APP}/`,
       IFINSTA_SCOPES: "openid email offline_access",
       IFINSTA_DEV_ALLOW_INSECURE_LOOPBACK: "1",
       IFINSTA_RATE_LIMIT_PER_MINUTE: "5000",

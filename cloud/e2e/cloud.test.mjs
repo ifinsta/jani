@@ -22,7 +22,7 @@ async function accountsLogin(page, email) {
 // Opens the workspace by the plain redirect flow, which needs no JavaScript.
 async function signInByRedirect(context, email) {
   const page = await context.newPage();
-  await page.goto(`${stack.APP}/siwi/login?return_to=/`);
+  await page.goto(`${stack.APP}/auth/ifinsta/login?return_to=/`);
   await accountsLogin(page, email);
   await page.waitForFunction(() => document.querySelector("#acctWho")?.textContent.includes("@"), null, { timeout: 30000 });
   return page;
@@ -79,7 +79,7 @@ describe("jani-cloud with ifinsta accounts", () => {
     const state = await page.evaluate(() => JSON.stringify({ hash: location.hash, ls: { ...localStorage }, ss: { ...sessionStorage } }));
     assert.ok(!/token=[0-9a-f]{32}/.test(html + state), "the workspace token is never in the page or storage");
     const cookies = await context.cookies(stack.APP);
-    const session = cookies.find((c) => c.name.endsWith("siwi_session"));
+    const session = cookies.find((c) => c.name === "__Host-ifinsta-session" || c.name === "ifinsta_session");
     assert.ok(session.httpOnly && session.sameSite === "Lax", "session cookie is HttpOnly and SameSite=Lax");
     // Same-origin API works through the proxy; the workspace is read from the real state.
     const overview = await page.evaluate(async () => (await fetch("/api/overview", { credentials: "same-origin" })).json());
@@ -99,7 +99,7 @@ describe("jani-cloud with ifinsta accounts", () => {
     const popupP = context.waitForEvent("page", { timeout: 45000 });
     await page.locator("[data-testid=sign-in]").locator("button").click();
     // The accounts sign-in opens in the modal, then escalates to a popup for the password.
-    const escalate = page.frameLocator("[data-siwi-modal] iframe").locator("[data-escalate=password]");
+    const escalate = page.frameLocator("[data-ifinsta-auth-modal] iframe").locator("[data-escalate=password]");
     await escalate.waitFor({ state: "visible", timeout: 20000 });
     await escalate.click();
     const popup = await popupP;
@@ -206,7 +206,7 @@ describe("jani-cloud with ifinsta accounts", () => {
     // Signing out here is local: the ifinsta session survives, so coming back is
     // one tap with no password prompt, and the same workspace returns.
     const again = await context.newPage();
-    await again.goto(`${stack.APP}/siwi/login?return_to=/`);
+    await again.goto(`${stack.APP}/auth/ifinsta/login?return_to=/`);
     await again.waitForFunction(() => document.querySelector("#acctWho")?.textContent.includes("@"), null, { timeout: 30000 });
     assert.equal(await again.locator("#acctWho").textContent(), USERS.bob);
     assert.ok(!again.url().startsWith(stack.ACCOUNTS), "no credential prompt on return");
@@ -223,7 +223,7 @@ describe("jani-cloud with ifinsta accounts", () => {
     await page.waitForURL(`${stack.APP}/`, { timeout: 20000 });
     await page.waitForSelector("[data-testid=sign-in]", { timeout: 10000 });
     // With the ifinsta session gone, signing in again asks for credentials.
-    await page.goto(`${stack.APP}/siwi/login?return_to=/`);
+    await page.goto(`${stack.APP}/auth/ifinsta/login?return_to=/`);
     await page.waitForURL((u) => u.toString().startsWith(`${stack.ACCOUNTS}/login`), { timeout: 15000 });
     await context.close();
   });
@@ -270,7 +270,7 @@ describe("operating limits", () => {
       assert.equal(await a.evaluate(async () => (await fetch("/api/overview")).status), 200);
       const bobContext = await b.newContext();
       const bobPage = await bobContext.newPage();
-      await bobPage.goto(`${own.APP}/siwi/login?return_to=/`);
+      await bobPage.goto(`${own.APP}/auth/ifinsta/login?return_to=/`);
       await accountsLogin(bobPage, USERS.bob);
       await bobPage.waitForLoadState("networkidle");
       const body = JSON.parse(await bobPage.textContent("body"));
@@ -292,7 +292,7 @@ describe("operating limits", () => {
       stack = own;
       const a = await signInByRedirect(await b.newContext(), USERS.alice);
       const bobPage = await (await b.newContext()).newPage();
-      await bobPage.goto(`${own.APP}/siwi/login?return_to=/`);
+      await bobPage.goto(`${own.APP}/auth/ifinsta/login?return_to=/`);
       await accountsLogin(bobPage, USERS.bob);
       await bobPage.getByRole("heading", { name: "Waiting for a workspace" }).waitFor();
       assert.match(await bobPage.textContent("body"), /Queue position: 1/);
@@ -577,9 +577,9 @@ def test_fill():
     assert.equal(api.status, 507);
     assert.equal((await api.json()).error, "storage_full");
     // The only way back is to delete files: same-origin, and the journal is kept.
-    const denied = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: "http://attacker.example", "x-siwi": "1" }, body: "{}" });
+    const denied = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: "http://attacker.example", "x-ifinsta-auth": "1" }, body: "{}" });
     assert.equal(denied.status, 403);
-    const reset = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: own.APP, "x-siwi": "1" }, body: "{}" });
+    const reset = await fetch(own.APP + "/cloud/reset", { method: "POST", headers: { cookie, "content-type": "application/json", origin: own.APP, "x-ifinsta-auth": "1" }, body: "{}" });
     if (own.uidIsolation) {
       assert.equal(reset.status, 503, "privileged recursive reset is retired");
       assert.equal((await reset.json()).error, "isolated_maintenance_required");
@@ -649,7 +649,7 @@ describe("approvals by a designated approver", () => {
       passkeySessions.set(page, cdp);
     }
     const query = new URLSearchParams({ intent: "step_up", acr: "urn:ifinsta:acr:2", max_age: "300", return_to: returnTo });
-    await page.goto(own.APP + "/siwi/login?" + query);
+    await page.goto(own.APP + "/auth/ifinsta/login?" + query);
     await page.waitForURL(u => u.origin === own.ACCOUNTS && u.pathname === "/oidc/step-up");
     await page.locator("#verify").click();
     await page.waitForURL(own.APP + returnTo);
@@ -715,7 +715,7 @@ describe("approvals by a designated approver", () => {
     const pendingId = store().find((r) => r.status === "pending").approvalId;
     const denied = await fetch(own.APP + "/cloud/approvals/decide", {
       method: "POST",
-      headers: { cookie: await cookieOf(bob), origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+      headers: { cookie: await cookieOf(bob), origin: own.APP, "x-ifinsta-auth": "1", "content-type": "application/json" },
       body: JSON.stringify({ user: keyOf(aliceSub), id: pendingId, approve: true }),
     });
     assert.equal(denied.status, 401, "password-only approver cannot decide");
@@ -773,7 +773,7 @@ describe("approvals by a designated approver", () => {
     const cookie = await cookieOf(alice);
     const list = await (await fetch(own.APP + "/cloud/approvals", { headers: { cookie } })).json();
     assert.equal(list.pending.find((p) => p.approvalId === pending.approvalId).own, true, "flagged as her own");
-    const res = await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" }, body: JSON.stringify({ user: keyOf(aliceSub), id: pending.approvalId, approve: true }) });
+    const res = await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "x-ifinsta-auth": "1", "content-type": "application/json" }, body: JSON.stringify({ user: keyOf(aliceSub), id: pending.approvalId, approve: true }) });
     assert.equal(res.status, 409);
     assert.match((await res.json()).message, /separation of duties/i);
     assert.equal(store().find((r) => r.approvalId === pending.approvalId).status, "pending", "unchanged");
@@ -783,10 +783,10 @@ describe("approvals by a designated approver", () => {
     await freshPasskey(bob);
     const cookie = await cookieOf(bob);
     const pending = store().find((r) => r.status === "pending");
-    const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "x-siwi": "1", "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
+    const post = (extra, body) => fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, "x-ifinsta-auth": "1", "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
     const ok = { user: keyOf(aliceSub), id: pending.approvalId, approve: false };
     assert.equal((await post({}, ok)).status, 403, "no Origin");
-    assert.equal((await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "content-type": "application/json" }, body: JSON.stringify(ok) })).status, 403, "no SIWI CSRF header");
+    assert.equal((await fetch(own.APP + "/cloud/approvals/decide", { method: "POST", headers: { cookie, origin: own.APP, "content-type": "application/json" }, body: JSON.stringify(ok) })).status, 403, "no ifinsta-auth CSRF header");
     assert.equal((await post({ origin: "http://attacker.example" }, ok)).status, 403, "foreign Origin");
     assert.equal((await post({ origin: own.APP, "sec-fetch-site": "cross-site" }, ok)).status, 403);
     for (const bad of [{ ...ok, user: "../../etc" }, { ...ok, user: "z".repeat(24) }, { ...ok, id: "../x" }]) {
@@ -801,7 +801,7 @@ describe("approvals by a designated approver", () => {
   test("legacy intake refuses anonymous and authenticated delivery without acknowledgement", async () => {
     for (const cookie of ["", await cookieOf(alice), await cookieOf(bob)]) {
       const response = await fetch(own.APP + "/cloud/intake", {
-        method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+        method: "POST", headers: { cookie, origin: own.APP, "x-ifinsta-auth": "1", "content-type": "application/json" },
         body: JSON.stringify({ user: aliceSub, source: "synthetic", event: "test", reference: "fixture", deliveryId: "fixture" }),
       });
       assert.equal(response.status, 503);
@@ -813,7 +813,7 @@ describe("approvals by a designated approver", () => {
     await freshPasskey(bob);
     const cookie = await cookieOf(bob);
     const response = await fetch(own.APP + "/cloud/kill-switch", {
-      method: "POST", headers: { cookie, origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+      method: "POST", headers: { cookie, origin: own.APP, "x-ifinsta-auth": "1", "content-type": "application/json" },
       body: JSON.stringify({ reason: "synthetic test" }),
     });
     assert.equal(response.status, 200);
@@ -842,7 +842,7 @@ describe("opt-in local receipt inbox", { skip: (process.getuid?.() !== 0 || proc
       const payload = { user: a, source: "fixture", event: "review", reference: "synthetic-record", deliveryId: "d1", prompt: "synthetic" };
       const post = async (page, body) => fetch(own.APP + "/cloud/intake", {
         method: "POST",
-        headers: { cookie: await cookie(page), origin: own.APP, "x-siwi": "1", "content-type": "application/json" },
+        headers: { cookie: await cookie(page), origin: own.APP, "x-ifinsta-auth": "1", "content-type": "application/json" },
         body: JSON.stringify(body),
       });
       const list = async page => (await fetch(own.APP + "/cloud/intake", { headers: { cookie: await cookie(page) } })).json();
@@ -881,7 +881,7 @@ describe("fixed organisation management scope", { skip: (process.getuid?.() !== 
     try {
       const login = async email => {
         const page = await (await b.newContext()).newPage();
-        await page.goto(own.APP + "/siwi/login?return_to=/");
+        await page.goto(own.APP + "/auth/ifinsta/login?return_to=/");
         await accountsLogin(page, email);
         await page.waitForURL(own.APP + "/");
         return page;

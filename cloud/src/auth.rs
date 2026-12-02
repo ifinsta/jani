@@ -1,5 +1,5 @@
-//! Jani's application-facing principal, derived from SIWI's shared extractor.
-//! SIWI owns cookie parsing, session lookup and identity verification. Jani
+//! Jani's application-facing principal, derived from ifinsta-auth's shared extractor.
+//! ifinsta-auth owns cookie parsing, session lookup and identity verification. Jani
 //! owns application authorization; an unverified email never grants approval.
 
 use axum::{
@@ -8,9 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use ifinsta_auth::AccountsClient;
+use ifinsta_auth_axum::{AuthRejection, AuthUser};
 use serde_json::json;
-use siwi::Siwi;
-use siwi_axum::{SiwiRejection, SiwiUser};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -38,15 +38,15 @@ impl IntoResponse for Unauthenticated {
 impl<S> FromRequestParts<S> for Person
 where
     S: Send + Sync,
-    Arc<Siwi>: FromRef<S>,
+    Arc<AccountsClient>: FromRef<S>,
 {
     type Rejection = Unauthenticated;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let user = SiwiUser::from_request_parts(parts, state)
+        let user = AuthUser::from_request_parts(parts, state)
             .await
             .map_err(|rejection| match rejection {
-                SiwiRejection::LoginRequired => Unauthenticated(StatusCode::UNAUTHORIZED),
+                AuthRejection::LoginRequired => Unauthenticated(StatusCode::UNAUTHORIZED),
                 _ => Unauthenticated(StatusCode::SERVICE_UNAVAILABLE),
             })?;
         Ok(Person {
@@ -65,7 +65,7 @@ pub struct MaybePerson(pub Option<Person>);
 impl<S> FromRequestParts<S> for MaybePerson
 where
     S: Send + Sync,
-    Arc<Siwi>: FromRef<S>,
+    Arc<AccountsClient>: FromRef<S>,
 {
     type Rejection = std::convert::Infallible;
 
