@@ -1,5 +1,6 @@
 //! Jani Secure Machine Transport JSMT/1 shared contract.
 //! Experimental open protocol. There is no remote execution message type.
+mod portable_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -260,5 +261,65 @@ mod tests {
         let a = br#"{"version":"jani-jsmt/1","tenant_id":"t","device_id":"d","sequence":1,"observed_at":"now","metrics":[],"logs":[],"coverage":[]}"#;
         let b = br#"{"coverage":[],"logs":[],"metrics":[],"observed_at":"now","sequence":1,"device_id":"d","tenant_id":"t","version":"jani-jsmt/1"}"#;
         assert_eq!(validate(a).unwrap().2, validate(b).unwrap().2);
+    }
+}
+
+/// Proposed opt-in common-domain validation for NEW JSMT/1 producers.
+/// This preserves the legacy canonical bytes and digest for admitted inputs.
+/// Never apply to a pending historical spool or existing receipt by default.
+pub fn validate_portable(body: &[u8]) -> Result<(Envelope, Vec<u8>, String), String> {
+    portable_json::check(body)?;
+    let result = validate(body)?;
+    if result.1 != body {
+        return Err("portable_noncanonical".into());
+    }
+    Ok(result)
+}
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+    fn payload(value: &str) -> String {
+        format!(
+            r#"{{"version":"jani-jsmt/1","tenant_id":"tenant","device_id":"device","sequence":1,"observed_at":"2026-12-02T00:00:00Z","metrics":[{{"name":"system.uptime","unit":"s","value":{value},"attributes":{{}}}}],"logs":[],"coverage":[]}}"#
+        )
+    }
+    #[test]
+    fn preserves_common_domain_legacy_bytes() {
+        for v in [
+            "0",
+            "0.0",
+            "-0.0",
+            "12.75",
+            "0.00390625",
+            "1048576.0",
+            "9223372036854775807",
+        ] {
+            let raw = payload(v);
+            let (_, b, k) = validate(raw.as_bytes()).unwrap();
+            let (_, a, h) = validate_portable(&b).unwrap();
+            assert_eq!((a, h), (b, k));
+        }
+    }
+    #[test]
+    fn rejects_ambiguous_nested_fields_and_numeric_boundary() {
+        let raw = payload("1");
+        for bad in [
+            raw.replace(
+                "\"tenant_id\":\"tenant\"",
+                "\"tenant_id\":\"other\",\"tenant_id\":\"tenant\"",
+            ),
+            raw.replace(
+                "\"attributes\":{}",
+                "\"attributes\":{\"x\":\"a\",\"\\u0078\":\"b\"}",
+            ),
+            raw.replace("\"unit\":\"s\"", "\"unit\":\"s\",\"unit\":\"s\""),
+            payload("1e-7"),
+            payload("1e20"),
+            payload("0.1"),
+            payload("9223372036854775808"),
+        ] {
+            assert!(validate_portable(bad.as_bytes()).is_err(), "{bad}");
+        }
+        assert!(validate_portable(&vec![b' '; MAX_BODY + 1]).is_err());
     }
 }
