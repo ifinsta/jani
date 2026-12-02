@@ -511,17 +511,18 @@ impl PolicyEngine {
         // Operator flags are a ceiling. A policy can only narrow them.
         match request.effect {
             Effect::LocalWrite | Effect::ExternalWrite | Effect::Irreversible => {
-                if !cfg.allow_write && request.effect == Effect::LocalWrite {
+                if !cfg.writes_enabled() && request.effect == Effect::LocalWrite {
                     return deny("operator_write_denied", Config::WRITE_DISABLED_MESSAGE);
                 }
-                if request.action.starts_with(crate::tools::action::REPO_WRITE) && !cfg.allow_write
+                if request.action.starts_with(crate::tools::action::REPO_WRITE)
+                    && !cfg.writes_enabled()
                 {
                     return deny("operator_write_denied", Config::WRITE_DISABLED_MESSAGE);
                 }
             }
             _ => {}
         }
-        if request.action == crate::tools::action::COMMAND_EXEC && !cfg.allow_exec {
+        if request.action == crate::tools::action::COMMAND_EXEC && !cfg.exec_enabled() {
             return deny("operator_exec_denied", "command execution is not enabled");
         }
         if request.action.starts_with(crate::tools::action::REPO_WRITE) {
@@ -529,11 +530,7 @@ impl PolicyEngine {
                 .resource
                 .strip_prefix("repo:")
                 .unwrap_or(&request.resource);
-            if !cfg
-                .write_paths
-                .iter()
-                .any(|scope| std::path::Path::new(path).starts_with(scope))
-            {
+            if !cfg.write_scope_allows(std::path::Path::new(path)) {
                 return deny("write_scope_denied", &cfg.write_scope_denial(path));
             }
         }

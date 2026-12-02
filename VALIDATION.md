@@ -82,7 +82,7 @@ The suite does not merely exercise happy paths. Executed tests deny or reject:
 - Journal tampering, broken hash chains and budget ledgers that would otherwise widen across restarts.
 - Missing isolation profiles and unavailable sandboxes rather than falling back silently.
 - MCP forged, expired, missing-role or wildcard delegations, tampered response receipts and agent use of user-only commit tools.
-- Unknown settings fields, `bypassPermissions`, malformed permission rules and unsupported rule tools; settings allowlists that would otherwise permit a command without `--allow-exec`; settings `deny` and plan mode refusing reads, writes or commands while permitting allowed reads.
+- Unknown settings fields, `bypassPermissions` in settings or the environment, malformed permission rules and unsupported rule tools; settings allowlists that would otherwise permit a command without `--allow-exec`; settings `deny` and plan mode refusing reads, writes or commands while permitting allowed reads.
 - Inline API keys accepted but never echoed or `Debug`-printed; profile credentials never silently borrowing another provider's generic environment key.
 - Credential inheritance by child processes.
 - REPL prompt arguments and a fixed `--run`; approvals attached by the session principal, issued for another task, or already expired.

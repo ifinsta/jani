@@ -1160,3 +1160,252 @@ fn async_session_cancels_stalled_provider_and_accepts_next_turn() {
     wait_for_entry(&ui, "fresh-answer");
     server.join().unwrap();
 }
+
+// ---------------------------------------------------------------- permission modes
+
+fn write_call(path: &str, content: &str) -> Value {
+    json!({
+        "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{
+            "id": "call-w", "type": "function",
+            "function": {"name": "write", "arguments": json!({"path": path, "content": content}).to_string()}
+        }]}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2}
+    })
+}
+
+/// The agent starts on a worker a moment after the server listens; a mode
+/// change needs its session, so wait until the session reports a task.
+fn wait_for_session(ui: &Ui) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        let session = get(ui, "/api/session?after=-1").json();
+        if session["taskId"].as_str().is_some_and(|id| !id.is_empty()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the session never started");
+}
+
+fn mode_ids(reply: &Value) -> Vec<String> {
+    reply["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn modes_are_listed_and_switched_by_the_operator_and_bypass_is_refused_without_the_flag() {
+    let ui = start(&[]);
+    wait_for_session(&ui);
+    let mode = get(&ui, "/api/mode").json();
+    assert_eq!(mode["id"], "default", "the workspace starts in Manual");
+    assert_eq!(mode["bypassAvailable"], false);
+    assert_eq!(
+        mode_ids(&mode),
+        ["default", "acceptEdits", "plan", "auto"],
+        "Bypass is not even offered"
+    );
+
+    let switched = post(&ui, "/api/mode", json!({"mode": "plan"}));
+    assert_eq!(switched.status, 200, "{}", switched.body);
+    assert_eq!(switched.json()["id"], "plan");
+    assert_eq!(
+        get(&ui, "/api/session?after=-1").json()["mode"]["id"],
+        "plan"
+    );
+    assert_eq!(
+        get(&ui, "/api/overview").json()["authority"]["mode"]["label"],
+        "Plan"
+    );
+    // The friendly names work too.
+    assert_eq!(
+        post(&ui, "/api/mode", json!({"mode": "Edit automatically"})).json()["id"],
+        "acceptEdits"
+    );
+
+    for refused in ["bypassPermissions", "bypass", "Bypass permissions"] {
+        let reply = post(&ui, "/api/mode", json!({"mode": refused}));
+        assert_eq!(reply.status, 403, "{refused}: {}", reply.body);
+        assert!(reply.body.contains("--dangerously-bypass-permissions"));
+    }
+    assert_eq!(post(&ui, "/api/mode", json!({"mode": "yolo"})).status, 400);
+    assert_eq!(post(&ui, "/api/mode", json!({})).status, 400);
+    assert_eq!(
+        get(&ui, "/api/mode").json()["id"],
+        "acceptEdits",
+        "a refused request changes nothing"
+    );
+
+    // No token, no switch.
+    let anonymous = request(
+        &ui,
+        "POST",
+        "/api/mode",
+        &[("Content-Type", "application/json".into())],
+        &json!({"mode": "auto"}).to_string(),
+    );
+    assert_ne!(anonymous.status, 200);
+    assert_eq!(get(&ui, "/api/mode").json()["id"], "acceptEdits");
+
+    // Every accepted switch is in the audit chain; refused ones are not.
+    let journal = get(&ui, "/api/journal?limit=200").json().to_string();
+    assert!(journal.contains("agent.mode"), "{journal}");
+    assert!(journal.contains("permission_mode_switched"), "{journal}");
+    assert!(!journal.contains("permission_bypass_started"), "{journal}");
+}
+
+#[test]
+fn the_bypass_flag_makes_bypass_selectable_and_it_is_journaled_from_the_start() {
+    let ui = start(&["--dangerously-bypass-permissions"]);
+    wait_for_session(&ui);
+    let mode = get(&ui, "/api/mode").json();
+    assert_eq!(mode["id"], "bypassPermissions");
+    assert_eq!(mode["bypassAvailable"], true);
+    assert!(mode_ids(&mode).contains(&"bypassPermissions".to_string()));
+    // Bypass lifts the startup limits the status line reports.
+    let authority = get(&ui, "/api/overview").json()["authority"].clone();
+    assert_eq!(authority["writesEnabled"], true);
+    assert_eq!(authority["execEnabled"], true);
+    assert_eq!(
+        authority["allowWrite"], false,
+        "the startup grant is untouched"
+    );
+
+    // Leaving Bypass puts the limits back; it can be re-entered because the flag was typed.
+    assert_eq!(
+        post(&ui, "/api/mode", json!({"mode": "default"})).json()["id"],
+        "default"
+    );
+    let authority = get(&ui, "/api/overview").json()["authority"].clone();
+    assert_eq!(authority["writesEnabled"], false);
+    assert_eq!(authority["execEnabled"], false);
+    assert_eq!(
+        post(&ui, "/api/mode", json!({"mode": "bypassPermissions"})).status,
+        200
+    );
+
+    let journal = get(&ui, "/api/journal?limit=200").json().to_string();
+    assert!(journal.contains("permission_bypass_started"), "{journal}");
+    assert!(journal.contains("permission_mode_switched"), "{journal}");
+}
+
+#[test]
+fn bypass_cannot_be_combined_with_a_signed_policy_or_enterprise_mode() {
+    let output = support::jani()
+        .args([
+            "ui",
+            "--port",
+            "0",
+            "--dangerously-bypass-permissions",
+            "--policy",
+            "p.json",
+        ])
+        .env("JANI_API_KEY", "test-key")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("never bypass authority"), "{stderr}");
+    // And the environment is not a way in.
+    let output = support::jani()
+        .args(["ui", "--port", "0"])
+        .env("JANI_API_KEY", "test-key")
+        .env("JANI_PERMISSION_MODE", "bypassPermissions")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--dangerously-bypass-permissions"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn manual_mode_asks_before_an_edit_in_the_workspace_and_the_answer_decides() {
+    let base = scripted_provider(vec![
+        write_call("made.txt", "one"),
+        say("first done"),
+        write_call("made.txt", "two"),
+        say("second done"),
+    ]);
+    let ui = start_with_env(
+        &["--allow-write", "--write-path", "made.txt"],
+        &[("JANI_API_BASE", base), ("JANI_MODEL", "scripted".into())],
+    );
+    post(&ui, "/api/session/send", json!({"text": "write a file"}));
+    let question = wait_for_consent(&ui);
+    assert_eq!(question["kind"], "edit");
+    assert_eq!(question["command"], "made.txt");
+    assert!(question["reason"]
+        .as_str()
+        .unwrap()
+        .contains("create made.txt"));
+    assert!(
+        !ui.root.join("repo/made.txt").exists(),
+        "nothing is written while it asks"
+    );
+    // "always" has no meaning for an edit, but the workspace treats it as "session".
+    assert_eq!(
+        post(
+            &ui,
+            "/api/consent",
+            json!({"id": question["id"], "answer": "session"})
+        )
+        .status,
+        200
+    );
+    wait_for_entry(&ui, "first done");
+    assert_eq!(
+        std::fs::read_to_string(ui.root.join("repo/made.txt")).unwrap(),
+        "one"
+    );
+    assert_eq!(
+        get(&ui, "/api/mode").json()["id"],
+        "acceptEdits",
+        "answering for the session switched to Edit automatically"
+    );
+
+    // The next edit does not ask.
+    post(&ui, "/api/session/send", json!({"text": "again"}));
+    wait_for_entry(&ui, "second done");
+    assert!(get(&ui, "/api/session?after=-1").json()["consent"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(ui.root.join("repo/made.txt")).unwrap(),
+        "two"
+    );
+    let journal = get(&ui, "/api/journal?limit=200").json().to_string();
+    assert!(journal.contains("edit_operator_session"), "{journal}");
+}
+
+#[test]
+fn declining_an_edit_leaves_the_file_alone() {
+    let base = scripted_provider(vec![write_call("made.txt", "one"), say("not written")]);
+    let ui = start_with_env(
+        &["--allow-write", "--write-path", "made.txt"],
+        &[("JANI_API_BASE", base), ("JANI_MODEL", "scripted".into())],
+    );
+    post(&ui, "/api/session/send", json!({"text": "write a file"}));
+    let question = wait_for_consent(&ui);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/consent",
+            json!({"id": question["id"], "answer": "deny"})
+        )
+        .status,
+        200
+    );
+    wait_for_entry(&ui, "not written");
+    assert!(!ui.root.join("repo/made.txt").exists());
+    assert_eq!(
+        get(&ui, "/api/mode").json()["id"],
+        "default",
+        "a refusal keeps Manual"
+    );
+    let journal = get(&ui, "/api/journal?limit=200").json().to_string();
+    assert!(journal.contains("edit_operator_declined"), "{journal}");
+}

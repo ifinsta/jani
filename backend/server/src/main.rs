@@ -25,6 +25,7 @@ mod mcp_supervisor;
 mod mcp_work;
 mod memory;
 mod mirror;
+mod mode;
 mod model;
 mod native;
 mod plugins;

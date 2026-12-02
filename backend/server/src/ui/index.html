@@ -666,6 +666,23 @@ body{background:var(--surface)}
 .pmenu .mi svg{width:16px;height:16px;color:var(--text-3)}
 .pmenu.pask{left:auto;right:0;min-width:300px;padding:12px;display:flex;flex-direction:column;gap:8px}
 .pmenu.pask[hidden]{display:none}
+.modechip{font-weight:600;color:var(--text)}
+.modechip.bypass{background:var(--bad-tint);border-color:transparent;color:var(--bad)}
+.modechip .i{width:14px;height:14px}
+.pmenu.mmenu{min-width:300px;max-width:min(380px,100%)}
+.pmenu .mi.mode{height:auto;min-height:44px;padding:8px 10px;align-items:flex-start}
+.pmenu .mi.mode .mtxt{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.pmenu .mi.mode .mtxt .d{font-size:12px;color:var(--text-2);white-space:normal}
+.pmenu .mi.mode .mk{width:16px;height:16px;flex:none;color:var(--accent);visibility:hidden}
+.pmenu .mi.mode[aria-checked="true"] .mk{visibility:visible}
+.pmenu .mi.mode.danger .mtxt b{color:var(--bad)}
+.pmenu .confirm{padding:6px 10px 10px;display:flex;flex-direction:column;gap:8px;white-space:normal}
+.btn.dangerfill{background:var(--bad);border-color:var(--bad);color:#fff}
+.modebar{flex:none;display:flex;align-items:center;gap:10px;padding:6px 12px;background:var(--bad-tint);color:var(--bad);border-bottom:1px solid var(--line);font-size:13px}
+.modebar[hidden]{display:none}
+.modebar b{font-weight:700}
+.modebar span.sp{flex:1;min-width:0}
+.card.plan>.h{background:var(--info-tint);color:var(--info)}
 .pmenu.pask p{margin:0;font-size:12.5px}
 .sitem{display:flex;align-items:baseline;gap:12px;width:100%;padding:7px 10px;border:0;background:none;border-radius:8px;cursor:pointer;color:var(--text);font:inherit;text-align:left}
 .sitem[aria-selected="true"]{background:var(--surface-3)}
@@ -741,6 +758,7 @@ body{background:var(--surface)}
   <aside class="sb" id="rail" aria-label="Sections"></aside>
   <div class="sash" id="sash" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the sidebar"></div>
   <div class="main">
+    <div class="modebar" id="modebar" role="status" hidden></div>
     <div class="fab" id="top"></div>
     <main class="view" id="view" tabindex="-1"></main>
   </div>
@@ -816,7 +834,7 @@ function stFor(s){var w=statusWord(s);return st(w[0],w[1])}
 var CMDS=[['help','','Show every command'],['status','','Show authority, task, model and history'],['model','NAME','Switch model or profile for later turns'],['skills','','List the skills Jani knows'],['inspect','RUN_ID','Show what happened in a run'],['budget','','Show the limits and what is used'],['approvals','','List approval requests'],['approval','ID','Attach an approval someone already decided'],['new','','Start a new conversation'],['exit','','End the session']];
 var STARTERS=[['Map this project','Map the modules and how they depend on each other. Read only: do not edit files or run commands.'],['Plan the next piece of work','Propose phases and acceptance criteria for the next piece of work. Do not edit files or run commands.'],['Find the biggest risks','Look for security and quality risks and cite the files. Read only: do not make changes.'],['Find what is not tested','Find workflows that have no tests and the failures that are likely there. Do not edit files or run commands.']];
 var S={ov:null,runs:[],runId:null,run:null,approvals:[],journal:null,budgets:[],tasks:[],page:'home',tech:false,jf:'all',acct:null,approver:null,mapSel:null,insTab:'mirror',setTab:'system',ruleOpen:{},apDetail:{},verify:null,evidence:null,recovery:null};
-var T={entries:[],last:-1,busy:false,step:'',ended:false,turns:0,model:'',taskId:'',fault:null,consent:null,question:null,follow:true,open:{}};
+var T={mode:null,planDone:-1,entries:[],last:-1,busy:false,step:'',ended:false,turns:0,model:'',taskId:'',fault:null,consent:null,question:null,follow:true,open:{}};
 var PAGES={home:['Today','What needs you, and what Jani is doing','home'],work:['Work','Ask Jani, watch it work, decide when it asks','chat'],tasks:['Tasks','Work in progress and work to pick back up','tasks'],map:['How it fits','Follow one piece of work from what it read to the proof it left','map'],proof:['Proof','A plain record of who did what','shield'],rules:['Rules','What Jani may do, what needs a person, and the limits','lock'],insights:['Insights','What the record suggests, and what is running','chart'],setup:['Setup','Safety, tools and updates','gear'],plugins:['Plugins','Connectors Jani can use, who signed them, and what each may do','plug'],approvals:['Approvals','Actions people are waiting to take, for you to decide','stamp'],org:['Organisation','Who this is for, what is in force, and the emergency stop','building'],about:['About','How this workspace behaves','info']};
 function isApprover(){return !!(S.approver&&S.approver.approver)}
 function roleName(){return hosted()?(isApprover()?'Approver':'Member'):'Operator'}
@@ -930,14 +948,16 @@ function renderTop(){
 }
 function renderStatus(){
   var o=S.ov||{},a=o.authority||{},j=o.journal||{},n=needsCount(),wt=o.proxied?'your workspace':String(o.worktree||'').split(/[\\/]/).filter(Boolean).pop()||'';
-  var can=a.allowWrite||a.allowExec;
+  var mid=modeId(),by=mid==='bypassPermissions',wr=by||(a.allowWrite&&mid!=='plan'),ex=by||(a.allowExec&&mid!=='plan');
+  var can=wr||ex;
   var h='<button class="si" title="'+esc(o.proxied?'A private worktree only you can see':o.worktree||'')+'">'+ico('branch')+'<span id="wt">'+esc(clip(wt,30))+'</span></button>'+
-   '<button class="si" id="stAuth" title="Authority is fixed when Jani starts">'+ico('lock')+'<span>'+(can?(a.allowWrite?'Can edit files':'')+(a.allowWrite&&a.allowExec?' · ':'')+(a.allowExec?(a.execMode==='smart'?'Runs safe commands':'Runs listed commands'):''):'Read only')+'</span></button>'+
+   (T.mode?'<button class="si'+(by?' bad':'')+'" id="stMode" title="Permission mode: '+esc(T.mode.summary)+'">'+ico(by?'alert':'shield')+'<span>'+esc(T.mode.label)+'</span></button>':'')+'<button class="si" id="stAuth" title="Authority is fixed when Jani starts">'+ico('lock')+'<span>'+(can?(wr?(by?'Can edit any file':'Can edit files'):'')+(wr&&ex?' · ':'')+(ex?(by?'Runs any command':a.execMode==='smart'?'Runs safe commands':'Runs listed commands'):''):(mid==='plan'?'Planning only':'Read only'))+'</span></button>'+
    '<button class="si '+(j.ok===false?'bad':'ok')+'" id="stRec" title="Every decision is chained so edits can be detected">'+ico(j.ok===false?'alert':'shield')+'<span>'+(j.ok===false?'Record damaged':'Record verified')+'</span></button><span class="gap"></span>'+
    (S.page==='work'?'<button class="si" id="stPanel" aria-pressed="'+P.panel+'" title="'+(P.panel?'Hide':'Show')+' details (Ctrl+J)">'+ico('panel-r')+'<span>Details</span></button>':'')+
    (n?'<button class="si warn" id="stNeed">'+ico('bell')+'<span>'+n+' need'+(n===1?'s':'')+' you</span></button>':'')+
    '<button class="si opt" id="stModel" title="Model">'+esc(o.model?o.model.name:'')+'</button><button class="si opt" id="stOrg" title="Organisation and role">'+esc((o.tenant||'local')+' · '+roleName())+'</button><button class="si opt" disabled>v'+esc(o.version||'')+'</button>';
   var sbar=$('#status');if(sbar._h===h)return;sbar.innerHTML=h;sbar._h=h;
+  var sm=$('#stMode');if(sm)sm.onclick=function(){if(S.page!=='work'){location.hash='#work';setTimeout(toggleModeMenu,120)}else toggleModeMenu()};
   $('#stRec').onclick=function(){location.hash='#proof'};$('#stAuth').onclick=function(){location.hash='#rules'};
   var sp=$('#stPanel');if(sp)sp.onclick=function(){setPref('panel',!P.panel)};
   var sn=$('#stNeed');if(sn)sn.onclick=function(){location.hash=T.consent||T.question?'#work':(pending().length?'#approvals':'#home')};
@@ -950,7 +970,7 @@ function palItems(q){
   allowedPages().forEach(function(k){var p=PAGES[k];items.push({g:'Go to',l:p[0],d:p[1],run:function(){location.hash='#'+k}})});
   (S.plugins||[]).forEach(function(pl){items.push({g:'Plugins',l:pl.name,d:'v'+pl.version+' · '+pl.publisher,run:function(){S.plugSel=pl.id;location.hash='#plugins'}})});
   S.tasks.slice(0,20).forEach(function(t){items.push({g:'Tasks',l:taskTitle(t.taskId),d:statusWord(t.status)[0],run:function(){resumeTask(t.taskId)}})});
-  [['Actions','New task','Start a new conversation',newTask],['Actions','Show status','/status',function(){location.hash='#work';setTimeout(function(){sendText('/status')},80)}],['Actions','Help','/help',function(){location.hash='#work';setTimeout(function(){sendText('/help')},80)}],['Actions','Verify the record','Check that nothing was altered',function(){location.hash='#proof'}],['Actions','Toggle the sidebar','Ctrl+B',toggleSidebar],['Actions','Toggle the details panel','Ctrl+J',function(){location.hash='#work';setTimeout(function(){setPref('panel',!P.panel)},50)}],['Actions','Switch light and dark','',toggleTheme],['Actions','Show or hide technical details','',function(){S.tech=!S.tech;store('jani.tech',S.tech?'1':'0');renderRail();if(S.page!=='work')renderPage(true)}],['Actions','Wide conversation','Use the full width',function(){setPref('width','wide')}],['Actions','Focused conversation','A readable column',function(){setPref('width','focused')}],['Actions','Compact density','',function(){setPref('density','compact')}],['Actions','Comfortable density','',function(){setPref('density','comfortable')}]].forEach(function(a){items.push({g:a[0],l:a[1],d:a[2],run:a[3]})});
+  (T.mode?T.mode.modes.filter(function(x){return x.id!=='bypassPermissions'&&x.id!==T.mode.id}).map(function(x){return ['Mode','Switch to '+x.label,x.summary,function(){setMode(x.id).catch(function(){})}]}):[]).concat([['Actions','New task','Start a new conversation',newTask],['Actions','Show status','/status',function(){location.hash='#work';setTimeout(function(){sendText('/status')},80)}],['Actions','Help','/help',function(){location.hash='#work';setTimeout(function(){sendText('/help')},80)}],['Actions','Verify the record','Check that nothing was altered',function(){location.hash='#proof'}],['Actions','Toggle the sidebar','Ctrl+B',toggleSidebar],['Actions','Toggle the details panel','Ctrl+J',function(){location.hash='#work';setTimeout(function(){setPref('panel',!P.panel)},50)}],['Actions','Switch light and dark','',toggleTheme],['Actions','Show or hide technical details','',function(){S.tech=!S.tech;store('jani.tech',S.tech?'1':'0');renderRail();if(S.page!=='work')renderPage(true)}],['Actions','Wide conversation','Use the full width',function(){setPref('width','wide')}],['Actions','Focused conversation','A readable column',function(){setPref('width','focused')}],['Actions','Compact density','',function(){setPref('density','compact')}],['Actions','Comfortable density','',function(){setPref('density','comfortable')}]]).forEach(function(a){items.push({g:a[0],l:a[1],d:a[2],run:a[3]})});
   q=String(q||'').trim().toLowerCase();
   if(!q)return items;
   var lab=items.filter(function(i){return i.l.toLowerCase().indexOf(q)>-1}).sort(function(x,y){return x.l.toLowerCase().indexOf(q)-y.l.toLowerCase().indexOf(q)}),rest=items.filter(function(i){return i.l.toLowerCase().indexOf(q)<0&&i.d.toLowerCase().indexOf(q)>-1});
@@ -1029,7 +1049,7 @@ function loadOverview(){return api('/api/overview').then(function(o){S.ov=o;if(o
 function refresh(){return Promise.all([loadOverview(),loadAll()]).then(function(){renderTop();renderRail();if(S.page!=='work')renderPage(true);else paintWork(true)})}
 function needsList(){
   var out=[];
-  if(T.consent)out.push({k:'consent',title:'Jani wants to run a command',sub:T.consent.command});
+  if(T.consent)out.push({k:'consent',title:T.consent.kind==='edit'?'Jani wants to change a file':'Jani wants to run a command',sub:T.consent.command});
   if(T.question)out.push({k:'question',title:'Jani has a question',sub:T.question.text});
   pending().forEach(function(a){out.push({k:'approval',a:a,title:'Approval needed: '+wouldDo(a.capability).toLowerCase(),sub:clip(a.resource,80)})});
   return out;
@@ -1095,6 +1115,7 @@ function sessionPoll(){
     var wasBusy=T.busy,added=s.entries&&s.entries.length,prevC=T.consent&&T.consent.id,prevQ=T.question&&T.question.id;
     (s.entries||[]).forEach(function(e){T.entries.push(e);T.last=Math.max(T.last,e.n)});
     T.busy=s.busy;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
+    var pm=T.mode&&T.mode.id;T.mode=s.mode||T.mode;if((T.mode&&T.mode.id)!==pm){renderModeBar();if(S.page==='work')paintWork();renderStatus()}
     var ch=added||s.busy!==wasBusy||(T.consent&&T.consent.id)!==prevC||(T.question&&T.question.id)!==prevQ;
     if(ch){renderRail();if(S.page==='work')paintWork();else if(S.page==='home'){var nd=$('#needs');if(nd&&setHtml(nd,needsHtml()))bindList(nd)}}
     else if(S.page==='work')paintWorkMeta();
@@ -1138,8 +1159,12 @@ function toolGroup(recs){
 }
 function toolLine(r){var t=String(r.text||'');return (TOOLNAME[r.name]&&t.indexOf(TOOLNAME[r.name])!==0?TOOLNAME[r.name]+': ':'')+clip(t,120)}
 function consentCard(c){
+  if(c.kind==='edit')return editCard(c);
   var pre=c.suggest.length>38?c.suggest.slice(0,37)+'…':c.suggest;
   return '<div class="ev"><span class="avatar jani">'+jlogo()+'</span><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">Jani wants to run this command.</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div><div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has run yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow once</button><button class="btn" data-consent="session" title="Commands starting with “'+esc(c.suggest)+'” run until you close this session">Allow for this session</button><button class="btn" data-consent="always" title="Saves a rule: commands starting with “'+esc(c.suggest)+'” run without asking">Always allow “'+esc(pre)+'”</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Approving allows exactly what is shown. Anything different asks again, and your choice is recorded in Proof.</div></div></div></div></div>';
+}
+function editCard(c){
+  return '<div class="ev"><span class="avatar jani">'+jlogo()+'</span><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">Jani wants to change a file.</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div><div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has changed yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow this edit</button><button class="btn" data-consent="session" title="Switches to Edit automatically: edits inside the allowed paths stop asking until you change the mode">Edit automatically</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Approving allows exactly this edit. Any other file or change asks again, and your choice is recorded in Proof.</div></div></div></div></div>';
 }
 function questionCard(q){
   return '<div class="ev"><span class="avatar jani">'+jlogo()+'</span><div class="b"><div class="card askc" role="group" aria-label="Question from Jani"><div class="h">'+ico('info')+'Jani has a question</div><div class="bd"><div class="what">'+esc(q.text)+'</div>'+((q.options&&q.options.length)?'<div class="opts">'+q.options.map(function(o,i){return '<button class="btn '+(i===0?'primary':'')+'" data-qa="'+i+'">'+esc(o)+'</button>'}).join('')+'</div>':'')+'<div class="own"><input type="text" id="qIn" maxlength="4000" autocomplete="off" placeholder="'+((q.options&&q.options.length)?'Or answer in your own words':'Your answer')+'" aria-label="Your answer"><button class="btn" id="qSend">Send</button><button class="btn quiet" id="qLater" title="Leave it. The question stays until you answer.">Leave for later</button></div></div></div></div></div>';
@@ -1151,10 +1176,14 @@ function approvalCard(a){
 function netOpen(a){return a.network==='shared'||a.network==='open'||a.network==='allow'}
 function ctxHtml(){
   var o=S.ov;if(!o)return '';var a=o.authority||{},b=S.budgets[0],h='';
+  var mid=modeId(),by=mid==='bypassPermissions',pl=mid==='plan';
+  var wr=pl?['bad','Never']:by?['warn','Anywhere, no asking']:!a.allowWrite?['bad','Never']:mid==='acceptEdits'?['ok','Allowed']:mid==='auto'?['ok','Allowed']:['warn','Asks each time'];
+  var ex=pl?['bad','Never']:by?['warn','Anything, no asking']:!a.allowExec?['bad','Never']:mid==='auto'?['ok','Safe ones only']:a.execMode==='smart'?['ok','Asks when unsure']:['warn','Allowed list only'];
   h+='<section><h3>What Jani may do</h3>'+
+   (T.mode?'<div class="perm"><span class="st '+(by?'bad':pl?'info':'ok')+'">'+esc(T.mode.label)+'</span><span>'+esc(T.mode.summary)+'</span></div>':'')+
    '<div class="perm"><span class="st ok">Allowed</span><span>Read files in this project</span></div>'+
-   '<div class="perm"><span class="st '+(a.allowWrite?'warn':'bad')+'">'+(a.allowWrite?'Asks each time':'Never')+'</span><span>Change files'+(a.allowWrite&&a.writePaths.length?' in '+esc(a.writePaths.join(', ')):'')+'</span></div>'+
-   '<div class="perm"><span class="st '+(a.execMode==='smart'?'ok':a.allowExec?'warn':'bad')+'">'+(a.execMode==='smart'?'Asks when unsure':a.allowExec?'Allowed list only':'Never')+'</span><span>Run commands'+(a.execMode==='smart'?': safe ones go ahead':'')+'</span></div>'+
+   '<div class="perm"><span class="st '+wr[0]+'">'+wr[1]+'</span><span>Change files'+(!by&&a.allowWrite&&a.writePaths.length?' in '+esc(a.writePaths.join(', ')):'')+'</span></div>'+
+   '<div class="perm"><span class="st '+ex[0]+'">'+ex[1]+'</span><span>Run commands'+(!by&&!pl&&a.execMode==='smart'?': safe ones go ahead':'')+'</span></div>'+
    '<div class="perm"><span class="st '+(netOpen(a)?'warn':'ok')+'">'+(netOpen(a)?'Open':'Blocked')+'</span><span>Reach the internet</span></div></section>';
   var l=b&&b.ledger;
   h+='<section><h3>Limits</h3>'+(l?[['Steps',l.toolCalls,l.maxToolCalls,''],['Spend',l.usdSpent,l.maxUsd,'$']].filter(function(r){return r[2]}).map(function(r){var p=Math.min(100,Math.round((r[1]||0)/r[2]*100));return '<div style="margin-bottom:10px"><div class="row" style="gap:6px"><span>'+r[0]+'</span><span class="sp faint num">'+(r[3]==='$'?'$'+(r[1]||0).toFixed(2)+' of $'+r[2]:(r[1]||0)+' of '+r[2])+'</span></div><div class="meter'+(p>80?' warn':'')+'" role="progressbar" aria-label="'+r[0]+'" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div></div>'}).join('')||'<div class="faint">No limit set for this task.</div>':'<div class="faint">A limit appears when a task starts.</div>')+'</section>';
@@ -1163,7 +1192,7 @@ function ctxHtml(){
 }
 function renderWork(){
   view.classList.add('fill');
-  view.innerHTML='<div class="work2" data-panel="'+(P.panel?'open':'closed')+'"><section class="run"><div class="run-body" id="rb"><div class="col"><div id="rstart"></div><div class="stream" id="rs" role="log" aria-live="off" aria-label="Activity"></div></div></div><form class="composer" id="comp"><div class="col"><div class="runbar" id="rh"></div><div class="slash" id="slash" role="listbox" aria-label="Commands" hidden></div><div class="pmenu" id="plusMenu" role="menu" hidden></div><div class="pmenu pask" id="voiceAsk" role="dialog" aria-label="Voice input" hidden></div><div class="pill" id="pill"><button type="button" class="pbtn" id="plusBtn" aria-label="Add" aria-haspopup="true" aria-expanded="false" title="Add">'+ico('plus')+'</button><textarea id="tIn" rows="1" maxlength="60000" autocomplete="off" aria-label="Tell Jani what to do" placeholder="Type / for commands"></textarea><button type="button" class="pbtn" id="micBtn" aria-label="Voice input" title="Voice input">'+ico('mic')+'</button><button class="send" id="sendBtn" type="submit" aria-label="Send" title="Send (Enter)" hidden>'+ico('send')+'</button></div></div></form></section><aside class="ctx" id="rctx" aria-label="Details"></aside></div>';
+  view.innerHTML='<div class="work2" data-panel="'+(P.panel?'open':'closed')+'"><section class="run"><div class="run-body" id="rb"><div class="col"><div id="rstart"></div><div class="stream" id="rs" role="log" aria-live="off" aria-label="Activity"></div></div></div><form class="composer" id="comp"><div class="col"><div class="runbar" id="rh"></div><div class="slash" id="slash" role="listbox" aria-label="Commands" hidden></div><div class="pmenu" id="plusMenu" role="menu" hidden></div><div class="pmenu mmenu" id="modeMenu" role="menu" aria-label="Permission mode" hidden></div><div class="pmenu pask" id="voiceAsk" role="dialog" aria-label="Voice input" hidden></div><div class="pill" id="pill"><button type="button" class="pbtn" id="plusBtn" aria-label="Add" aria-haspopup="true" aria-expanded="false" title="Add">'+ico('plus')+'</button><textarea id="tIn" rows="1" maxlength="60000" autocomplete="off" aria-label="Tell Jani what to do" placeholder="Type / for commands"></textarea><button type="button" class="pbtn" id="micBtn" aria-label="Voice input" title="Voice input">'+ico('mic')+'</button><button class="send" id="sendBtn" type="submit" aria-label="Send" title="Send (Enter)" hidden>'+ico('send')+'</button></div></div></form></section><aside class="ctx" id="rctx" aria-label="Details"></aside></div>';
   view._h=null;view._p='work';
   var rb=$('#rb'),ti=$('#tIn');
   rb.addEventListener('scroll',function(){T.follow=rb.scrollHeight-rb.scrollTop-rb.clientHeight<80});
@@ -1186,6 +1215,8 @@ function renderWork(){
   });
   $('#comp').onsubmit=function(e){e.preventDefault();submitComposer()};
   $('#plusBtn').onclick=function(e){e.stopPropagation();togglePlus()};
+  $('#rh').addEventListener('click',function(e){if(e.target.closest('#modeBtn')){e.stopPropagation();toggleModeMenu()}});
+  $('#modeMenu').addEventListener('click',function(e){e.stopPropagation();modeMenuClick(e)});$('#modeMenu').addEventListener('keydown',modeMenuKey);
   $('#micBtn').onclick=function(e){e.stopPropagation();micClick()};
   $('#plusMenu').onclick=function(e){e.stopPropagation()};$('#voiceAsk').onclick=function(e){e.stopPropagation()};
   $('#slash').addEventListener('mousedown',function(e){e.preventDefault()});
@@ -1227,7 +1258,64 @@ function hideSlash(){var b=$('#slash');if(b){b.hidden=true;b._h=''}}
 function fillSlash(it){var ti=$('#tIn');ti.value=it.fill;if(S.growTi)S.growTi();S.slashSel=0;paintSlash();paintRight();ti.focus()}
 function pickSlash(it){if(it.done){var ti=$('#tIn');ti.value=it.fill.trim();submitComposer()}else fillSlash(it)}
 /* plus: ways to begin */
-function closeMenus(){var p=$('#plusMenu'),v=$('#voiceAsk'),b=$('#plusBtn');if(p)p.hidden=true;if(v)v.hidden=true;if(b)b.setAttribute('aria-expanded','false')}
+function closeMenus(){var p=$('#plusMenu'),v=$('#voiceAsk'),b=$('#plusBtn'),m=$('#modeMenu'),mb=$('#modeBtn');if(p)p.hidden=true;if(v)v.hidden=true;if(m)m.hidden=true;if(b)b.setAttribute('aria-expanded','false');if(mb)mb.setAttribute('aria-expanded','false')}
+/* permission mode: how often Jani asks. The picker is the only way to change it here; the model has no route to it. */
+function modeId(){return T.mode?T.mode.id:'default'}
+function modeLabel(){return T.mode?T.mode.label:'Manual'}
+function setMode(id){
+  return api('/api/mode',{mode:id}).then(function(m){T.mode=m;renderModeBar();renderStatus();closeMenus();if(S.page==='work')paintWork();var l=$('#live');if(l)l.textContent='Mode: '+m.label;return m}).catch(function(e){toast(e.message,true);throw e})
+}
+function modeMenuHtml(confirm){
+  var m=T.mode;if(!m)return '';
+  if(confirm)return '<div class="confirm"><b>Turn on Bypass permissions?</b><div class="muted">Jani will stop asking before edits and commands, and the limits set when it started (edit paths, command list) are lifted for this session. Your deny rules, protected files, budgets and the audit record still apply. You can switch back at any time.</div><div class="row"><button type="button" class="btn dangerfill sm" data-modego="bypassPermissions">Turn on Bypass</button><button type="button" class="btn quiet sm" data-modego="">Cancel</button></div></div>';
+  return '<h4>Permission mode</h4>'+m.modes.map(function(x){var on=x.id===m.id;return '<button type="button" class="mi mode'+(x.id==='bypassPermissions'?' danger':'')+'" role="menuitemradio" aria-checked="'+on+'" data-modeid="'+esc(x.id)+'"><span class="mtxt"><b>'+esc(x.label)+'</b><span class="d">'+esc(x.summary)+'</span></span><svg class="i mk" aria-hidden="true"><use href="#i-check"/></svg></button>'}).join('')+(m.bypassAvailable?'':'<div class="faint" style="padding:6px 10px 8px;font-size:12px">Bypass permissions is not enabled. It can only be turned on when Jani starts, with --dangerously-bypass-permissions.</div>');
+}
+function toggleModeMenu(){
+  var menu=$('#modeMenu'),btn=$('#modeBtn');if(!menu||!T.mode)return;
+  if(!menu.hidden){closeMenus();if(btn)btn.focus();return}
+  closeMenus();menu.innerHTML=modeMenuHtml(false);menu.hidden=false;if(btn)btn.setAttribute('aria-expanded','true');
+  var cur=menu.querySelector('[aria-checked="true"]')||menu.querySelector('.mi');if(cur)cur.focus();
+}
+function modeMenuClick(e){
+  var go=e.target.closest('[data-modego]'),pick=e.target.closest('[data-modeid]'),menu=$('#modeMenu');
+  if(go){var id=go.getAttribute('data-modego');if(!id){menu.innerHTML=modeMenuHtml(false);return}setMode(id).catch(function(){});return}
+  if(pick){var id2=pick.getAttribute('data-modeid');if(id2===modeId()){closeMenus();return}
+    if(id2==='bypassPermissions'){menu.innerHTML=modeMenuHtml(true);var b=menu.querySelector('[data-modego="bypassPermissions"]');if(b)b.focus();return}
+    setMode(id2).catch(function(){})}
+}
+function modeMenuKey(e){
+  var menu=$('#modeMenu');if(!menu||menu.hidden)return;
+  var items=$$('.mi,.btn',menu),i=items.indexOf(document.activeElement);
+  if(e.key==='ArrowDown'){e.preventDefault();items[(i+1)%items.length].focus()}
+  else if(e.key==='ArrowUp'){e.preventDefault();items[(i+items.length-1)%items.length].focus()}
+  else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeMenus();var b=$('#modeBtn');if(b)b.focus()}
+}
+function renderModeBar(){
+  var bar=$('#modebar');if(!bar)return;
+  var on=modeId()==='bypassPermissions';
+  if(!on){if(!bar.hidden){bar.hidden=true;bar._h=null;bar.innerHTML=''}return}
+  bar.hidden=false;
+  if(setHtml(bar,ico('alert')+'<span class="sp"><b>Bypass permissions is on.</b> Jani is not asking before edits or commands, and the startup limits are lifted. Deny rules, protected files and the audit record still apply.</span><button type="button" class="btn sm" id="modeOff">Switch to Manual</button>')){$('#modeOff').onclick=function(){setMode('default').catch(function(){})}}
+}
+function modeChipHtml(){
+  if(!T.mode)return '';
+  var by=modeId()==='bypassPermissions';
+  return '<button type="button" class="chip modechip'+(by?' bypass':'')+'" id="modeBtn" aria-haspopup="menu" aria-expanded="false" title="'+esc(T.mode.summary)+'">'+(by?ico('alert'):ico('shield'))+'<span>'+esc(T.mode.label)+'</span>'+ico('chev-up')+'</button>';
+}
+function planCard(){
+  var a=(S.ov&&S.ov.authority)||{},can=a.allowWrite||(T.mode&&T.mode.bypassAvailable);
+  return '<div class="ev"><span class="avatar jani">'+jlogo()+'</span><div class="b"><div class="card plan" role="group" aria-label="Plan ready"><div class="h">'+ico('info')+'Plan ready for your decision</div><div class="bd"><div class="what">Jani has only read and planned. Nothing has been changed.</div>'+(can?'<div class="note">'+ico('lock')+' Approving leaves Plan mode, then Jani carries the plan out. “Edit automatically” changes files in the allowed paths without asking each time; “Ask before each edit” keeps Manual mode.</div><div class="acts"><button class="btn primary" data-plango="acceptEdits">Approve and edit automatically</button><button class="btn" data-plango="default">Approve, ask before each edit</button><button class="btn quiet" data-plango="keep">Keep planning</button></div>':'<div class="note warn">'+ico('alert')+' Editing is off for this workspace, so Jani cannot apply the plan. Restart with --allow-write and --write-path to let it, or carry the plan out yourself.</div><div class="acts"><button class="btn quiet" data-plango="keep">Keep planning</button></div>')+'</div></div></div></div></div>';
+}
+function planNeeded(){
+  if(modeId()!=='plan'||T.busy||T.consent||T.question||T.ended)return false;
+  var last=T.entries[T.entries.length-1];
+  return !!last&&last.kind==='jani'&&last.n!==T.planDone;
+}
+function planGo(k){
+  var last=T.entries[T.entries.length-1];
+  if(k==='keep'){T.planDone=last?last.n:-1;paintWork();return}
+  setMode(k).then(function(){T.planDone=last?last.n:-1;sendText('The plan is approved. Carry it out.')}).catch(function(){})
+}
 function togglePlus(){
   var m=$('#plusMenu');if(!m)return;if(!m.hidden){closeMenus();return}
   closeMenus();
@@ -1263,6 +1351,7 @@ function startVoice(SR){
 document.addEventListener('click',function(){if(S.page==='work')closeMenus()});
 function onWorkClick(e){
   var t;
+  if(t=e.target.closest('[data-plango]')){planGo(t.getAttribute('data-plango'));return}
   if(t=e.target.closest('[data-consent]')){var c=T.consent;if(!c)return;api('/api/consent',{id:c.id,answer:t.getAttribute('data-consent')}).then(function(){T.consent=null;sessionPoll()}).catch(function(x){toast(x.message,true);sessionPoll()});return}
   if(t=e.target.closest('[data-qa]')){answerQ(T.question.options[+t.getAttribute('data-qa')]);return}
   if(e.target.closest('#qSend')){var v=$('#qIn').value.trim();if(v)answerQ(v);return}
@@ -1290,7 +1379,9 @@ function decide(id,approve){
 function paintWorkMeta(){
   var rh=$('#rh');if(!rh)return;
   var w=stateOfWork(),show=T.busy||T.consent||T.question||T.fault||pending().some(function(a){return !T.taskId||a.taskId===T.taskId});
-  setHtml(rh,show?'<span class="st '+w[1]+'">'+esc(w[0])+'</span>'+(T.busy&&T.step?'<span class="faint">'+esc(T.step)+'</span>':'')+(T.fault?'<span class="faulttx">'+esc(T.fault)+'</span>':''):'');
+  var open=$('#modeMenu')&&!$('#modeMenu').hidden;
+  var h=modeChipHtml()+(show?'<span class="st '+w[1]+'">'+esc(w[0])+'</span>'+(T.busy&&T.step?'<span class="faint">'+esc(T.step)+'</span>':'')+(T.fault?'<span class="faulttx">'+esc(T.fault)+'</span>':''):'');
+  if(setHtml(rh,h)&&open){var mb=$('#modeBtn');if(mb)mb.setAttribute('aria-expanded','true')}
   var ti=$('#tIn');if(ti){ti.disabled=T.ended;var ph=T.ended?'This conversation has ended.':'Type / for commands';if(ti.placeholder!==ph)ti.placeholder=ph}
   paintRight();
 }
@@ -1304,6 +1395,7 @@ function paintWork(full){
     html.push(['e'+e.n+(e.kind==='think'?':'+(T.open[e.n]?1:0):''),bubble(e)]);i++}
   if(T.busy&&!T.consent&&!T.question)html.push(['busy','<div class="ev"><span class="avatar jani">'+jlogo()+'</span><div class="b"><div class="bubble"><span class="cursor"></span> '+esc(T.step||'working')+'</div></div></div>']);
   if(T.consent)html.push(['c'+T.consent.id,consentCard(T.consent)]);
+  if(planNeeded())html.push(['plan'+(T.entries[T.entries.length-1].n),planCard()]);
   if(T.question)html.push(['q'+T.question.id,questionCard(T.question)]);
   pending().filter(function(a){return !T.taskId||a.taskId===T.taskId}).forEach(function(a){html.push(['a'+a.approvalId,approvalCard(a)])});
   var nodes=$$(':scope > .ev, :scope > .evw',rs);

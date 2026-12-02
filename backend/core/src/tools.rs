@@ -31,6 +31,8 @@ pub mod action {
     pub const AGENT_RUN: &str = "agent.run";
     /// One model invocation inside a turn.
     pub const AGENT_MODEL: &str = "agent.model";
+    /// The operator changed the permission mode, or started in Bypass.
+    pub const AGENT_MODE: &str = "agent.mode";
     /// Mirror's second-run comparison grant.
     pub const MIRROR_COMPARE: &str = "mirror.compare";
     /// Recorded when a tool request fails argument validation.

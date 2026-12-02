@@ -57,6 +57,10 @@ pub mod reason {
     pub const CONTRACT_DATA_CLASSIFICATION_DENIED: &str = "contract_data_classification_denied";
     /// Recorded on `agent.model` events when the operator switches profile.
     pub const MODEL_SWITCHED: &str = "model_switched";
+    /// Recorded on `agent.mode` events when the operator changes the permission mode.
+    pub const MODE_SWITCHED: &str = "permission_mode_switched";
+    /// Recorded once when a session starts with --dangerously-bypass-permissions.
+    pub const BYPASS_STARTED: &str = "permission_bypass_started";
     /// Broker-side rejections before a call plan exists.
     pub const UNKNOWN_TOOL: &str = "unknown_tool";
     pub const INVALID_TOOL_ARGUMENTS: &str = "invalid_tool_arguments";

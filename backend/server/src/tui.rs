@@ -1,6 +1,7 @@
 use crate::agent::{Agent, TurnEvent};
 use crate::config::{Config, JResult, ModelChoice};
-use crate::consent::{ConsentAnswer, ConsentGate, ConsentRequest, Question};
+use crate::consent::{ConsentAnswer, ConsentGate, ConsentKind, ConsentRequest, Question};
+use crate::permissions::{Mode, ModeCell};
 use crate::repl::{command_names, execute_command, Command, Flow, COMMANDS};
 use crate::skills::{Catalog, Skill};
 use ratatui::backend::CrosstermBackend;
@@ -449,15 +450,20 @@ fn answer_ask(state: &mut State, key: &KeyEvent) {
         KeyCode::Char('s') | KeyCode::Char('S') if approve => {
             (ConsentAnswer::Session, "allowed for this session")
         }
-        KeyCode::Char('a') | KeyCode::Char('A') if approve => {
+        KeyCode::Char('a') | KeyCode::Char('A')
+            if approve && request.kind == ConsentKind::Command =>
+        {
             (ConsentAnswer::Always, "always allowed")
         }
         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => (ConsentAnswer::Deny, "denied"),
         _ => return,
     };
     if state.gate.answer(id, answer) {
-        let subject = match answer {
-            ConsentAnswer::Session | ConsentAnswer::Always => request.suggest.join(" "),
+        let subject = match (request.kind, answer) {
+            (ConsentKind::Edit, ConsentAnswer::Session | ConsentAnswer::Always) => {
+                format!("{} (now editing automatically)", request.argv.join(" "))
+            }
+            (_, ConsentAnswer::Session | ConsentAnswer::Always) => request.suggest.join(" "),
             _ => request.argv.join(" "),
         };
         state.push(Entry::new(Kind::Note, format!("{label}: {subject}")));
@@ -523,7 +529,25 @@ fn starter_prompt(key: &KeyCode) -> Option<&'static str> {
     Some(STARTER_TASKS[index].1)
 }
 
+/// Shift+Tab: the operator moves to the next permission mode. Only a keypress
+/// from the person at the keyboard reaches this; the model has no path to it.
+fn cycle_mode(state: &mut State, forward: bool) {
+    let switched = match state.meta.audit.as_ref() {
+        Some(audit) => audit.cycle(forward),
+        None => Ok(state.meta.modes.cycle(forward)),
+    };
+    match switched {
+        Ok(mode) => state.push(Entry::new(Kind::Note, crate::agent::mode_notice(mode))),
+        Err(error) => state.push(Entry::new(Kind::Error, format!("jani: {error}"))),
+    }
+    state.follow = true;
+}
+
 fn editor_key(state: &mut State, key: KeyEvent) {
+    if key.code == KeyCode::BackTab {
+        cycle_mode(state, true);
+        return;
+    }
     // A shortcut only drafts a message. It never submits or widens authority.
     if state.entries.is_empty() && state.editor.is_empty() && state.palette.is_none() && !state.busy
     {
@@ -659,6 +683,11 @@ fn command_name(line: &str) -> String {
 }
 
 struct Meta {
+    /// The live permission mode, shared with the broker. Shift+Tab changes it
+    /// here, even while a turn is running on the agent thread.
+    modes: Arc<ModeCell>,
+    /// Journals a switch before it applies; refuses it when the chain cannot take it.
+    audit: Option<crate::mode::ModeAudit>,
     worktree: String,
     task: String,
     mode: &'static str,
@@ -683,6 +712,8 @@ impl Meta {
             "writes off".to_string()
         };
         Self {
+            modes: Arc::clone(&cfg.permission_mode),
+            audit: Some(agent.mode_audit()),
             worktree: short_path(&cfg.root, 44),
             task: short_task(agent.task_id()),
             mode: match cfg.mode.as_str() {
@@ -2191,14 +2222,19 @@ fn draw_ask(frame: &mut Frame, state: &mut State, content: Rect, input: Rect) {
     };
     let available = input.y.saturating_sub(content.y);
     let width = content.width;
-    let title = " needs your OK · the agent wants to run a command ";
+    let edit = request.kind == ConsentKind::Edit;
+    let title = if edit {
+        " needs your OK · the agent wants to edit a file "
+    } else {
+        " needs your OK · the agent wants to run a command "
+    };
     let key = |chord: &str| {
         Span::styled(
             chord.to_string(),
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         )
     };
-    let lines = [
+    let mut lines = vec![
         Line::from(Span::styled(
             format!("  {}", request.argv.join(" ")),
             Style::default().fg(CODE),
@@ -2211,27 +2247,37 @@ fn draw_ask(frame: &mut Frame, state: &mut State, content: Rect, input: Rect) {
         Line::from(vec![
             Span::raw("  "),
             key("Alt+Y"),
-            Span::raw("  allow once"),
+            Span::raw(if edit {
+                "  allow this edit"
+            } else {
+                "  allow once"
+            }),
         ]),
         Line::from(vec![
             Span::raw("  "),
             key("Alt+S"),
-            Span::raw("  allow for this session"),
+            Span::raw(if edit {
+                "  edit automatically for the rest of the session"
+            } else {
+                "  allow for this session"
+            }),
         ]),
-        Line::from(vec![
+    ];
+    if !edit {
+        lines.push(Line::from(vec![
             Span::raw("  "),
             key("Alt+A"),
             Span::raw(format!(
                 "  always allow \"{}\" (saves a rule)",
                 request.suggest.join(" ")
             )),
-        ]),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled("n", Style::default().fg(ERROR).add_modifier(Modifier::BOLD)),
-            Span::raw("  deny (Esc too). Ctrl+C cancels the turn and denies."),
-        ]),
-    ];
+        ]));
+    }
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("n", Style::default().fg(ERROR).add_modifier(Modifier::BOLD)),
+        Span::raw("  deny (Esc too). Ctrl+C cancels the turn and denies."),
+    ]));
     let inner_width = usize::from(width.saturating_sub(2));
     let has_controls = lines.iter().any(|line| {
         line.spans
@@ -2265,9 +2311,20 @@ fn draw_ask(frame: &mut Frame, state: &mut State, content: Rect, input: Rect) {
         let area = Rect::new(content.x, input.y - height, width, height);
         frame.render_widget(Clear, area);
         let notice = if height < 2 {
-            vec!["Esc denies; resize: command pending"]
+            vec![if edit {
+                "Esc denies; resize: edit pending"
+            } else {
+                "Esc denies; resize: command pending"
+            }]
         } else {
-            vec!["Command pending; resize", "Esc denies; approvals disabled"]
+            vec![
+                if edit {
+                    "Edit pending; resize"
+                } else {
+                    "Command pending; resize"
+                },
+                "Esc denies; approvals disabled",
+            ]
         };
         frame.render_widget(
             Paragraph::new(
@@ -2495,6 +2552,8 @@ fn meta_line(state: &State, width: usize) -> Line<'static> {
                 Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
             ),
             Span::styled(suffix, Style::default().fg(DIM)),
+            Span::styled("  ·  ", Style::default().fg(FAINT)),
+            mode_span(state.meta.modes.get()),
         ]);
     }
 
@@ -2507,6 +2566,12 @@ fn meta_line(state: &State, width: usize) -> Line<'static> {
             state.meta.mode.to_ascii_uppercase(),
             Style::default().fg(USER).add_modifier(Modifier::BOLD),
         )],
+        width,
+    );
+    push_group(
+        &mut spans,
+        &mut used,
+        vec![mode_span(state.meta.modes.get())],
         width,
     );
     if state.pending > 0 {
@@ -2539,7 +2604,11 @@ fn meta_line(state: &State, width: usize) -> Line<'static> {
         &mut spans,
         &mut used,
         vec![Span::styled(
-            state.meta.writes.clone(),
+            if state.meta.modes.get() == Mode::Bypass {
+                "writes anywhere in the worktree".to_string()
+            } else {
+                state.meta.writes.clone()
+            },
             Style::default().fg(DIM),
         )],
         width,
@@ -2562,7 +2631,7 @@ fn meta_line(state: &State, width: usize) -> Line<'static> {
         )],
         width,
     );
-    if state.meta.exec {
+    if state.meta.exec || state.meta.modes.get() == Mode::Bypass {
         push_group(
             &mut spans,
             &mut used,
@@ -2571,6 +2640,23 @@ fn meta_line(state: &State, width: usize) -> Line<'static> {
         );
     }
     Line::from(spans)
+}
+
+/// The permission mode as shown in the meta line. Bypass is loud on purpose.
+fn mode_span(mode: Mode) -> Span<'static> {
+    let style = match mode {
+        Mode::Bypass => Style::default()
+            .fg(ERROR)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        Mode::Plan | Mode::Auto => Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        Mode::Manual | Mode::AcceptEdits => Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+    };
+    let label = if mode == Mode::Bypass {
+        " BYPASS PERMISSIONS ".to_string()
+    } else {
+        mode.label().to_string()
+    };
+    Span::styled(label, style)
 }
 
 fn push_group(
@@ -2606,11 +2692,19 @@ fn draw_hints(frame: &mut Frame, state: &State, area: Rect) {
     }
     let line = if state.ask.is_some() {
         if state.ask_visible {
-            hints_line(&[
-                ("Alt+Y", " once"),
-                ("Alt+S", " session"),
-                ("Alt+A", " always"),
-            ])
+            if state
+                .ask
+                .as_ref()
+                .is_some_and(|(_, request)| request.kind == ConsentKind::Edit)
+            {
+                hints_line(&[("Alt+Y", " this edit  "), ("Alt+S", " edit automatically")])
+            } else {
+                hints_line(&[
+                    ("Alt+Y", " once"),
+                    ("Alt+S", " session"),
+                    ("Alt+A", " always"),
+                ])
+            }
         } else {
             hints_line(&[("Esc", " deny  "), ("ctrl+c", " cancel")])
         }
@@ -2627,6 +2721,7 @@ fn draw_hints(frame: &mut Frame, state: &State, area: Rect) {
         ])
     } else if state.busy {
         hints_line(&[
+            ("shift+tab", " mode  "),
             ("pgup/wheel", " scroll  "),
             ("ctrl+t", " thinking  "),
             ("ctrl+c", " request cancellation"),
@@ -2640,8 +2735,8 @@ fn draw_hints(frame: &mut Frame, state: &State, area: Rect) {
     } else if area.width < 96 {
         hints_line(&[
             ("enter", " send  "),
+            ("shift+tab", " mode  "),
             ("pgup/wheel", " scroll  "),
-            ("ctrl+t", " thinking  "),
             ("ctrl+c", " exit"),
         ])
     } else {
@@ -2653,6 +2748,7 @@ fn draw_hints(frame: &mut Frame, state: &State, area: Rect) {
         hints_line(&[
             ("enter", " send  "),
             ("shift+enter", " newline  "),
+            ("shift+tab", " mode  "),
             ("pgup/wheel", " scroll  "),
             jump,
             ("ctrl+t", " thinking  "),
@@ -3479,6 +3575,8 @@ mod tests {
 
     fn meta() -> Meta {
         Meta {
+            modes: Arc::new(ModeCell::new(Mode::Manual, true)),
+            audit: None,
             worktree: "~/CascadeProjects/jani".into(),
             task: "task-1234567890ab".into(),
             mode: "local",
@@ -4579,11 +4677,11 @@ mod tests {
         // The agent side blocks in `ask`; park it on a thread and wait for the question to appear.
         let agent_side = std::thread::spawn(move || {
             use crate::consent::Consent;
-            gate.ask(&ConsentRequest {
-                argv: vec!["npm".into(), "install".into(), "left-pad".into()],
-                reason: "npm install installs or changes dependencies".into(),
-                suggest: vec!["npm".into(), "install".into()],
-            })
+            gate.ask(&ConsentRequest::command(
+                vec!["npm".into(), "install".into(), "left-pad".into()],
+                "npm install installs or changes dependencies".into(),
+                vec!["npm".into(), "install".into()],
+            ))
         });
         while state.gate.pending().is_none() {
             std::thread::sleep(Duration::from_millis(5));
@@ -4913,5 +5011,119 @@ mod tests {
             .entries
             .iter()
             .any(|e| e.text.contains("left for later")));
+    }
+
+    // ---- permission modes -------------------------------------------------
+
+    fn shift_tab(state: &mut State) {
+        editor_key(state, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    }
+
+    #[test]
+    fn shift_tab_cycles_the_permission_mode_and_the_meta_line_shows_it() {
+        let mut state = State::new(meta(), 0, 0);
+        assert!(render(&mut state, 120, 32).contains("Manual"));
+        shift_tab(&mut state);
+        assert_eq!(state.meta.modes.get(), Mode::AcceptEdits);
+        assert!(render(&mut state, 120, 32).contains("Edit automatically"));
+        assert!(state
+            .entries
+            .iter()
+            .any(|e| e.text.starts_with("Mode: Edit automatically")));
+        shift_tab(&mut state); // Plan
+        shift_tab(&mut state); // Auto
+        shift_tab(&mut state); // Bypass: the test meta was started with the flag
+        assert_eq!(state.meta.modes.get(), Mode::Bypass);
+        let screen = render(&mut state, 120, 32);
+        assert!(screen.contains("BYPASS PERMISSIONS"), "{screen}");
+        assert!(
+            screen.contains("writes anywhere in the worktree"),
+            "{screen}"
+        );
+        assert!(state
+            .entries
+            .iter()
+            .any(|e| e.text.contains("Deny rules, the hard-deny list")));
+        shift_tab(&mut state);
+        assert_eq!(state.meta.modes.get(), Mode::Manual, "the cycle wraps");
+        assert!(!render(&mut state, 120, 32).contains("BYPASS"));
+    }
+
+    #[test]
+    fn shift_tab_never_reaches_bypass_when_the_flag_was_not_typed() {
+        let mut meta = meta();
+        meta.modes = Arc::new(ModeCell::new(Mode::Manual, false));
+        let mut state = State::new(meta, 0, 0);
+        for _ in 0..12 {
+            shift_tab(&mut state);
+            assert_ne!(state.meta.modes.get(), Mode::Bypass);
+        }
+        assert!(!render(&mut state, 120, 32).contains("BYPASS"));
+    }
+
+    #[test]
+    fn shift_tab_switches_mode_while_a_turn_runs_and_does_not_type_a_character() {
+        let mut state = State::new(meta(), 0, 0);
+        state.live = Some(LiveTurn::default());
+        state.busy = true;
+        shift_tab(&mut state);
+        assert_eq!(state.meta.modes.get(), Mode::AcceptEdits);
+        assert!(state.editor.is_empty());
+        assert!(render(&mut state, 120, 32).contains("Edit automatically"));
+    }
+
+    fn edit_ask_state() -> (State, std::thread::JoinHandle<ConsentAnswer>) {
+        let mut state = State::new(meta(), 0, 0);
+        state.live = Some(LiveTurn::default());
+        state.busy = true;
+        let gate = state.gate.clone();
+        let agent_side = std::thread::spawn(move || {
+            use crate::consent::Consent;
+            gate.ask(&ConsentRequest::edit(
+                "src/main.rs".into(),
+                "overwrite src/main.rs (120 bytes)".into(),
+            ))
+        });
+        while state.gate.pending().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        state.ask = state.gate.pending();
+        (state, agent_side)
+    }
+
+    #[test]
+    fn an_edit_question_offers_this_edit_or_edit_automatically_and_never_always() {
+        let (mut state, agent_side) = edit_ask_state();
+        let screen = render(&mut state, 110, 32);
+        for want in [
+            "the agent wants to edit a file",
+            "src/main.rs",
+            "overwrite src/main.rs (120 bytes)",
+            "Alt+Y  allow this edit",
+            "Alt+S  edit automatically for the rest of the session",
+        ] {
+            assert!(screen.contains(want), "{want} missing:\n{screen}");
+        }
+        for absent in ["Alt+A", "always allow", "saves a rule"] {
+            assert!(
+                !screen.contains(absent),
+                "{absent} offered for an edit:\n{screen}"
+            );
+        }
+        // Alt+A does nothing for an edit.
+        answer_ask(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT),
+        );
+        assert!(state.ask.is_some(), "an edit has no saved rule to answer");
+        answer_ask(
+            &mut state,
+            &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT),
+        );
+        assert!(state
+            .entries
+            .iter()
+            .any(|e| e.text.contains("now editing automatically")));
+        assert_eq!(agent_side.join().unwrap(), ConsentAnswer::Session);
     }
 }

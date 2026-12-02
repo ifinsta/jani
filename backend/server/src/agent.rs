@@ -8,6 +8,7 @@ use crate::gateway::ModelGateway;
 use crate::identity::{self, VerifiedIdentity};
 use crate::journal::{self, decision, reason, EventInput, Journal};
 use crate::model::{specs, ModelDelta};
+use crate::permissions::Mode;
 use crate::plugins::PluginRegistry;
 use crate::policy::{contract_matches_identity, effective_limits, PolicyEngine};
 use crate::process::truncate;
@@ -331,6 +332,26 @@ impl SessionAuthority {
     }
 }
 
+/// One line telling the operator what a mode does, with a warning for Bypass.
+pub fn mode_notice(mode: Mode) -> String {
+    let mut text = format!("Mode: {} - {}", mode.label(), mode.summary());
+    if mode == Mode::Bypass {
+        text.push_str(". Deny rules, the hard-deny list, protected paths, budgets and the audit log still apply");
+    }
+    text
+}
+
+/// What the model is told about the current permission mode.
+fn mode_guidance(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Manual => "Manual: the operator is asked before every edit and before commands that are not safe inspections or confined builds; a declined request is final",
+        Mode::AcceptEdits => "Edit automatically: edits inside the write scope run without asking; commands that are not safe inspections or confined builds are still put to the operator",
+        Mode::Plan => "Plan: read-only. Explore the code and present a plan; every edit and command is refused, so do not attempt them. End with a concrete plan the operator can approve",
+        Mode::Auto => "Auto: lower-risk actions run without asking and everything else is blocked rather than asked; if something is blocked, report it instead of trying a variant",
+        Mode::Bypass => "Bypass permissions: the operator removed prompts and the startup edit and command limits for this session; explicit deny rules, protected paths and the audit log still apply, so stay within the task",
+    }
+}
+
 impl Session {
     /// Store a scrubbed conversation even when policy rejects sending it to a model.
     fn checkpoint_messages(&self) -> Vec<Value> {
@@ -513,6 +534,7 @@ Runtime context:
 - Purpose: {purpose}
 - Policy revision: {policy}
 - Sandbox profile: {sandbox}; network: {network}
+- Permission mode: {permission_mode}
 - Operator write scope: {write_scope}
 - Command execution: {allow_exec}
 - Project permission rules: {project_permissions}
@@ -542,6 +564,7 @@ Discovered skill names: {skills}{memory}"#,
                 policy = policy.effective.revision,
                 sandbox = sandbox_profile.as_str(),
                 network = network.as_str(),
+                permission_mode = mode_guidance(cfg.live_mode()),
                 write_scope = write_scope,
                 allow_exec = match cfg.exec_mode {
                     config::ExecMode::Off => "off",
@@ -669,6 +692,28 @@ Discovered skill names: {skills}{memory}"#,
             .map(|_| ())
     }
 
+    /// Rewrite the "Permission mode" line of the system message to the live mode.
+    fn sync_mode_line(&mut self, cfg: &Config) {
+        const PREFIX: &str = "- Permission mode: ";
+        let Some(system) = self.messages.first_mut() else {
+            return;
+        };
+        let Some(text) = system.get("content").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(start) = text.find(PREFIX) else {
+            return;
+        };
+        let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+        let updated = format!(
+            "{}{PREFIX}{}{}",
+            &text[..start],
+            mode_guidance(cfg.live_mode()),
+            &text[end..]
+        );
+        system["content"] = json!(updated);
+    }
+
     fn run_turn(
         &mut self,
         cfg: &Config,
@@ -714,6 +759,9 @@ Discovered skill names: {skills}{memory}"#,
         events: Option<&mut (dyn FnMut(TurnEvent) + Send)>,
         cancelled: Option<&AtomicBool>,
     ) -> JResult<String> {
+        // The operator may have switched modes since the last turn; the model is
+        // told the current one. The broker enforces it either way.
+        self.sync_mode_line(cfg);
         // A failed turn must not leave a dangling assistant tool call in the
         // conversation, or the next provider request would be invalid.
         // An index is unsafe here: trim_messages() can remove earlier turns.
@@ -1636,11 +1684,38 @@ impl<'a> Agent<'a> {
         start: SessionStart<'_>,
         authority: SessionAuthority,
     ) -> JResult<Self> {
-        Ok(Self {
+        let agent = Self {
             cfg,
             catalog,
             session: Session::open(cfg, catalog, start, authority)?,
-        })
+        };
+        // Starting in Bypass is journaled before anything runs; if the chain
+        // cannot take the record the session does not start.
+        agent.mode_audit().record_startup()?;
+        Ok(agent)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn system_text(&self) -> String {
+        self.session.messages[0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_mode_line(&mut self) {
+        self.session.sync_mode_line(self.cfg);
+    }
+
+    /// A handle that journals and applies mode changes from any thread.
+    pub fn mode_audit(&self) -> crate::mode::ModeAudit {
+        crate::mode::ModeAudit::new(
+            self.cfg,
+            &self.session.identity.tenant,
+            &self.session.identity.principal,
+            &self.session.task_id,
+        )
     }
 
     /// The question the last turn ended on, if it ended because the agent asked one
@@ -1740,6 +1815,30 @@ impl<'a> Agent<'a> {
     /// Attach the operator interface that answers "may I run this?" for `--exec smart`.
     pub fn set_consent(&mut self, consent: crate::consent::SharedConsent) {
         self.session.consent = Some(consent);
+    }
+
+    /// The live permission mode.
+    pub fn mode(&self) -> Mode {
+        self.cfg.live_mode()
+    }
+
+    /// Switch the live permission mode on the operator's request. The model has
+    /// no tool that reaches this. Bypass is refused unless the process was started
+    /// with --dangerously-bypass-permissions.
+    pub fn set_mode(&mut self, wanted: &str) -> JResult<String> {
+        let mode = self.mode_audit().switch(Mode::from_input(wanted)?)?;
+        Ok(mode_notice(mode))
+    }
+
+    /// The modes this session may switch between (Bypass only when it was started
+    /// with --dangerously-bypass-permissions).
+    pub fn available_modes(&self) -> Vec<Mode> {
+        self.cfg.permission_mode.available()
+    }
+
+    /// Move to the next (or previous) mode this session may use.
+    pub fn cycle_mode(&mut self, forward: bool) -> JResult<Mode> {
+        self.mode_audit().cycle(forward)
     }
 
     pub fn task_id(&self) -> &str {
@@ -1882,13 +1981,14 @@ impl<'a> Agent<'a> {
                 .join(", ")
         };
         format!(
-            "Jani v{}\nTask: {}\nWorktree: {}\nMode: {} (tenant {}, principal {})\nModel: {}{}\nModel API: {} {}\nProject permissions: {}\nTurns: {}; history messages: {}\nLast run: {}\nMax steps per turn: {}\nWrites: {}; paths: {}\nCommands: {}\nSandbox: {}; network: {}\nApprovals: {} attached; {} pending",
+            "Jani v{}\nTask: {}\nWorktree: {}\nMode: {} (tenant {}, principal {})\nPermission mode: {}\nModel: {}{}\nModel API: {} {}\nProject permissions: {}\nTurns: {}; history messages: {}\nLast run: {}\nMax steps per turn: {}\nWrites: {}; paths: {}\nCommands: {}\nSandbox: {}; network: {}\nApprovals: {} attached; {} pending",
             env!("CARGO_PKG_VERSION"),
             self.session.task_id,
             self.cfg.root.display(),
             self.cfg.mode.as_str(),
             self.session.identity.tenant,
             self.session.identity.principal,
+            self.cfg.live_mode().label(),
             self.session.model.model,
             profile,
             self.session.model.protocol.as_str(),
@@ -1902,9 +2002,13 @@ impl<'a> Agent<'a> {
             self.session.messages.len().saturating_sub(1),
             self.last_run_id().unwrap_or("none"),
             self.cfg.max_steps,
-            self.cfg.allow_write,
-            write_scope,
-            self.cfg.allow_exec,
+            self.cfg.writes_enabled(),
+            if self.cfg.live_mode() == Mode::Bypass {
+                "whole worktree (Bypass)".to_string()
+            } else {
+                write_scope
+            },
+            self.cfg.exec_enabled(),
             self.session.sandbox_profile.as_str(),
             self.session.network.as_str(),
             self.session.approval_ids.len(),

@@ -18,6 +18,8 @@ pub const PURPOSE: &str = "JANI_PURPOSE";
 pub const PROVIDER_CLASS: &str = "JANI_PROVIDER_CLASS";
 pub const PROVIDER_REGION: &str = "JANI_PROVIDER_REGION";
 pub const WRITE_PATHS: &str = "JANI_WRITE_PATHS";
+/// Initial permission mode: manual, acceptEdits, plan or auto. Never bypassPermissions.
+pub const PERMISSION_MODE: &str = "JANI_PERMISSION_MODE";
 pub const EXEC_PROGRAMS: &str = "JANI_EXEC_PROGRAMS";
 pub const POLICY: &str = "JANI_POLICY";
 pub const POLICY_KEYS: &str = "JANI_POLICY_KEYS";

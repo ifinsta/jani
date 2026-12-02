@@ -26,6 +26,7 @@
 //! (`./ls`) are never treated as the tools they imitate.
 
 use crate::config::{Config, JResult};
+use crate::permissions::Mode;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,10 @@ pub enum Basis {
     OperatorOnce,
     OperatorSession,
     OperatorAlways,
+    /// Auto mode ran a known build or test tool with no sandbox around it.
+    AutoBuild,
+    /// Bypass mode: the operator started Jani with --dangerously-bypass-permissions.
+    Bypass,
 }
 
 impl Basis {
@@ -52,6 +57,8 @@ impl Basis {
             Self::OperatorOnce => "exec_operator_once",
             Self::OperatorSession => "exec_operator_session",
             Self::OperatorAlways => "exec_operator_always",
+            Self::AutoBuild => "exec_auto_build",
+            Self::Bypass => "exec_bypass_permissions",
         }
     }
 }
@@ -1569,9 +1576,28 @@ pub fn default_profile(cfg: &Config) -> crate::types::SandboxProfile {
     }
 }
 
-/// Decide one command, including bounded filesystem preflight for inspections
-/// and the fixed-list check for `git add` scope.
+/// Decide one command under the live permission mode.
+///
+/// Manual and Edit automatically share the base rules (safe inspections and
+/// confined builds run, everything else asks). Auto never asks: what it cannot
+/// classify as lower-risk is blocked with a reason the model can report.
+/// Bypass allows everything except the hard-deny list, operator deny rules and
+/// the inspection checks on protected paths.
 pub fn classify(argv: &[String], ctx: &Context) -> Verdict {
+    let verdict = classify_base(argv, ctx);
+    match (ctx.cfg.live_mode(), verdict) {
+        (Mode::Auto, Verdict::Ask { reason, suggest }) => Verdict::Deny {
+            reason: format!(
+                "{reason}. Auto mode runs only what it can classify as lower-risk and does not ask, so this was blocked. Continue without it, or report that the operator can switch to Manual (`/mode`, Shift+Tab) or allow it with `jani exec allow -- {}`",
+                suggest.join(" ")
+            ),
+        },
+        (_, verdict) => verdict,
+    }
+}
+
+fn classify_base(argv: &[String], ctx: &Context) -> Verdict {
+    let mode = ctx.cfg.live_mode();
     let Some(first) = argv.first() else {
         return Verdict::Deny {
             reason: "empty command".into(),
@@ -1599,6 +1625,9 @@ pub fn classify(argv: &[String], ctx: &Context) -> Verdict {
         .flatten();
     if let Some(Verdict::Deny { .. }) = &inspection {
         return inspection.unwrap();
+    }
+    if mode == Mode::Bypass {
+        return Verdict::Allow(Basis::Bypass);
     }
     if ctx
         .rules
@@ -1660,14 +1689,16 @@ pub fn classify(argv: &[String], ctx: &Context) -> Verdict {
                 argv,
             );
         }
-        // A build or test runs the project's own code.
-        if ctx.confined {
+        // A build or test runs the project's own code. Auto accepts that risk for
+        // known build tools even with no sandbox, because it cannot ask.
+        if ctx.confined || mode == Mode::Auto {
             return match check_paths(argv, false, &[]) {
                 Some(why) => ask(why, argv),
                 None if crate::exec::validate(argv, ctx.cfg).is_ok() => {
                     Verdict::Allow(Basis::Allowlist)
                 }
-                None => Verdict::Allow(Basis::Build),
+                None if ctx.confined => Verdict::Allow(Basis::Build),
+                None => Verdict::Allow(Basis::AutoBuild),
             };
         }
         return ask(
@@ -1757,7 +1788,7 @@ mod tests {
             let owned = |rules: &[&str]| rules.iter().map(|s| s.to_string()).collect::<Vec<_>>();
             self.cfg.permissions = Some(
                 crate::permissions::Policy::compile(
-                    crate::permissions::Mode::Default,
+                    crate::permissions::Mode::Manual,
                     &owned(allow),
                     &owned(ask),
                     &owned(deny),
@@ -2512,5 +2543,122 @@ mod tests {
         );
         assert!(build_outputs(&argv("ls"), &root).is_empty());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // ---- permission modes -------------------------------------------------
+
+    fn verdict_in(mode: crate::permissions::Mode, line: &str, confined: bool) -> Verdict {
+        let mut tree = TestTree::new();
+        tree.cfg.permission_mode = std::sync::Arc::new(crate::permissions::ModeCell::new(
+            mode,
+            mode == crate::permissions::Mode::Bypass,
+        ));
+        classify(
+            &argv(line),
+            &Context {
+                cfg: &tree.cfg,
+                confined,
+                network_cut: confined,
+                rules: &[],
+                session: &[],
+            },
+        )
+    }
+
+    #[test]
+    fn auto_mode_blocks_what_manual_would_ask_about() {
+        use crate::permissions::Mode;
+        for line in [
+            "touch x",
+            "npm install left-pad",
+            "git commit -m x",
+            "sh -c ls",
+        ] {
+            assert!(
+                matches!(verdict_in(Mode::Manual, line, false), Verdict::Ask { .. }),
+                "{line} asks in Manual"
+            );
+            match verdict_in(Mode::Auto, line, false) {
+                Verdict::Deny { reason } => {
+                    assert!(reason.contains("Auto mode"), "{reason}");
+                    assert!(reason.contains("does not ask"), "{reason}");
+                }
+                other => panic!("{line} must be blocked in Auto, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn auto_mode_runs_inspection_and_unconfined_builds_but_manual_asks_about_builds() {
+        use crate::permissions::Mode;
+        assert_eq!(
+            verdict_in(Mode::Auto, "ls src", false),
+            Verdict::Allow(Basis::Safe)
+        );
+        assert_eq!(
+            verdict_in(Mode::Auto, "npm run build", false),
+            Verdict::Allow(Basis::AutoBuild)
+        );
+        assert!(matches!(
+            verdict_in(Mode::Manual, "npm run build", false),
+            Verdict::Ask { .. }
+        ));
+        // Auto still refuses a build that reaches outside the worktree.
+        assert!(matches!(
+            verdict_in(
+                Mode::Auto,
+                "cargo test --manifest-path ../x/Cargo.toml",
+                false
+            ),
+            Verdict::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn bypass_allows_unclassified_commands_but_never_the_hard_deny_list() {
+        use crate::permissions::Mode;
+        for line in [
+            "touch x",
+            "npm install left-pad",
+            "git commit -m x",
+            "sh -c ls",
+        ] {
+            assert_eq!(
+                verdict_in(Mode::Bypass, line, false),
+                Verdict::Allow(Basis::Bypass),
+                "{line}"
+            );
+        }
+        for line in ["sudo ls", "rm -rf /", "git push --force origin main"] {
+            assert!(
+                matches!(verdict_in(Mode::Bypass, line, false), Verdict::Deny { .. }),
+                "{line} stays denied in Bypass"
+            );
+        }
+    }
+
+    #[test]
+    fn bypass_keeps_operator_deny_rules() {
+        use crate::permissions::Mode;
+        let mut tree = TestTree::new();
+        tree.cfg.permission_mode =
+            std::sync::Arc::new(crate::permissions::ModeCell::new(Mode::Bypass, true));
+        let rules = [Rule {
+            allow: false,
+            argv: argv("touch"),
+            added: "now".into(),
+            by: "operator".into(),
+        }];
+        let verdict = classify(
+            &argv("touch x"),
+            &Context {
+                cfg: &tree.cfg,
+                confined: false,
+                network_cut: false,
+                rules: &rules,
+                session: &[],
+            },
+        );
+        assert!(matches!(verdict, Verdict::Deny { .. }), "{verdict:?}");
     }
 }

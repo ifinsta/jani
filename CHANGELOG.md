@@ -26,6 +26,15 @@ This page records what changed and what it means for compatibility. It is a deve
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
+## Unreleased: permission modes and Bypass permissions
+
+- Jani now has five permission modes, available from the terminal (`--permission-mode`, `/mode`, `Shift+Tab` in the full-screen view) and the web workspace (mode picker, palette): **Manual**, **Edit automatically** (`acceptEdits`), **Plan**, **Auto** and **Bypass permissions**. See [permission modes](docs/CLI_REFERENCE.md#permission-modes).
+- **Behaviour change:** `jani repl`, the full-screen terminal and `jani ui` now start in Manual and ask before each file edit (edits show an exact-path consent prompt or card; **Allow for this session** moves to Edit automatically). `jani run` and `--print`, which cannot ask, start in Edit automatically. Pass `--permission-mode acceptEdits` or set `permissions.defaultMode` to keep the old no-prompt edits.
+- Plan makes every tool read-only for the session and replaces the settings-only `plan` behaviour. Auto decides by fixed rules and never asks: known build and test commands run, anything that would ask is refused.
+- **Bypass permissions** exists only as `--dangerously-bypass-permissions` on a local run. It lifts the write-scope and command limits and the prompts; the hard-deny list, operator deny rules, protected-path refusals and the journal still apply. It is refused with enterprise mode, a signed policy, identity, contract or MCP contract, and `bypassPermissions` is still rejected in settings and `JANI_PERMISSION_MODE`. A persistent banner shows in the terminal and the browser.
+- `permissions.defaultMode` and the settings schema now accept `default`, `manual`, `acceptEdits`, `plan` and `auto`. Every mode switch and a Bypass start are journaled before taking effect (`permission_mode_switched`, `permission_bypass_started`); the model cannot switch modes.
+- Tests: unit tests for mode parsing, the live mode cell, classifier and broker per mode; web e2e tests; headless-browser checks of the picker, edit card, Plan card and Bypass banner and confirmation.
+
 ## Unreleased: documentation accuracy
 
 - README and architecture overview now say what exists: identity assertion verification and the ifinsta-auth sign-in in the `cloud/` prototype, task checkpoints that resume a conversation, signed sidecar plugin execution, and `jani work run --watch`. They no longer claim there is no identity integration, no checkpointing and no plugin executor, and they state the real limits instead.

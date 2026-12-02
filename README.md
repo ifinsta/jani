@@ -173,7 +173,21 @@ The top-level `model` is a profile name or a raw model ID. `--model-profile deep
 
 Each profile may set `model`, `apiBase`, `apiKey`, `apiKeyEnv`, `protocol` (`openai` or `anthropic`) and `maxOutputTokens`. An inline `apiKey` is accepted for convenience but `doctor` warns that the file now holds a secret; prefer `apiKeyEnv`. Key values are never printed. Anthropic's Messages API is selected automatically for `api.anthropic.com`; `--protocol` or `JANI_PROTOCOL` overrides detection.
 
-Permission rules use `Read(./path)`, `Write(./path)` and `Bash(command *)`. Evaluation is deny > plan read-only > ask > per-category allowlist. If any `allow` rule exists for a category, unmatched calls in that category are denied. These rules only narrow: they cannot enable a write or command that the CLI, contract or signed policy did not already permit, and `bypassPermissions` is refused. Unknown fields fail closed. The full example is [docs/schemas/settings.example.json](docs/schemas/settings.example.json); the JSON Schema is [docs/schemas/settings.schema.json](docs/schemas/settings.schema.json).
+Permission rules use `Read(./path)`, `Write(./path)` and `Bash(command *)`. Evaluation is deny > plan read-only > ask > per-category allowlist. If any `allow` rule exists for a category, unmatched calls in that category are denied. These rules only narrow: they cannot enable a write or command that the CLI, contract or signed policy did not already permit, and `bypassPermissions` cannot be set in a settings file.
+
+### Permission modes
+
+Five modes change how often Jani asks. Switch with `Shift+Tab` in the terminal, `/mode` in any terminal session, or the mode picker in `jani ui`.
+
+| Mode | What it does |
+| --- | --- |
+| Manual (default) | Asks before each edit and before any command that is not already allowed |
+| Edit automatically | Edits inside the folders you allowed without asking; commands still ask |
+| Plan | Read-only for every tool; Jani proposes a plan and cannot change anything |
+| Auto | Decides by fixed rules and never asks: known build and test commands run, anything that would have asked is refused |
+| Bypass permissions | Lifts the write-scope and command limits and the prompts for this run. Only with `--dangerously-bypass-permissions` at startup; refused under enterprise mode, a signed policy, identity or contract; every deny rule and the hard-deny list still apply |
+
+A mode never grants what the startup flags did not (Bypass is the one deliberate exception), and the model can never switch modes. Details: [CLI reference](docs/CLI_REFERENCE.md#permission-modes). Unknown fields fail closed. The full example is [docs/schemas/settings.example.json](docs/schemas/settings.example.json); the JSON Schema is [docs/schemas/settings.schema.json](docs/schemas/settings.schema.json).
 
 The worktree `.jani/settings.json` is unignored so a project can commit non-secret settings; journals, approvals and other state stay out of Git. The user-wide file is outside the repository and should be readable only by the operator.
 
@@ -183,7 +197,8 @@ Jani narrows authority at every layer. No layer can widen a layer above it, and 
 
 | Layer | What it decides | What it cannot do |
 | --- | --- | --- |
-| Operator flags | Whether writes or commands are allowed at all, and which relative paths or programs | Grant access outside its declared scopes |
+| Operator flags | Whether writes or commands are allowed at all, and which relative paths or programs | Grant access outside its declared scopes (except `--dangerously-bypass-permissions`, local runs only) |
+| Permission mode | How often Jani asks; Plan makes every tool read-only | Widen anything above it, and the model cannot change it |
 | Work contract | Narrows the operator's allowed effects for one task | Widen operator or policy scope |
 | Signed policy and identity | Tenant-bound allow/deny rules, risk tiers, approvals and budgets in enterprise mode | Be satisfied by an unsigned or wrong-tenant assertion |
 | Mediating broker | Validates each call, enforces policy, scope and budget, journals before acting | Be bypassed by a tool, skill or model response |

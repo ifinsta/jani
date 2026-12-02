@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::io::{self, BufRead, IsTerminal, Write};
 
 const BANNER_HEAD: &str = "Jani interactive terminal. Conversation is retained for this task.";
-const BANNER_TAIL: &str = "Authority is fixed at startup; model profiles can be switched with /model. Restart to change write, command or policy scopes.";
+const BANNER_TAIL: &str = "Authority is fixed at startup; /mode changes how often Jani asks and /model switches model profiles. Restart to change write, command or policy scopes.";
 
 fn banner() -> String {
     let names = COMMANDS
@@ -25,7 +25,7 @@ pub(crate) struct Command {
     pub aliases: &'static [&'static str],
 }
 
-pub(crate) static COMMANDS: [Command; 11] = [
+pub(crate) static COMMANDS: [Command; 12] = [
     Command {
         name: "help",
         usage: "",
@@ -44,6 +44,13 @@ pub(crate) static COMMANDS: [Command; 11] = [
         name: "model",
         usage: "[NAME]",
         summary: "Switch model or settings profile for later turns",
+        requires_argument: false,
+        aliases: &[],
+    },
+    Command {
+        name: "mode",
+        usage: "[MODE]",
+        summary: "Show or switch the permission mode (manual, edit, plan, auto, bypass)",
         requires_argument: false,
         aliases: &[],
     },
@@ -263,6 +270,16 @@ pub(crate) fn execute_command(
                 agent.select_model(argument)?
             }
         }
+        "mode" => {
+            if argument.is_empty() {
+                mode_listing(agent)
+            } else if matches!(argument.to_ascii_lowercase().as_str(), "next" | "cycle") {
+                let mode = agent.cycle_mode(true)?;
+                crate::agent::mode_notice(mode)
+            } else {
+                agent.set_mode(argument)?
+            }
+        }
         "skills" => catalog.listing(),
         "budget" => write_json(&agent.budget()?)?,
         "inspect" => {
@@ -285,6 +302,28 @@ pub(crate) fn execute_command(
         }
     };
     Ok((Flow::Continue, text))
+}
+
+/// `/mode` with no argument: every mode this session may use, the live one marked.
+pub(crate) fn mode_listing(agent: &Agent<'_>) -> String {
+    let live = agent.mode();
+    let mut text = format!("Permission mode: {}", live.label());
+    for mode in agent.available_modes() {
+        let mark = if mode == live { "*" } else { " " };
+        text.push_str(&format!(
+            "\n {mark} {:<20} {}",
+            mode.label(),
+            mode.summary()
+        ));
+    }
+    text.push_str("\nusage: /mode manual|edit|plan|auto");
+    if agent
+        .available_modes()
+        .contains(&crate::permissions::Mode::Bypass)
+    {
+        text.push_str("|bypass");
+    }
+    text
 }
 
 fn write_json(value: &Value) -> Result<String, String> {
@@ -428,6 +467,82 @@ mod tests {
         run_loop(&mut agent, &catalog, &mut input, &mut out, &mut err).unwrap();
         assert!(out.is_empty());
         assert!(String::from_utf8(err).unwrap().contains("jani> "));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mode_command_lists_switches_cycles_and_refuses_bypass_without_the_flag() {
+        use crate::permissions::{Mode, ModeCell};
+        let root = workspace();
+        let mut cfg = Config::baseline();
+        cfg.root = root.clone();
+        cfg.state_dir = root.join("state");
+        cfg.permission_mode = std::sync::Arc::new(ModeCell::new(Mode::Manual, false));
+        let catalog = Catalog::default();
+        let mut agent = test_agent(&cfg, &catalog);
+
+        let (_, listing) = execute_command(&mut agent, &catalog, "/mode").unwrap();
+        assert!(listing.contains("* Manual"), "{listing}");
+        assert!(listing.contains("Plan"), "{listing}");
+        assert!(!listing.contains("Bypass"), "not offered: {listing}");
+
+        let (_, text) = execute_command(&mut agent, &catalog, "/mode plan").unwrap();
+        assert!(text.starts_with("Mode: Plan"), "{text}");
+        assert_eq!(cfg.live_mode(), Mode::Plan);
+        execute_command(&mut agent, &catalog, "/mode Edit automatically").unwrap();
+        assert_eq!(cfg.live_mode(), Mode::AcceptEdits);
+        execute_command(&mut agent, &catalog, "/mode next").unwrap();
+        assert_eq!(cfg.live_mode(), Mode::Plan);
+
+        let error = match execute_command(&mut agent, &catalog, "/mode bypass") {
+            Ok(_) => panic!("bypass must be refused without the flag"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("--dangerously-bypass-permissions"),
+            "{error}"
+        );
+        assert_eq!(cfg.live_mode(), Mode::Plan, "a refusal changes nothing");
+        assert!(execute_command(&mut agent, &catalog, "/mode nonsense").is_err());
+
+        // Every accepted switch is in the audit chain; the refused one is not.
+        let journal =
+            std::fs::read_to_string(root.join("state").join(crate::journal::JOURNAL_FILE)).unwrap();
+        assert_eq!(
+            journal.matches("permission_mode_switched").count(),
+            3,
+            "{journal}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_model_is_told_the_live_mode_at_the_start_of_each_turn() {
+        use crate::permissions::{Mode, ModeCell};
+        let root = workspace();
+        let mut cfg = Config::baseline();
+        cfg.root = root.clone();
+        cfg.state_dir = root.join("state");
+        cfg.permission_mode = std::sync::Arc::new(ModeCell::new(Mode::Manual, false));
+        let catalog = Catalog::default();
+        let mut agent = test_agent(&cfg, &catalog);
+        assert!(
+            agent.status().contains("Permission mode: Manual"),
+            "{}",
+            agent.status()
+        );
+        assert!(agent.system_text().contains("- Permission mode: Manual:"));
+        cfg.permission_mode.set(Mode::Plan).unwrap();
+        assert!(agent.status().contains("Permission mode: Plan"));
+        // The prompt is rewritten at the next turn, not left saying Manual.
+        agent.refresh_mode_line();
+        let text = agent.system_text();
+        assert!(
+            text.contains("- Permission mode: Plan: read-only"),
+            "{text}"
+        );
+        assert!(!text.contains("Permission mode: Manual"), "{text}");
+        assert_eq!(text.matches("Permission mode:").count(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
