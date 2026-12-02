@@ -339,9 +339,10 @@ it is permanently bound to the exact tenant, department, ifinsta-auth issuer and
 client ID. Existing legacy workspaces are not migrated into it. Do not run
 older binaries against the new membership database.
 
-Managed mode is intentionally **read-only over HTTP** except for ifinsta-auth's
-authentication protocol. No workspace proxy, legacy approval, intake,
-reset or emergency-stop HTTP route is exposed. Signed assignment/dispatch
+Managed mode exposes no workspace proxy, legacy approval, intake, reset or
+emergency-stop HTTP route. Apart from ifinsta-auth's authentication protocol it
+serves the read routes below and a small, fixed set of manager, auditor and
+organisation-admin changes (Phase 7b), plus an optional SCIM endpoint. Signed assignment/dispatch
 admission is not yet wired to this router; the execution flag is always false.
 One deployment serves one department, not a dynamically selected tenant.
 
@@ -354,6 +355,62 @@ Routes:
   with membership rechecked inside the read transaction; operators see
   only their own assignments. Optional `after` and `limit` (1–100).
 - The ifinsta-auth login/logout routes, health and sign-in assets remain available.
+
+### Phase 7b: organisation controls over HTTP (preview)
+
+These wire the store's group, entitlement, audit, usage and residency modules
+into the managed router. Every route derives the actor from the verified
+session and the tenant and department from the bound scope; a request cannot
+name either, and unknown fields are refused. The store decides authority.
+Reads need a live (not degraded) session. Writes also need a fresh sensitive
+session for the same subject, the exact origin, `x-ifinsta-auth: 1` and a JSON
+body of at most 4 KiB.
+
+| Route | Who the store allows |
+|---|---|
+| GET `/cloud/organisation/groups` | a manager |
+| POST `/cloud/organisation/groupAdmin` (`upsert`, `member`, `bind`, `unbind`) | a manager; bind and unbind only for this gateway's department |
+| GET, POST `/cloud/organisation/entitlements` | a manager of this department |
+| GET `/cloud/organisation/audit` | an auditor, only for departments they audit |
+| POST `/cloud/organisation/auditExport` | an auditor; recorded in the export log (a POST because it writes) |
+| GET `/cloud/organisation/auditControls` | exports, holds and erasure evidence, by role |
+| POST `/cloud/organisation/holds` (`place`, `release`) | an auditor of the scope; release needs a different person |
+| GET `/cloud/organisation/usage` | a manager or auditor, per department they hold that role in |
+| GET, POST `/cloud/organisation/settings` | any member reads; an organisation admin sets region and retention |
+
+Amounts are micro-USD. The agent does not yet reserve against these limits, so
+usage reports are empty until something calls the store's reservation API.
+Regions are labels an operator attests, not verified geography.
+
+**SCIM** is off unless `JANI_CLOUD_SCIM_TOKEN_SHA256` is set to the lowercase
+hex SHA-256 of one bearer token (generate with
+`printf '%s' "$TOKEN" | sha256sum`); the token itself is never stored. It needs
+a managed scope. Routes under `/scim/v2`: `Groups` (POST, GET, PUT, PATCH,
+DELETE), `Users` (POST, GET, PUT, PATCH, DELETE) and `ServiceProviderConfig`.
+They use the bearer token only; a signed-in browser session does not open them.
+
+- Set each user's SCIM `externalId` to the person's ifinsta subject. The SCIM
+  `id` returned for a user is the principal reference for this gateway's exact
+  issuer and client, and group `members[].value` must be those references.
+- Creating or activating a user grants nothing. Roles come only from group
+  bindings or offline enrolment. Deactivation (`active:false` or DELETE) is a
+  permanent tombstone for the tenant and revokes every role.
+- A group push that still lists a deactivated person is refused with 409
+  `GROUP_MEMBER_OFFBOARDED`; remove them from the group in the directory.
+- Only `externalId eq "<value>"` filters are supported, others list nothing.
+  Bulk, sort, ETags and PATCH paths beyond members, displayName and `active`
+  are refused.
+
+Two more offline operator commands, run as root with the gateway stopped:
+
+```sh
+printf '%s' '{"region":"eu-west-1"}' | jani-cloud org-admin attest-region
+printf '%s' '{"batch":1000}' | jani-cloud org-admin purge
+```
+
+`purge` deletes dispatch events older than the tenant's retention period,
+skips anything under an active hold, and writes erasure evidence. Nothing runs
+it on a schedule. The fleet scheduler is not reachable from this gateway.
 
 An unenrolled, disabled, foreign-tenant or foreign-department principal has
 no management access; the gateway does not infer membership from an email,

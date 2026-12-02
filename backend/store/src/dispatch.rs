@@ -7,9 +7,17 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 mod admission;
+pub mod audit;
+mod entitlement;
+pub mod fleet;
+mod groups;
 mod missions;
+pub mod residency;
+pub mod scim;
 mod session_intent;
-pub use admission::{Admission, AdmissionRequest, OutboxItem};
+pub mod usage;
+pub use admission::{Admission, AdmissionRequest, DrainReport, OutboxItem};
+pub use groups::{GroupSummary, Reconciled};
 pub use missions::{MissionDraft, MissionRevision};
 pub use session_intent::{IssueSession, SessionIntent};
 
@@ -141,6 +149,39 @@ pub struct DispatchStore {
     db: Connection,
 }
 type Result<T> = std::result::Result<T, String>;
+
+/// Disables one enabled membership and cancels sessions for plans on which that principal was the
+/// maker or independent checker, in the caller's transaction. Returns whether a membership changed.
+/// The next transaction cannot claim their stale authorizations.
+fn revoke_member(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    department: &str,
+    principal: &str,
+) -> Result<bool> {
+    let changed = tx
+        .execute(
+            "UPDATE member SET enabled=0
+             WHERE tenant=?1 AND department=?2 AND principal=?3 AND enabled=1",
+            params![tenant, department, principal],
+        )
+        .map_err(sql)?;
+    if changed != 1 {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE session_intent SET state='revoked'
+         WHERE tenant=?1 AND department=?2 AND state='issued'
+         AND (principal=?3 OR EXISTS (
+              SELECT 1 FROM lease
+              WHERE lease.tenant=session_intent.tenant
+                AND lease.task=session_intent.task
+                AND (lease.maker=?3 OR lease.approver=?3)))",
+        params![tenant, department, principal],
+    )
+    .map_err(sql)?;
+    Ok(true)
+}
 fn sql(e: rusqlite::Error) -> String {
     e.to_string()
 }
@@ -186,6 +227,12 @@ impl DispatchStore {
         session_intent::setup(&db)?;
         missions::setup(&db)?;
         admission::setup(&db)?;
+        groups::setup(&db)?;
+        entitlement::setup(&db)?;
+        usage::setup(&db)?;
+        fleet::setup(&db)?;
+        residency::setup(&db)?;
+        audit::setup(&db)?;
         Ok(Self { db })
     }
     // Administrative bootstrap only; intentionally not an agent-facing operation.
@@ -525,31 +572,9 @@ impl DispatchStore {
     // IMMEDIATE transaction, not in a preflight read and subsequent write.
     pub fn disable(&mut self, tenant: &str, department: &str, principal: &str) -> Result<()> {
         let tx = self.tx()?;
-        if tx
-            .execute(
-                "UPDATE member SET enabled=0
-             WHERE tenant=?1 AND department=?2 AND principal=?3 AND enabled=1",
-                params![tenant, department, principal],
-            )
-            .map_err(sql)?
-            != 1
-        {
+        if !revoke_member(&tx, tenant, department, principal)? {
             return Err("unknown or already disabled member".into());
         }
-        // Any member revocation also cancels sessions for plans on which
-        // that principal was the maker or independent checker. The next
-        // transaction cannot claim their stale authorizations.
-        tx.execute(
-            "UPDATE session_intent SET state='revoked'
-             WHERE tenant=?1 AND department=?2 AND state='issued'
-             AND (principal=?3 OR EXISTS (
-                  SELECT 1 FROM lease
-                  WHERE lease.tenant=session_intent.tenant
-                    AND lease.task=session_intent.task
-                    AND (lease.maker=?3 OR lease.approver=?3)))",
-            params![tenant, department, principal],
-        )
-        .map_err(sql)?;
         tx.commit().map_err(sql)
     }
     /// Privileged organisation offboarding; never exposed to an agent or browser.
@@ -669,6 +694,7 @@ impl DispatchStore {
             return Err("invalid offer".into());
         }
         let tx = self.tx()?;
+        residency::require_resident(&tx, &o.tenant)?;
         Self::role(&tx, o, actor, Role::Manager)?;
         Self::role(&tx, o, &o.operator, Role::Operator)?;
         let previous: Option<String> = tx

@@ -23,6 +23,7 @@ pub mod mission_template;
 pub mod net;
 pub mod permissions;
 pub mod policy;
+pub mod policy_scope;
 pub mod process;
 pub mod recovery;
 pub mod schema;

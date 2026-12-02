@@ -25,6 +25,10 @@ pub struct PolicyMetadata {
     pub issuer: String,
     #[serde(default)]
     pub tenant: Option<String>,
+    /// Narrows the bundle to one department of `tenant`. Absent bundles apply to the whole tenant.
+    /// Skipped when absent so the signed bytes of existing bundles do not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub department: Option<String>,
     #[serde(default)]
     pub issued_at: Option<u64>,
     #[serde(default)]
@@ -268,6 +272,17 @@ impl PolicyBundle {
             .map_err(|e| format!("cannot read policy {}: {e}", path.display()))?;
         let bundle: Self =
             serde_json::from_str(&text).map_err(|e| format!("invalid policy JSON: {e}"))?;
+        bundle.check_with_revoked(trusted_keys, revoked_keys)
+    }
+
+    /// Validates an already parsed bundle and verifies its signature. Everything a bundle must satisfy
+    /// before it may govern anything lives here, so a bundle from any source gets the same checks.
+    pub fn check_with_revoked(
+        self,
+        trusted_keys: &[String],
+        revoked_keys: &[String],
+    ) -> Result<Self, String> {
+        let bundle = self;
         if bundle.api_version != "jani.dev/v1alpha1" {
             return Err("unsupported policy apiVersion; expected jani.dev/v1alpha1".into());
         }
@@ -387,6 +402,30 @@ impl PolicyEngine {
                 },
             })
         }
+    }
+
+    /// An engine governed by one already verified bundle, for a scope chosen by
+    /// [`crate::policy_scope::PolicyCatalog::resolve`]. The bundle must be bound to this deployment's
+    /// tenant, exactly as a single-file policy is.
+    pub fn for_bundle(cfg: &Config, bundle: PolicyBundle) -> Result<Self, String> {
+        if let Some(tenant) = bundle.metadata.tenant.as_ref() {
+            if tenant != &cfg.tenant {
+                return Err(format!(
+                    "policy is bound to tenant '{tenant}', not '{}'",
+                    cfg.tenant
+                ));
+            }
+        } else {
+            return Err("a scoped policy must name its tenant".into());
+        }
+        Ok(Self {
+            effective: EffectivePolicy {
+                revision: bundle.metadata.revision.clone(),
+                tenant: bundle.metadata.tenant.clone(),
+                bundle: Some(bundle),
+                enterprise: cfg.is_enterprise(),
+            },
+        })
     }
 
     pub fn data_policy(&self) -> DataPolicySpec {
@@ -769,6 +808,7 @@ mod tests {
                 revision: "pol-1".into(),
                 issuer: "test".into(),
                 tenant: Some("local".into()),
+                department: None,
                 issued_at: Some(now_unix()),
                 expires_at: Some(now_unix() + 600),
             },

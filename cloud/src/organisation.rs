@@ -38,7 +38,7 @@ pub struct Scope {
     db: PathBuf,
 }
 
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.bytes()
@@ -117,7 +117,7 @@ impl Scope {
         Ok(scope)
     }
 
-    fn open(&self) -> Result<DispatchStore> {
+    pub(crate) fn open(&self) -> Result<DispatchStore> {
         let owner = unsafe { libc::geteuid() };
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let path = self.db.with_file_name(format!("dispatch.sqlite3{suffix}"));
@@ -136,7 +136,7 @@ impl Scope {
         DispatchStore::open(&self.db).map_err(anyhow::Error::msg)
     }
 
-    fn principal(&self, person: &Person) -> Result<String> {
+    pub(crate) fn principal(&self, person: &Person) -> Result<String> {
         if person.degraded {
             bail!("live identity required");
         }
@@ -144,7 +144,20 @@ impl Scope {
             .map_err(anyhow::Error::msg)
     }
 
-    fn summary(&self, person: &Person) -> Result<Option<Value>> {
+    pub(crate) fn tenant(&self) -> &str {
+        &self.binding.tenant
+    }
+
+    pub(crate) fn department(&self) -> &str {
+        &self.binding.department
+    }
+
+    /// The exact RP this data root is bound to, for deriving principal references.
+    pub(crate) fn rp(&self) -> (&str, &str) {
+        (&self.binding.issuer, &self.binding.client_id)
+    }
+
+    pub(crate) fn summary(&self, person: &Person) -> Result<Option<Value>> {
         let principal = self.principal(person)?;
         let role = self
             .open()?
@@ -303,11 +316,11 @@ impl Scope {
     }
 }
 
-fn reply(status: StatusCode, body: Value) -> Response {
+pub(crate) fn reply(status: StatusCode, body: Value) -> Response {
     headers((status, Json(body)).into_response(), None)
 }
 
-fn result(result: Result<Option<Value>>) -> Response {
+pub(crate) fn result(result: Result<Option<Value>>) -> Response {
     match result {
         Ok(Some(value)) => reply(StatusCode::OK, value),
         Ok(None) => reply(
@@ -363,7 +376,7 @@ pub struct TaskQuery {
     #[serde(default = "default_limit")]
     limit: u32,
 }
-fn default_limit() -> u32 {
+pub(crate) fn default_limit() -> u32 {
     50
 }
 
@@ -697,6 +710,54 @@ pub fn administer(scope: &Scope, operation: &str, input: &[u8]) -> Result<Value>
     }
     if input.len() > 16 * 1024 {
         bail!("administration request too large");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    // Operator-level operations that are about the store, not a person.
+    match operation {
+        "attest-region" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Region {
+                region: String,
+            }
+            let req: Region = serde_json::from_slice(input)?;
+            scope
+                .open()?
+                .attest_store_region(&req.region, now)
+                .map_err(anyhow::Error::msg)?;
+            return Ok(json!({"attested":req.region,"verified":false}));
+        }
+        "purge" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Purge {
+                #[serde(default = "purge_batch")]
+                batch: u32,
+            }
+            fn purge_batch() -> u32 {
+                1000
+            }
+            let req: Purge = serde_json::from_slice(input)?;
+            let mut db = scope.open()?;
+            let (mut deleted, mut rounds) = (0u64, 0u32);
+            // Each round deletes at most `batch`; stop when a round deletes nothing.
+            let last = loop {
+                let report = db
+                    .retention_purge(&scope.binding.tenant, now, req.batch)
+                    .map_err(anyhow::Error::msg)?;
+                deleted += report.deleted;
+                rounds += 1;
+                if report.deleted == 0 || rounds >= 1000 {
+                    break report;
+                }
+            };
+            return Ok(
+                json!({"deleted":deleted,"heldSkipped":last.held_skipped,"cutoff":last.cutoff,"rounds":rounds}),
+            );
+        }
+        _ => {}
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
