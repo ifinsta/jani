@@ -30,6 +30,7 @@ The documents below define Jani's implemented boundaries and forward-looking con
 - [RELEASE ACCEPTANCE](RELEASE_ACCEPTANCE.md)
 - [ENTERPRISE CONSOLIDATION — capability baseline and E1–E8 gates](jani_enterprise_proposals/07_ENTERPRISE_CONSOLIDATION.md)
 - [RELIABLE ENTERPRISE COMPLETION tracker — R0/R1a state and evidence](jani_enterprise_proposals/08_IMPLEMENTATION_TRACKER.md)
+- [ENTERPRISE STORE CONTROLS — groups/SCIM, entitlement, scoped policy, usage, fleet, audit, residency (implemented, not connected)](jani_enterprise_proposals/09_ENTERPRISE_STORE_CONTROLS.md)
 
 ## Core, security and lifecycle
 
