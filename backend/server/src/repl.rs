@@ -25,7 +25,7 @@ pub(crate) struct Command {
     pub aliases: &'static [&'static str],
 }
 
-pub(crate) static COMMANDS: [Command; 12] = [
+pub(crate) static COMMANDS: [Command; 13] = [
     Command {
         name: "help",
         usage: "",
@@ -53,6 +53,13 @@ pub(crate) static COMMANDS: [Command; 12] = [
         summary: "Show or switch the permission mode (manual, edit, plan, auto, bypass)",
         requires_argument: false,
         aliases: &[],
+    },
+    Command {
+        name: "plugin",
+        usage: "[NAME ARGS]",
+        summary: "List plugins, run a plugin command or panel, or switch a plugin on or off",
+        requires_argument: false,
+        aliases: &["plugins"],
     },
     Command {
         name: "skills",
@@ -280,6 +287,7 @@ pub(crate) fn execute_command(
                 agent.set_mode(argument)?
             }
         }
+        "plugin" => agent.plugin_command(argument)?,
         "skills" => catalog.listing(),
         "budget" => write_json(&agent.budget()?)?,
         "inspect" => {

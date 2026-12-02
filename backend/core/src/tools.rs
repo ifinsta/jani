@@ -33,6 +33,8 @@ pub mod action {
     pub const AGENT_MODEL: &str = "agent.model";
     /// The operator changed the permission mode, or started in Bypass.
     pub const AGENT_MODE: &str = "agent.mode";
+    /// The operator installed or removed a plugin, or changed who may use one.
+    pub const PLUGIN_ADMIN: &str = "plugin.admin";
     /// Mirror's second-run comparison grant.
     pub const MIRROR_COMPARE: &str = "mirror.compare";
     /// Recorded when a tool request fails argument validation.

@@ -419,6 +419,18 @@ kbd{font:11px var(--mono);border:1px solid var(--line-strong);border-bottom-widt
 /* palette */
 .pal{position:fixed;inset:0;z-index:60;display:flex;justify-content:center;align-items:flex-start;padding-top:12vh;background:rgba(10,14,22,.38)}
 .pal[hidden]{display:none}
+.pvf{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:6px 16px;margin:0}
+.pvf dt{color:var(--text-2)} .pvf dd{margin:0;overflow-wrap:anywhere}
+.pvl{margin:0;padding-left:18px} .pvl li{margin:4px 0;overflow-wrap:anywhere}
+.pvl .faint{display:block}
+.pv td,.pv th{overflow-wrap:anywhere}
+.gate{border:1px solid var(--line-strong);border-radius:var(--r-m);background:var(--surface)}
+.gate>header{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.gate>header h3{margin-right:auto}
+.dlg{padding:16px;display:grid;gap:12px}
+.dlg label{display:grid;gap:4px;font-weight:560}
+.dlg .fld{width:100%}
+.dlg .acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .pal-box{width:min(620px,calc(100vw - 24px));background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-l);box-shadow:0 18px 60px rgba(0,0,0,.35);overflow:hidden}
 .pal-in{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
 .pal-in input{flex:1;border:0;background:none;outline:0;font:inherit;font-size:15px;min-width:0}
@@ -766,6 +778,7 @@ body{background:var(--surface)}
 </div>
 <div class="scrim" id="scrim" hidden></div>
 <div class="pal" id="pal" hidden role="dialog" aria-modal="true" aria-label="Search pages, tasks and actions"><div class="pal-box"><div class="pal-in"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="palIn" type="text" autocomplete="off" placeholder="Search pages, tasks and actions" aria-label="Search pages, tasks and actions"><kbd>Esc</kbd></div><div class="pal-list" id="palList" role="listbox"></div></div></div>
+<div class="pal" id="plugDlg" hidden role="dialog" aria-modal="true" aria-labelledby="plugDlgT"><div class="pal-box"><div id="plugDlgBody"></div></div></div>
 <div id="live" class="sr" role="status" aria-live="polite"></div>
 <div id="toast" class="toast" role="status" hidden></div>
 
@@ -831,18 +844,19 @@ function st(w,cls){return '<span class="st '+(cls||'')+'">'+esc(w)+'</span>'}
 function stFor(s){var w=statusWord(s);return st(w[0],w[1])}
 
 /* ---------- state ---------- */
-var CMDS=[['help','','Show every command'],['status','','Show authority, task, model and history'],['model','NAME','Switch model or profile for later turns'],['skills','','List the skills Jani knows'],['inspect','RUN_ID','Show what happened in a run'],['budget','','Show the limits and what is used'],['approvals','','List approval requests'],['approval','ID','Attach an approval someone already decided'],['new','','Start a new conversation'],['exit','','End the session']];
+var CMDS=[['help','','Show every command'],['status','','Show authority, task, model and history'],['model','NAME','Switch model or profile for later turns'],['plugin','NAME ARGS','List plugins, run a plugin command or panel, or switch a plugin on or off'],['skills','','List the skills Jani knows'],['inspect','RUN_ID','Show what happened in a run'],['budget','','Show the limits and what is used'],['approvals','','List approval requests'],['approval','ID','Attach an approval someone already decided'],['new','','Start a new conversation'],['exit','','End the session']];
 var STARTERS=[['Map this project','Map the modules and how they depend on each other. Read only: do not edit files or run commands.'],['Plan the next piece of work','Propose phases and acceptance criteria for the next piece of work. Do not edit files or run commands.'],['Find the biggest risks','Look for security and quality risks and cite the files. Read only: do not make changes.'],['Find what is not tested','Find workflows that have no tests and the failures that are likely there. Do not edit files or run commands.']];
 var S={ov:null,runs:[],runId:null,run:null,approvals:[],journal:null,budgets:[],tasks:[],page:'home',tech:false,jf:'all',acct:null,approver:null,mapSel:null,insTab:'mirror',setTab:'system',ruleOpen:{},apDetail:{},verify:null,evidence:null,recovery:null};
 var T={mode:null,planDone:-1,entries:[],last:-1,busy:false,step:'',ended:false,turns:0,model:'',taskId:'',fault:null,consent:null,question:null,follow:true,open:{}};
-var PAGES={home:['Today','What needs you, and what Jani is doing','home'],work:['Work','Ask Jani, watch it work, decide when it asks','chat'],tasks:['Tasks','Work in progress and work to pick back up','tasks'],map:['How it fits','Follow one piece of work from what it read to the proof it left','map'],proof:['Proof','A plain record of who did what','shield'],rules:['Rules','What Jani may do, what needs a person, and the limits','lock'],insights:['Insights','What the record suggests, and what is running','chart'],setup:['Setup','Safety, tools and updates','gear'],plugins:['Plugins','Connectors Jani can use, who signed them, and what each may do','plug'],approvals:['Approvals','Actions people are waiting to take, for you to decide','stamp'],org:['Organisation','Who this is for, what is in force, and the emergency stop','building'],about:['About','How this workspace behaves','info']};
+var PAGES={home:['Today','What needs you, and what Jani is doing','home'],work:['Work','Ask Jani, watch it work, decide when it asks','chat'],tasks:['Tasks','Work in progress and work to pick back up','tasks'],map:['How it fits','Follow one piece of work from what it read to the proof it left','map'],proof:['Proof','A plain record of who did what','shield'],rules:['Rules','What Jani may do, what needs a person, and the limits','lock'],insights:['Insights','What the record suggests, and what is running','chart'],setup:['Setup','Safety, tools and updates','gear'],plugins:['Plugins','Connectors Jani can use, who signed them, and what each may do','plug'],panels:['Plugin panels','Views your plugins add to this workspace','plug'],approvals:['Approvals','Actions people are waiting to take, for you to decide','stamp'],org:['Organisation','Who this is for, what is in force, and the emergency stop','building'],about:['About','How this workspace behaves','info']};
+function hasPanels(){return (S.contrib||[]).some(function(c){return (c.panels||[]).length})}
 function isApprover(){return !!(S.approver&&S.approver.approver)}
 function roleName(){return hosted()?(isApprover()?'Approver':'Member'):'Operator'}
 function navGroups(){
   var g=[['Your work',['home','work','tasks']],['Understand',['map','proof']],['Govern',['rules']]];
   if(hosted()?isApprover():true)g[2][1].push('approvals');
   if(hosted()?isApprover():true)g[2][1].push('org');
-  g.splice(3,0,['Extend',['plugins']]);
+  g.splice(3,0,['Extend',['plugins'].concat(hasPanels()?['panels']:[])]);
   if(!hosted()){g.push(['System',['insights','setup']])}
   else if(isApprover()){g.push(['System',['insights']])}
   return g;
@@ -968,6 +982,7 @@ var PAL={sel:0,items:[]};
 function palItems(q){
   var items=[];
   allowedPages().forEach(function(k){var p=PAGES[k];items.push({g:'Go to',l:p[0],d:p[1],run:function(){location.hash='#'+k}})});
+  (S.contrib||[]).forEach(function(c){(c.commands||[]).forEach(function(cm){items.push({g:'Plugin commands',l:cm.title,d:c.name,run:function(){openPlugCmd(c.plugin,c.name,cm)}})});(c.panels||[]).forEach(function(pn){items.push({g:'Plugin panels',l:pn.title,d:c.name,run:function(){location.hash='#panels'}})})});
   (S.plugins||[]).forEach(function(pl){items.push({g:'Plugins',l:pl.name,d:'v'+pl.version+' · '+pl.publisher,run:function(){S.plugSel=pl.id;location.hash='#plugins'}})});
   S.tasks.slice(0,20).forEach(function(t){items.push({g:'Tasks',l:taskTitle(t.taskId),d:statusWord(t.status)[0],run:function(){resumeTask(t.taskId)}})});
   (T.mode?T.mode.modes.filter(function(x){return x.id!=='bypassPermissions'&&x.id!==T.mode.id}).map(function(x){return ['Mode','Switch to '+x.label,x.summary,function(){setMode(x.id).catch(function(){})}]}):[]).concat([['Actions','New task','Start a new conversation',newTask],['Actions','Show status','/status',function(){location.hash='#work';setTimeout(function(){sendText('/status')},80)}],['Actions','Help','/help',function(){location.hash='#work';setTimeout(function(){sendText('/help')},80)}],['Actions','Verify the record','Check that nothing was altered',function(){location.hash='#proof'}],['Actions','Toggle the sidebar','Ctrl+B',toggleSidebar],['Actions','Toggle the details panel','Ctrl+J',function(){location.hash='#work';setTimeout(function(){setPref('panel',!P.panel)},50)}],['Actions','Switch light and dark','',toggleTheme],['Actions','Show or hide technical details','',function(){S.tech=!S.tech;store('jani.tech',S.tech?'1':'0');renderRail();if(S.page!=='work')renderPage(true)}],['Actions','Wide conversation','Use the full width',function(){setPref('width','wide')}],['Actions','Focused conversation','A readable column',function(){setPref('width','focused')}],['Actions','Compact density','',function(){setPref('density','compact')}],['Actions','Comfortable density','',function(){setPref('density','comfortable')}]]).forEach(function(a){items.push({g:a[0],l:a[1],d:a[2],run:a[3]})});
@@ -1036,7 +1051,8 @@ function initAccount(){
 
 /* ---------- data loading ---------- */
 function loadAll(){
-  return Promise.all([api('/api/runs'),api('/api/approvals'),api('/api/budgets'),api('/api/tasks').catch(function(){return {tasks:[]}}),api('/api/plugins').catch(function(){return null})]).then(function(r){
+  return Promise.all([api('/api/runs'),api('/api/approvals'),api('/api/budgets'),api('/api/tasks').catch(function(){return {tasks:[]}}),api('/api/plugins').catch(function(){return null}),api('/api/plugins/contributions').catch(function(){return null})]).then(function(r){
+    S.contrib=(r[5]&&r[5].contributions)||[];
     S.runs=r[0];S.approvals=r[1];S.budgets=r[2];S.tasks=(r[3]&&r[3].tasks)||[];S.plugInfo=r[4];S.plugins=(r[4]&&r[4].plugins)||[];
     if(!S.runId||!S.runs.some(function(x){return x.runId===S.runId}))S.runId=S.runs.length?S.runs[0].runId:null;
     renderRail();
@@ -1974,6 +1990,7 @@ function plugDetailHtml(p){
   var h='<div class="row" style="padding:12px 14px;border-bottom:1px solid var(--line)"><div style="flex:1;min-width:0"><b style="font-size:15px">'+esc(p.name)+'</b> <span class="faint">v'+esc(p.version)+'</span><div class="muted">by '+esc(p.publisher)+'</div></div>'+st(ver?'Signed and verified':'Not verified',ver?'ok':'bad')+'</div>';
   h+='<div class="rows"><div><h3 style="margin-bottom:6px">What it can do</h3>'+((p.capabilities||[]).length?'<div class="tw"><table><thead><tr><th>Capability</th><th>Effect</th><th>Risk</th><th>Approval</th><th></th></tr></thead><tbody>'+p.capabilities.map(function(c){return plugCap(p,c)}).join('')+'</tbody></table></div>':'<div class="faint">It declares no capabilities.</div>')+'</div>';
   h+='<div><h3 style="margin-bottom:6px">What it asks for</h3>'+kvRows([['Outside services',(perm.networkServices||[]).length?H(chipsRow(perm.networkServices)):'None',(perm.networkServices||[]).length?1:0],['Secrets it uses',(perm.secrets||[]).length?H(chipsRow(perm.secrets)):'None',(perm.secrets||[]).length?1:0],['Kinds of data',(perm.dataPurposes||[]).length?H(chipsRow(perm.dataPurposes)):'None',(perm.dataPurposes||[]).length?1:0],['Files',perm.fsAccess||'None']].map(function(r){return [r[0],r[1]&&r[1].html!=null?r[1].html:r[1],r[2]]}))+(perm.secrets&&perm.secrets.length?'<p class="muted" style="margin-top:6px">Secrets are kept by Jani and added to the call outside the sandbox. The plugin and the model never see their values.</p>':'')+'</div>';
+  h+=plugAccessHtml(p)+plugUiHtml(p)+plugRemoveHtml(p);
   h+='<div><h3 style="margin-bottom:6px">How Jani keeps it in check</h3><div class="muted">Its manifest is signed by a publisher your administrator trusts. It runs out of process in its own sandbox. Every call goes through the same rules as anything else Jani does, is written to the record, and stops for a second person when its approval column says so.</div></div>';
   if(S.tech)h+='<div><h3 style="margin-bottom:6px">Technical</h3>'+kvRows([['Id',p.id],['Kind',p.kind],['Runtime',p.runtime],['Digest',p.digest],['Signing key',p.signatureKey],['Manifest file',p.source]])+'</div>';
   return h+'</div>';
@@ -1990,22 +2007,159 @@ function renderPlugins(){
       if(!list.length){
         h+='<section class="panel" style="margin-top:12px"><header><h2>'+(d.configured?'The plugin folder is empty':'No plugins are set up')+'</h2></header><div class="rows"><div class="muted" style="max-width:76ch">A plugin gives Jani one more thing it can connect to, such as a ticketing system or a payments lookup. Jani can only use plugins that someone you trust has signed.'+(hosted()?' Ask your administrator to add one.':'')+'</div>'+(hosted()?'':'<div><h3 style="margin-bottom:6px">To add one</h3><ol class="steps2"><li>Put the signed manifest (a <code>.json</code> file) in a folder.</li><li>Start Jani with <code>JANI_PLUGIN_DIR</code> pointing at that folder and <code>JANI_PLUGIN_KEYS</code> naming the publishers you trust.</li><li>Check it with <code>jani plugins verify</code>, then reload this page.</li></ol></div>')+'</div></section>';
       }else{
-        h+='<div class="split" style="margin-top:12px"><section class="panel plist"><header><input class="fld" id="plugQ" type="search" placeholder="Search plugins" aria-label="Search plugins" value="'+esc(S.plugQ)+'" style="flex:1"></header><div class="rows">'+(shown.length?shown.map(function(p){return '<button class="pitem" data-plug="'+esc(p.id)+'" aria-current="'+(p.id===S.plugSel)+'"><b>'+esc(p.name)+'</b><span class="faint">'+esc(p.publisher)+' · v'+esc(p.version)+'</span><span>'+st(p.capabilities+' '+(p.capabilities===1?'capability':'capabilities'),'')+'</span></button>'}).join(''):'<div class="faint">Nothing matches.</div>')+'</div></section><section class="panel" id="plugDetail"><div class="rows"><div class="faint">Loading…</div></div></section></div>';
+        h+='<div class="split" style="margin-top:12px"><section class="panel plist"><header><input class="fld" id="plugQ" type="search" placeholder="Search plugins" aria-label="Search plugins" value="'+esc(S.plugQ)+'" style="flex:1"></header><div class="rows">'+(shown.length?shown.map(function(p){return '<button class="pitem" data-plug="'+esc(p.id)+'" aria-current="'+(p.id===S.plugSel)+'"><b>'+esc(p.name)+'</b><span class="faint">'+esc(p.publisher)+' · v'+esc(p.version)+'</span><span>'+st(p.capabilities+' '+(p.capabilities===1?'capability':'capabilities'),'')+(p.enabled===false?' '+st('Off','warn'):(p.access&&p.access!=='On for everyone'?' '+st(p.access,'info'):''))+'</span></button>'}).join(''):'<div class="faint">Nothing matches.</div>')+'</div></section><section class="panel" id="plugDetail"><div class="rows"><div class="faint">Loading…</div></div></section></div>';
       }
-      h+='<section class="panel" style="margin-top:12px"><header><h2>Not built yet</h2></header><div class="rows"><div class="row"><b style="flex:1">Install from a catalog, inside this page</b>'+st('Not built','warn')+'</div><div class="row"><b style="flex:1">Turn a plugin on or off for a person or team</b>'+st('Not built','warn')+'</div><div class="row"><b style="flex:1">Plugins that add their own commands and panels to this workspace</b>'+st('Not built','warn')+'</div><div class="faint">Today an administrator adds signed plugins on the server, and this page shows what is installed and what each one may do.</div></div></section>';
+      h+='<section class="panel" style="margin-top:12px" id="catalogPanel" aria-labelledby="catH"><header><h2 id="catH">Catalog</h2><button class="btn sm" id="catRefresh" type="button"'+(d.catalog&&d.catalog.configured?'':' hidden')+'>Refresh</button></header><div class="rows" id="catBody"><div class="faint">Loading…</div></div></section>';
       h+='<div style="margin-top:10px">'+techToggle()+'</div>';
       return {html:h,after:function(){
         bindTech(renderPlugins);
         var q2=$('#plugQ');if(q2)q2.oninput=function(){S.plugQ=q2.value;var pos=q2.selectionStart;renderPlugins();setTimeout(function(){var n=$('#plugQ');if(n){n.focus();n.setSelectionRange(pos,pos)}},120)};
         $$('[data-plug]',view).forEach(function(b){b.onclick=function(){S.plugSel=b.getAttribute('data-plug');$$('[data-plug]',view).forEach(function(x){x.setAttribute('aria-current',String(x===b))});loadPlugDetail()}});
         if(S.plugSel)loadPlugDetail();
+        loadCatalog();
       }};
     });
   });
 }
+/* ---------- plugin catalog, access, commands and panels ---------- */
+S.catalog=null;S.gate=null;
+function fmtSize(n){return n<1024?n+' bytes':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB'}
+/* A plugin's reply is drawn from plain strings the server already cleaned; every value goes through esc(). */
+function viewHtml(v){
+  if(!v)return '';
+  var none='<div class="faint">Nothing to show.</div>';
+  if(v.type==='error')return noteHtml(v.message,'warn');
+  if(v.type==='text')return '<pre class="rawpre">'+esc(v.text)+'</pre>';
+  if(v.type==='facts')return v.facts&&v.facts.length?'<dl class="pvf">'+v.facts.map(function(f){return '<dt>'+esc(f.label)+'</dt><dd>'+esc(f.value)+'</dd>'}).join('')+'</dl>':none;
+  if(v.type==='list')return v.items&&v.items.length?'<ul class="pvl">'+v.items.map(function(i){return '<li><b>'+esc(i.title)+'</b>'+(i.detail?'<span class="faint">'+esc(i.detail)+'</span>':'')+'</li>'}).join('')+'</ul>'+(v.truncated?'<div class="faint">Showing '+v.items.length+' of '+v.total+'.</div>':''):none;
+  if(v.type==='table')return v.rows&&v.rows.length?'<div class="tw"><table class="pv"><thead><tr>'+v.columns.map(function(c){return '<th scope="col">'+esc(c.label)+'</th>'}).join('')+'</tr></thead><tbody>'+v.rows.map(function(r){return '<tr>'+r.map(function(c){return '<td>'+esc(c)+'</td>'}).join('')+'</tr>'}).join('')+'</tbody></table></div>'+(v.truncated?'<div class="faint">Showing '+v.rows.length+' of '+v.total+'.</div>':''):none;
+  return '';
+}
+function shownHtml(r){
+  if(r.status==='ok')return r.view?viewHtml(r.view):'<div class="faint">Done.</div>';
+  if(r.status==='approval_required')return noteHtml((r.message||'This needs a second person’s approval first.')+(r.approvalId?' Approval '+r.approvalId+'.':''),'warn');
+  return noteHtml(r.message||'It did not run.','bad');
+}
+function catalogHelp(){
+  if(hosted())return '<div class="muted" style="max-width:76ch">Your administrator chooses which plugins are available here.</div>';
+  return '<div class="muted" style="max-width:76ch">A catalog is a signed list of plugins you can install from this page. Jani only trusts a catalog, and every plugin in it, when a publisher you named has signed it.</div><div><h3 style="margin-bottom:6px">To turn it on</h3><ol class="steps2"><li>Get a signed catalog from a publisher you trust: a web address or a file.</li><li>Start Jani with <code>--plugin-catalog</code> pointing at it, and <code>--plugin-key</code> for each publisher you trust.</li><li>Reload this page.</li></ol></div>';
+}
+function loadCatalog(){
+  var body=$('#catBody');if(!body)return;
+  var info=(S.plugInfo&&S.plugInfo.catalog)||{};
+  var rf=$('#catRefresh');if(rf)rf.onclick=function(){S.gate=null;loadCatalog()};
+  if(!info.configured){body.innerHTML=catalogHelp();return}
+  body.innerHTML='<div class="faint">Loading the catalog…</div>';
+  api('/api/plugins/catalog').then(function(d){S.catalog=d;paintCatalog()}).catch(function(e){var b=$('#catBody');if(b)b.innerHTML='<div>'+failHtml(e)+'</div>'});
+}
+var CATSTATE={available:['Not installed',''],installed:['Installed','ok'],update:['Update available','info'],older:['Older than the one installed','warn'],changed:['A different build is installed','warn']};
+function gateCap(c){return '<tr><td><b>'+esc(c.name)+'</b></td><td>'+st(effectOf(c.effect)[0],effectOf(c.effect)[1])+'</td><td>'+st((RISK[c.riskTier]||[c.riskTier,''])[0],(RISK[c.riskTier]||['',''])[1])+'</td><td>'+(c.approvalClass?st('A second person decides','info'):'<span class="faint">No</span>')+'</td></tr>'}
+/* The gate shows exactly what will be installed; the digest is sent back so nothing else can be. */
+function gateHtml(e,can){
+  var perm=e.permissions||{};
+  var h='<div class="gate" role="group" aria-labelledby="gateH"><header><h3 id="gateH" tabindex="-1">Review '+esc(e.name)+' before it is installed</h3><button class="btn quiet sm" data-gate-close type="button">Cancel</button></header><div class="rows">';
+  h+='<div>'+kvRows([['Publisher',e.publisher],['Version',e.version],['Signed with key',e.signatureKey||'Not signed'],['Fingerprint',e.digest],['Download',e.artifactBytes!=null?fmtSize(e.artifactBytes):'Nothing to download'],['How it runs',e.runtime==='sidecar'?'As a separate program in its own sandbox':String(e.runtime)]])+'</div>';
+  h+='<div><h3 style="margin-bottom:6px">What it can do</h3>'+((e.capabilities||[]).length?'<div class="tw"><table><thead><tr><th>Capability</th><th>Effect</th><th>Risk</th><th>Approval</th></tr></thead><tbody>'+e.capabilities.map(gateCap).join('')+'</tbody></table></div>':'<div class="faint">It declares no capabilities.</div>')+'</div>';
+  h+='<div><h3 style="margin-bottom:6px">What it asks for</h3>'+kvRows([['Outside services',(perm.networkServices||[]).length?H(chipsRow(perm.networkServices)):'None',(perm.networkServices||[]).length?1:0],['Secrets it uses',(perm.secrets||[]).length?H(chipsRow(perm.secrets)):'None',(perm.secrets||[]).length?1:0],['Kinds of data',(perm.dataPurposes||[]).length?H(chipsRow(perm.dataPurposes)):'None',(perm.dataPurposes||[]).length?1:0],['Files',perm.fsAccess||'None']].map(function(r){return [r[0],r[1]&&r[1].html!=null?r[1].html:r[1],r[2]]}))+'</div>';
+  if((e.commands||[]).length||(e.panels||[]).length)h+='<div><h3 style="margin-bottom:6px">What it adds to this workspace</h3>'+kvRows([['Commands',(e.commands||[]).join(', ')||'None'],['Panels',(e.panels||[]).join(', ')||'None']])+'</div>';
+  h+='<div class="muted">It starts switched off. After you install it, you choose who can use it.</div>';
+  h+='<div class="row" style="justify-content:flex-end"><button class="btn quiet" data-gate-close type="button">Cancel</button>'+(can?'<button class="btn primary" data-install="'+esc(e.id)+'" data-digest="'+esc(e.digest)+'" type="button">'+(e.state==='update'?'Update to ':'Install ')+'v'+esc(e.version)+'</button>':'')+'</div>';
+  return h+'</div></div>';
+}
+function paintCatalog(){
+  var body=$('#catBody'),d=S.catalog;if(!body||!d)return;
+  if(d.error){body.innerHTML='<div>'+noteHtml(d.error,'bad')+'</div>';return}
+  var h='';
+  if(d.cannotInstallBecause)h+='<div>'+noteHtml(d.cannotInstallBecause,'warn')+'</div>';
+  var entries=d.entries||[];
+  if(S.gate){var g=entries.filter(function(x){return x.id===S.gate})[0];if(g)h+='<div>'+gateHtml(g,d.canInstall&&!g.problem)+'</div>'}
+  h+=entries.length?entries.map(function(e){
+    var cs=e.problem?['Cannot be installed','bad']:(CATSTATE[e.state]||['','']);
+    var can=d.canInstall&&!e.problem&&(e.state==='available'||e.state==='update'||e.state==='changed');
+    return '<div class="row"><div style="flex:1;min-width:0"><b>'+esc(e.name)+'</b> <span class="faint">v'+esc(e.version)+' · '+esc(e.publisher)+(e.installedVersion&&e.state!=='installed'?' · v'+esc(e.installedVersion)+' installed':'')+'</span><div class="muted">'+esc(e.summary)+'</div>'+(e.problem?'<div class="muted" style="color:var(--bad)">'+esc(e.problem)+'</div>':'')+'</div>'+st(cs[0],cs[1])+(can?'<button class="btn sm" data-review="'+esc(e.id)+'" type="button">'+(e.state==='update'?'Review and update':'Review and install')+'</button>':'')+'</div>'
+  }).join(''):'<div class="faint">This catalog has no plugins.</div>';
+  body.innerHTML=h;
+  $$('[data-review]',body).forEach(function(b){b.onclick=function(){S.gate=b.getAttribute('data-review');paintCatalog();var t=$('#gateH');if(t)t.focus()}});
+  $$('[data-gate-close]',body).forEach(function(b){b.onclick=function(){var id=S.gate;S.gate=null;paintCatalog();var r=$('[data-review="'+id+'"]',$('#catBody'));if(r)r.focus()}});
+  $$('[data-install]',body).forEach(function(b){b.onclick=function(){
+    var id=b.getAttribute('data-install');b.disabled=true;b.textContent='Installing…';
+    api('/api/plugins/install',{id:id,digest:b.getAttribute('data-digest')}).then(function(r){
+      toast('Installed '+id+'. It is off until you turn it on.');S.gate=null;S.plugDetail={};S.plugSel=id;
+      return loadAll().then(function(){if(S.page==='plugins')renderPlugins()});
+    }).catch(function(e){toast(e.message,true);b.disabled=false;b.textContent='Install again'});
+  }});
+}
+function plugAccessHtml(p){
+  var a=p.access||{},rule=a.rule||{},on=rule.enabled!==false,only=rule.only||{},blk=rule.blocked||{};
+  var h='<div><h3 style="margin-bottom:6px">Who can use it</h3>';
+  if(a.error)return h+noteHtml(a.error,'bad')+'</div>';
+  h+='<div class="row">'+st(a.summary||'On for everyone',on?'ok':'warn')+(hosted()?'':'<button class="btn sm" data-acc="'+(on?'disable':'enable')+'" type="button">'+(on?'Turn off for everyone':'Turn on')+'</button>')+'</div>';
+  var chips=function(label,list,kind,undo){return list.length?'<div style="margin-top:8px"><span class="muted">'+esc(label)+'</span><div class="ask-row">'+list.map(function(n){return hosted()?'<span class="chip static">'+esc(n)+'</span>':'<button class="chip" type="button" data-accrm="'+undo+'" data-kind="'+kind+'" data-name="'+esc(n)+'" aria-label="Remove '+esc(n)+'">'+esc(n)+' ✕</button>'}).join('')+'</div></div>':''};
+  h+=chips('Only these people can use it',only.principals||[],'person','disallow')+chips('Only these teams can use it',only.groups||[],'team','disallow')+chips('Blocked people',blk.principals||[],'person','unblock')+chips('Blocked teams',blk.groups||[],'team','unblock');
+  if(!hosted()){
+    h+='<div class="row" style="margin-top:10px"><select class="fld" id="accKind" aria-label="A person or a team"><option value="person">Person</option><option value="team">Team</option></select><input class="fld" id="accName" type="text" autocomplete="off" aria-label="Name" placeholder="Name" style="flex:1;min-width:140px"><button class="btn sm" data-accadd="allow" type="button">Limit to them</button><button class="btn sm" data-accadd="block" type="button">Block</button>'+((only.principals||[]).length+(only.groups||[]).length?'<button class="btn quiet sm" data-acc="everyone" type="button">Let everyone use it</button>':'')+'</div><div class="faint" style="margin-top:4px">A person is matched by the sign-in name and a team by a group in the verified identity Jani was started with. A change applies from the next call.</div>';
+  }
+  return h+'</div>';
+}
+function plugUiHtml(p){
+  var ui=p.ui;if(!ui||!((ui.commands||[]).length||(ui.panels||[]).length))return '';
+  var h='<div><h3 style="margin-bottom:6px">What it adds to this workspace</h3>';
+  if((ui.commands||[]).length)h+='<div class="tw"><table><thead><tr><th>Command</th><th>Type it as</th><th></th></tr></thead><tbody>'+ui.commands.map(function(c){return '<tr><td><b>'+esc(c.title)+'</b>'+(c.description?'<div class="muted">'+esc(c.description)+'</div>':'')+'</td><td><code>/plugin '+esc(c.name)+(c.arguments||[]).map(function(a){return a.required?' &lt;'+esc(a.name)+'&gt;':' ['+esc(a.name)+']'}).join('')+'</code></td><td><button class="btn sm" data-runcmd="'+esc(c.name)+'" type="button">Run…</button></td></tr>'}).join('')+'</tbody></table></div>';
+  if((ui.panels||[]).length)h+='<div style="margin-top:8px"><span class="muted">Panels: </span>'+ui.panels.map(function(x){return esc(x.title)}).join(', ')+' · <a href="#panels">Open panels</a></div>';
+  return h+'</div>';
+}
+function plugRemoveHtml(p){
+  if(!p.managed||hosted())return '';
+  return '<div><h3 style="margin-bottom:6px">Remove it</h3><div class="muted">Takes the plugin off this server. It stops working for everyone.</div><div class="row" id="unRow" style="margin-top:8px"><button class="btn danger sm" id="unAsk" type="button">Uninstall…</button></div></div>';
+}
+function accessCall(p,body){return api('/api/plugins/access',Object.assign({id:p.id},body)).then(function(){S.plugDetail={};return loadAll().then(function(){if(S.page==='plugins')renderPlugins()})}).catch(function(e){toast(e.message,true)})}
+function bindPlugDetail(box,p){
+  $$('[data-acc]',box).forEach(function(b){b.onclick=function(){accessCall(p,{action:b.getAttribute('data-acc')})}});
+  $$('[data-accrm]',box).forEach(function(b){b.onclick=function(){accessCall(p,{action:b.getAttribute('data-accrm'),kind:b.getAttribute('data-kind'),name:b.getAttribute('data-name')})}});
+  $$('[data-accadd]',box).forEach(function(b){b.onclick=function(){var n=$('#accName',box),k=$('#accKind',box);if(!n.value.trim()){toast('Type a name first.',true);n.focus();return}accessCall(p,{action:b.getAttribute('data-accadd'),kind:k.value,name:n.value.trim()})}});
+  $$('[data-runcmd]',box).forEach(function(b){b.onclick=function(){var cm=((p.ui||{}).commands||[]).filter(function(c){return c.name===b.getAttribute('data-runcmd')})[0],c=(S.contrib||[]).filter(function(x){return x.plugin===p.id})[0];if(!cm)return;var full=c&&(c.commands||[]).filter(function(x){return x.name===cm.name})[0];openPlugCmd(p.id,p.name,full||cm)}});
+  var ua=$('#unAsk',box);if(ua)ua.onclick=function(){var r=$('#unRow',box);r.innerHTML='<span>Remove '+esc(p.name)+'?</span><button class="btn danger sm" id="unYes" type="button">Remove it</button><button class="btn quiet sm" id="unNo" type="button">Keep it</button>';$('#unNo',box).focus();$('#unNo',box).onclick=function(){r.innerHTML='<button class="btn danger sm" id="unAsk" type="button">Uninstall…</button>';bindPlugDetail(box,p)};$('#unYes',box).onclick=function(){api('/api/plugins/uninstall',{id:p.id}).then(function(){toast('Removed '+p.name+'.');S.plugDetail={};S.plugSel=null;return loadAll().then(function(){if(S.page==='plugins')renderPlugins()})}).catch(function(e){toast(e.message,true)})}};
+}
+/* A command runs through the same broker as anything Jani does; the dialog says what it calls and what that can change. */
+var plugFocus=null;
+function openPlugCmd(pid,pname,cm){
+  plugFocus=document.activeElement;
+  var eff=effectOf(cm.effect),rk=RISK[cm.riskTier]||['',''];
+  var h='<div class="dlg"><div><h2 id="plugDlgT">'+esc(cm.title)+'</h2><div class="muted">'+esc(pname)+(cm.description?' · '+esc(cm.description):'')+'</div></div>';
+  h+='<div class="row">'+st(eff[0],eff[1])+(rk[0]?st('Risk: '+rk[0],rk[1]):'')+(cm.approvalClass?st('A second person decides','info'):'')+'</div>';
+  h+='<div class="faint">Calls <code>'+esc(cm.capability||cm.name)+'</code>, which Jani checks against your rules like anything else it does.</div>';
+  h+='<form id="plugForm" class="dlg" style="padding:0">'+(cm.arguments||[]).map(function(a){return '<label>'+esc(a.label)+(a.required?'':' <span class="faint">(optional)</span>')+'<input class="fld" data-arg="'+esc(a.name)+'" type="text" autocomplete="off"'+(a.required?' required':'')+'></label>'}).join('')+'<div class="acts"><button class="btn quiet" type="button" data-dlg-close>Close</button><button class="btn primary" type="submit">Run</button></div></form><div id="plugOut" aria-live="polite"></div></div>';
+  $('#plugDlgBody').innerHTML=h;$('#plugDlg').hidden=false;
+  var first=$('#plugForm input')||$('#plugForm button.primary');if(first)first.focus();
+  $('[data-dlg-close]',$('#plugDlg')).onclick=closePlugDlg;
+  $('#plugForm').onsubmit=function(ev){
+    ev.preventDefault();var args={};$$('[data-arg]',$('#plugForm')).forEach(function(i){args[i.getAttribute('data-arg')]=i.value});
+    var out=$('#plugOut'),go=$('#plugForm button.primary');go.disabled=true;out.innerHTML='<div class="faint">Running…</div>';
+    api('/api/plugins/command',{plugin:pid,command:cm.name,args:args}).then(function(r){out.innerHTML=shownHtml(r)}).catch(function(e){out.innerHTML=failHtml(e)}).then(function(){go.disabled=false});
+  };
+}
+function closePlugDlg(){var d=$('#plugDlg');if(d.hidden)return;d.hidden=true;$('#plugDlgBody').innerHTML='';if(plugFocus&&plugFocus.focus&&document.contains(plugFocus))plugFocus.focus()}
+(function(){
+  var d=$('#plugDlg');
+  d.addEventListener('mousedown',function(e){if(e.target===d)closePlugDlg()});
+  d.addEventListener('keydown',function(e){
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closePlugDlg();return}
+    if(e.key==='Tab'){var f=$$('input,button,select,textarea,a[href]',d).filter(function(x){return !x.disabled&&x.offsetParent!==null});if(!f.length)return;var a=f[0],z=f[f.length-1];if(e.shiftKey&&document.activeElement===a){e.preventDefault();z.focus()}else if(!e.shiftKey&&document.activeElement===z){e.preventDefault();a.focus()}}
+  });
+})();
+function renderPanels(){
+  var cs=(S.contrib||[]).filter(function(c){return (c.panels||[]).length});
+  var h=head('Plugin panels','Views your plugins add to this workspace. Each loads when you open this page and only ever reads.');
+  if(!cs.length)h+='<section class="panel" style="margin-top:12px"><div class="rows"><div class="muted">No plugin has added a panel, or none is switched on for you.</div></div></section>';
+  cs.forEach(function(c){c.panels.forEach(function(pn){var k=c.plugin+'|'+pn.id;h+='<section class="panel" style="margin-top:12px" aria-labelledby="ph-'+esc(k)+'"><header><h2 id="ph-'+esc(k)+'">'+esc(pn.title)+'</h2><span class="faint">'+esc(c.name)+'</span><button class="btn sm" data-pr="'+esc(k)+'" type="button">Refresh</button></header><div class="rows"><div data-pb="'+esc(k)+'" aria-live="polite"><div class="faint">Loading…</div></div>'+(pn.description?'<div class="faint">'+esc(pn.description)+'</div>':'')+'</div></section>'})});
+  put(h);
+  var load=function(k){var box=$('[data-pb="'+k+'"]',view);if(!box)return;box.innerHTML='<div class="faint">Loading…</div>';var a=k.split('|');api('/api/plugins/panel',{plugin:a[0],id:a[1]}).then(function(r){if($('[data-pb="'+k+'"]',view))$('[data-pb="'+k+'"]',view).innerHTML=shownHtml(r)}).catch(function(e){if($('[data-pb="'+k+'"]',view))$('[data-pb="'+k+'"]',view).innerHTML=failHtml(e)})};
+  $$('[data-pb]',view).forEach(function(b){load(b.getAttribute('data-pb'))});
+  $$('[data-pr]',view).forEach(function(b){b.onclick=function(){load(b.getAttribute('data-pr'))}});
+}
 function loadPlugDetail(){
   var id=S.plugSel,box=$('#plugDetail');if(!id||!box)return;
-  var show=function(p){if(S.plugSel!==id||!$('#plugDetail'))return;box.innerHTML=plugDetailHtml(p);$$('[data-use]',box).forEach(function(b){b.onclick=function(){S.pendingDraft='Use the “'+b.getAttribute('data-use')+'” capability of the '+p.name+' plugin (plugin_id '+p.id+') to ';location.hash='#work'}})};
+  var show=function(p){if(S.plugSel!==id||!$('#plugDetail'))return;box.innerHTML=plugDetailHtml(p);bindPlugDetail(box,p);$$('[data-use]',box).forEach(function(b){b.onclick=function(){S.pendingDraft='Use the “'+b.getAttribute('data-use')+'” capability of the '+p.name+' plugin (plugin_id '+p.id+') to ';location.hash='#work'}})};
   if(S.plugDetail[id]&&!S.techChanged)return show(S.plugDetail[id]);
   api('/api/plugin?id='+encodeURIComponent(id)).then(function(p){S.plugDetail[id]=p;show(p)}).catch(function(e){if($('#plugDetail'))box.innerHTML='<div class="rows"><div>'+failHtml(e)+'</div></div>'});
 }
@@ -2090,7 +2244,7 @@ function renderPage(soft){
   if(p!=='work')view.classList.remove('fill');
   if(p==='home'){if(put(homeHtml()))bindHome()}
   else if(p==='work'){if(soft&&$('#rs')){paintWork();return}renderWork()}
-  else if(p==='plugins')renderPlugins();else if(p==='approvals')renderApprovals();else if(p==='org')renderOrg();else if(p==='tasks')renderTasks();else if(p==='map')renderMap();else if(p==='proof')renderProof();else if(p==='rules')renderRules();
+  else if(p==='plugins')renderPlugins();else if(p==='panels')renderPanels();else if(p==='approvals')renderApprovals();else if(p==='org')renderOrg();else if(p==='tasks')renderTasks();else if(p==='map')renderMap();else if(p==='proof')renderProof();else if(p==='rules')renderRules();
   else if(p==='insights')renderInsights();else if(p==='setup')renderSetup();else renderAbout();
 }
 function route(){

@@ -22,6 +22,8 @@ pub mod mission_run;
 pub mod mission_template;
 pub mod net;
 pub mod permissions;
+pub mod plugin_access;
+pub mod plugin_catalog;
 pub mod policy;
 pub mod policy_scope;
 pub mod process;

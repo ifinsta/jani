@@ -16,6 +16,7 @@ events, which are `snake_case`.
 |---|---|---|---|
 | `work-contract/v1alpha1` | `WorkContract` | `--contract`, `jani contract validate` | No |
 | `plugin-manifest/v1alpha1` | `PluginManifest` | `--plugin-dir` | Ed25519 over the manifest digest |
+| `plugins.jani.dev/catalog/v1` | `PluginCatalog` | `--plugin-catalog` | Ed25519 over the catalog digest, and each manifest inside it |
 | Organization policy (proposal 03) | `PolicyBundle` | `--policy` | Ed25519 over the bundle without `signature` |
 | Identity assertion (proposal 03) | `IdentityAssertion` | `--identity` | Ed25519 over the assertion without `signature` |
 | Project settings (not in the proposal table) | `Settings` | `.jani/settings.json`, `~/.jani/settings.json`, `--settings`, `JANI_SETTINGS`, `JANI_USER_SETTINGS` | No; an inline key is accepted but discouraged |
@@ -86,6 +87,10 @@ Each invocation sends one JSON-RPC request on stdin with `id`, `method`, `plugin
 The broker accepts HTTP/1.1 requests to `/proxy` with `X-Jani-Lease` and `X-Jani-Target-Url`. A declared `networkServices` entry names an origin with a host and optional scheme and port. The broker accepts HTTPS and literal loopback HTTP with an explicit nondefault port. A capability without an external-write or irreversible effect is limited to GET and HEAD. `X-Jani-Secret-Name` selects a declared connector credential. Select the name when more than one credential is available. Each declared connector credential is eligible for each declared origin. The optional `X-Jani-Auth-Header` accepts `Authorization`, `X-API-Key`, `X-Auth-Token`, or `Private-Token`. The broker keeps model credentials unavailable to connectors.
 
 On a Linux runner with a working Bubblewrap backend, run the end-to-end fixture with `FIXTURE_CONNECTOR_KEY=mock-connector-key cargo test --locked -p jani --bin jani sidecar_bwrap_brokers_requests_inside_the_network_boundary -- --ignored`. It verifies brokered access to a local test server, confinement, and credential redaction.
+
+An optional `spec.ui` adds workspace commands and read-only panels bound to the plugin's own capabilities; see [Plugin lifecycle and runtime](../integrations/PLUGIN_RUNTIME.md). It is omitted when absent so earlier signatures stay valid.
+
+A signed catalog of plugins (`plugins.jani.dev/catalog/v1`, kind `PluginCatalog`, used by `--plugin-catalog`) wraps signed manifests with each artifact's path, sha256 and size and carries its own Ed25519 signature over the digest of the catalog without `integrity`.
 
 ### 1.3 Organization policy
 

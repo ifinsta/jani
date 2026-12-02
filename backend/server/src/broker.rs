@@ -800,6 +800,27 @@ impl<'a> Broker<'a> {
                 );
             }
         }
+        if tool == Tool::Plugin {
+            // Who may use a plugin is the operator's to narrow, and it is checked on
+            // every call so a switch flipped elsewhere takes effect at once.
+            if let (Some(registry), Some(plugin_id)) =
+                (self.plugins, args.get("plugin_id").and_then(Value::as_str))
+            {
+                if let Err(why) = registry.access_check(self.cfg, self.identity, plugin_id) {
+                    let capability = args
+                        .get("capability")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    return self.reject(
+                        invocation_id,
+                        &format!("{}{plugin_id}.{capability}", action::CONNECTOR_PREFIX),
+                        format!("connector:{plugin_id}:{capability}"),
+                        reason::PLUGIN_NOT_AVAILABLE,
+                        why,
+                    );
+                }
+            }
+        }
         let call = match self.call_for(tool, args) {
             Ok(call) => call,
             Err(error) => {

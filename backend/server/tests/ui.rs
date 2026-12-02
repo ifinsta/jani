@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "support/plugins.rs"]
+mod plugins;
 mod support;
 
 struct Ui {
@@ -93,6 +95,10 @@ struct Reply {
 }
 
 impl Reply {
+    fn json_or_text(&self) -> String {
+        self.body.clone()
+    }
+
     fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not json: {}", self.body))
     }
@@ -1408,4 +1414,372 @@ fn declining_an_edit_leaves_the_file_alone() {
     );
     let journal = get(&ui, "/api/journal?limit=200").json().to_string();
     assert!(journal.contains("edit_operator_declined"), "{journal}");
+}
+
+// ---- plugin catalog, access and workspace contributions ----
+
+/// A published catalog folder that lives for one test, and a workspace started on it.
+struct CatalogUi {
+    ui: Ui,
+    dir: PathBuf,
+}
+
+impl Drop for CatalogUi {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn start_catalog(published: &[plugins::Plugin], env: &[(&str, String)]) -> CatalogUi {
+    let dir = support::unique_temp_dir("jani-uicat");
+    plugins::publish(&dir, published, plugins::SECRET);
+    let catalog = dir.join("catalog.json").display().to_string();
+    let key = plugins::trusted_key();
+    let ui = start_with_env(&["--plugin-catalog", &catalog, "--plugin-key", &key], env);
+    CatalogUi { ui, dir }
+}
+
+fn notes_listing(ui: &Ui) -> Value {
+    let reply = get(ui, "/api/plugins/catalog");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    reply.json()
+}
+
+fn install_notes(ui: &Ui, plugin: &plugins::Plugin) -> Reply {
+    post(
+        ui,
+        "/api/plugins/install",
+        json!({"id": plugin.id, "digest": plugins::digest_of(plugin)}),
+    )
+}
+
+fn journal_text(ui: &Ui) -> String {
+    get(ui, "/api/journal?limit=500").json().to_string()
+}
+
+#[test]
+fn without_a_catalog_the_page_says_so_and_installing_is_refused() {
+    let ui = start(&[]);
+    assert_eq!(get(&ui, "/api/plugins/catalog").json()["configured"], false);
+    let page = get(&ui, "/api/plugins").json();
+    assert_eq!(page["catalog"]["configured"], false);
+    assert_eq!(page["catalog"]["canInstall"], false);
+    let reply = post(
+        &ui,
+        "/api/plugins/install",
+        json!({"id": "com.acme.notes", "digest": "abc"}),
+    );
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert!(reply.body.contains("No plugin catalog"), "{}", reply.body);
+}
+
+#[test]
+fn the_catalog_is_listed_and_install_needs_the_digest_that_was_reviewed() {
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(std::slice::from_ref(&notes), &[]);
+    let ui = &c.ui;
+
+    let listing = notes_listing(ui);
+    assert_eq!(listing["configured"], true);
+    assert_eq!(listing["canInstall"], true);
+    let item = &listing["entries"][0];
+    assert_eq!(item["id"], "com.acme.notes");
+    assert_eq!(item["state"], "available");
+    assert_eq!(item["digest"], plugins::digest_of(&notes));
+
+    // Every plugin route needs the token like the rest of the page.
+    let no_token = request(ui, "POST", "/api/plugins/install", &[], "{}");
+    assert_eq!(no_token.status, 401);
+
+    let stale = post(
+        ui,
+        "/api/plugins/install",
+        json!({"id": "com.acme.notes", "digest": "0".repeat(64)}),
+    );
+    assert_eq!(stale.status, 422, "{}", stale.body);
+    assert!(stale.body.contains("changed since you reviewed"));
+    assert_eq!(
+        get(ui, "/api/plugins").json()["plugins"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+
+    let done = install_notes(ui, &notes);
+    assert_eq!(done.status, 200, "{}", done.body);
+    wait_for_entry(ui, "Installed plugin com.acme.notes");
+    assert!(journal_text(ui).contains("plugin_installed"));
+
+    // It arrives switched off.
+    let page = get(ui, "/api/plugins").json();
+    let row = &page["plugins"][0];
+    assert_eq!(row["id"], "com.acme.notes");
+    assert_eq!(row["enabled"], false, "{row}");
+    assert_eq!(notes_listing(ui)["entries"][0]["state"], "installed");
+    let contributions = get(ui, "/api/plugins/contributions").json().to_string();
+    assert!(!contributions.contains("find-notes"), "{contributions}");
+}
+
+#[test]
+fn switching_a_plugin_on_adds_its_commands_and_panels_and_off_removes_them() {
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(std::slice::from_ref(&notes), &[]);
+    let ui = &c.ui;
+    assert_eq!(install_notes(ui, &notes).status, 200);
+
+    let on = post(
+        ui,
+        "/api/plugins/access",
+        json!({"id": "com.acme.notes", "action": "enable"}),
+    );
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert_eq!(on.json()["summary"], "On for everyone");
+
+    let contributions = get(ui, "/api/plugins/contributions").json();
+    let text = contributions.to_string();
+    assert!(
+        text.contains("find-notes") && text.contains("recent"),
+        "{text}"
+    );
+    // What the page needs to review a command before running it, not plugin code.
+    assert!(text.contains("riskTier"), "{text}");
+    assert!(!text.contains("<script"), "{text}");
+
+    let detail = get(ui, "/api/plugin?id=com.acme.notes").json();
+    assert_eq!(detail["managed"], true);
+    assert_eq!(detail["access"]["summary"], "On for everyone");
+    assert_eq!(detail["ui"]["commands"][0]["name"], "find-notes");
+    assert_eq!(detail["ui"]["panels"][0]["id"], "recent");
+
+    let off = post(
+        ui,
+        "/api/plugins/access",
+        json!({"id": "com.acme.notes", "action": "disable"}),
+    );
+    assert_eq!(off.status, 200);
+    assert_eq!(off.json()["summary"], "Off");
+    let after = get(ui, "/api/plugins/contributions").json().to_string();
+    assert!(!after.contains("find-notes"), "{after}");
+    let journal = journal_text(ui);
+    assert!(journal.contains("plugin_access_changed"), "{journal}");
+}
+
+#[test]
+fn access_by_person_and_team_is_validated_and_recorded() {
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(std::slice::from_ref(&notes), &[]);
+    let ui = &c.ui;
+    assert_eq!(install_notes(ui, &notes).status, 200);
+    let change = |body: Value| post(ui, "/api/plugins/access", body);
+
+    assert_eq!(
+        change(json!({"id": "com.acme.notes", "action": "enable"})).status,
+        200
+    );
+    let allow = change(
+        json!({"id": "com.acme.notes", "action": "allow", "kind": "team", "name": "support"}),
+    );
+    assert_eq!(allow.status, 200, "{}", allow.body);
+    assert_eq!(allow.json()["rule"]["only"]["groups"][0], "support");
+    let block = change(
+        json!({"id": "com.acme.notes", "action": "block", "kind": "person", "name": "mallory"}),
+    );
+    assert_eq!(block.json()["rule"]["blocked"]["principals"][0], "mallory");
+    assert_eq!(block.json()["summary"], "On for 1 person or team, except 1");
+
+    assert_eq!(
+        change(json!({"id": "com.acme.notes", "action": "block"})).status,
+        400
+    );
+    assert_eq!(
+        change(json!({"id": "com.acme.notes", "action": "block", "kind": "robot", "name": "x"}))
+            .status,
+        400
+    );
+    assert_eq!(
+        change(json!({"id": "com.acme.notes", "action": "fly"})).status,
+        400
+    );
+    assert_eq!(
+        change(json!({"id": "com.acme.ghost", "action": "enable"})).status,
+        404
+    );
+
+    let page = get(ui, "/api/plugins").json();
+    assert_eq!(
+        page["plugins"][0]["access"],
+        "On for 1 person or team, except 1"
+    );
+    assert_eq!(page["plugins"][0]["enabled"], true);
+}
+
+#[test]
+fn a_disabled_plugin_cannot_be_reached_from_a_panel_and_the_refusal_is_journaled() {
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(std::slice::from_ref(&notes), &[]);
+    let ui = &c.ui;
+    assert_eq!(install_notes(ui, &notes).status, 200);
+
+    let reply = post(
+        ui,
+        "/api/plugins/panel",
+        json!({"plugin": "com.acme.notes", "id": "recent"}),
+    );
+    let body = reply.json_or_text();
+    assert!(
+        reply.status != 200 || reply.json()["status"] != "ok",
+        "a switched-off plugin must not load: {body}"
+    );
+    assert!(
+        journal_text(ui).contains("plugin_not_available"),
+        "{}",
+        journal_text(ui)
+    );
+}
+
+#[test]
+fn a_panel_and_a_command_are_real_broker_calls_that_fail_closed_without_a_sandbox() {
+    // This host has no sandbox for a sidecar, so the call cannot run. What is
+    // checked is that it was attempted as a governed call and failed without
+    // inventing a result, and that the page only ever receives plain text.
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(std::slice::from_ref(&notes), &[]);
+    let ui = &c.ui;
+    assert_eq!(install_notes(ui, &notes).status, 200);
+    post(
+        ui,
+        "/api/plugins/access",
+        json!({"id": "com.acme.notes", "action": "enable"}),
+    );
+
+    let panel = post(
+        ui,
+        "/api/plugins/panel",
+        json!({"plugin": "com.acme.notes", "id": "recent"}),
+    );
+    assert!(panel.status == 200 || panel.status == 422, "{}", panel.body);
+    if panel.status == 200 {
+        assert_ne!(panel.json()["status"], "ok", "{}", panel.body);
+    }
+    assert!(panel.body.contains("--sandbox auto"), "{}", panel.body);
+    assert!(!panel.body.contains("task epoch"), "{}", panel.body);
+    let command = post(
+        ui,
+        "/api/plugins/command",
+        json!({"plugin": "com.acme.notes", "command": "find-notes", "args": {"query": "tea"}}),
+    );
+    assert!(
+        command.status == 200 || command.status == 422,
+        "{}",
+        command.body
+    );
+    assert!(command.body.contains("--sandbox auto"), "{}", command.body);
+    assert!(journal_text(ui).contains("connector.com.acme.notes.notes.list"));
+
+    assert_eq!(
+        post(
+            ui,
+            "/api/plugins/panel",
+            json!({"plugin": "com.acme.notes", "id": "nope"})
+        )
+        .status,
+        422
+    );
+    assert_eq!(
+        post(
+            ui,
+            "/api/plugins/command",
+            json!({"plugin": "com.acme.notes", "command": "nope"})
+        )
+        .status,
+        422
+    );
+    assert_eq!(
+        post(
+            ui,
+            "/api/plugins/panel",
+            json!({"plugin": "com.acme.notes"})
+        )
+        .status,
+        400
+    );
+}
+
+#[test]
+fn a_hosted_workspace_cannot_install_remove_or_change_access_from_the_page() {
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(
+        std::slice::from_ref(&notes),
+        &[("JANI_UI_PROXIED", "1".into())],
+    );
+    let ui = &c.ui;
+    // Looking is fine.
+    assert_eq!(get(ui, "/api/plugins/catalog").status, 200);
+    for (path, body) in [
+        (
+            "/api/plugins/install",
+            json!({"id": "com.acme.notes", "digest": plugins::digest_of(&notes)}),
+        ),
+        ("/api/plugins/uninstall", json!({"id": "com.acme.notes"})),
+        (
+            "/api/plugins/access",
+            json!({"id": "com.acme.notes", "action": "enable"}),
+        ),
+    ] {
+        let reply = post(ui, path, body);
+        assert_eq!(reply.status, 403, "{path}: {}", reply.body);
+        assert!(reply.body.contains("administrator"), "{}", reply.body);
+    }
+    assert!(!ui.root.join("state/plugins").exists());
+}
+
+#[test]
+fn a_catalog_that_does_not_verify_is_shown_as_an_error_and_offers_nothing() {
+    let dir = support::unique_temp_dir("jani-uicat");
+    plugins::publish(&dir, &[plugins::Plugin::notes("1.0.0")], plugins::STRANGER);
+    let catalog = dir.join("catalog.json").display().to_string();
+    let key = plugins::trusted_key();
+    let c = CatalogUi {
+        ui: start_with_env(&["--plugin-catalog", &catalog, "--plugin-key", &key], &[]),
+        dir,
+    };
+    let listing = notes_listing(&c.ui);
+    assert_eq!(listing["configured"], true);
+    assert!(
+        listing["error"].as_str().unwrap().contains("rejected"),
+        "{listing}"
+    );
+    assert_eq!(listing["entries"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn uninstalling_removes_the_plugin_from_the_page_and_the_disk() {
+    let notes = plugins::Plugin::notes("1.0.0");
+    let c = start_catalog(std::slice::from_ref(&notes), &[]);
+    let ui = &c.ui;
+    assert_eq!(install_notes(ui, &notes).status, 200);
+    assert!(ui.root.join("state/plugins/com.acme.notes.json").exists());
+    let gone = post(
+        ui,
+        "/api/plugins/uninstall",
+        json!({"id": "com.acme.notes"}),
+    );
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert!(!ui.root.join("state/plugins/com.acme.notes.json").exists());
+    assert_eq!(
+        get(ui, "/api/plugins").json()["plugins"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    assert!(journal_text(ui).contains("plugin_removed"));
+    assert_eq!(
+        post(
+            ui,
+            "/api/plugins/uninstall",
+            json!({"id": "com.acme.notes"})
+        )
+        .status,
+        422
+    );
 }

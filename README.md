@@ -65,7 +65,7 @@ Jani is **not** a production hosted control plane (`cloud/` is a one-container p
 - **Identity:** enterprise mode verifies signed identity assertions (issuer, tenant, principal, expiry, nonce replay protection), and the `cloud/` prototype signs people in through ifinsta-auth against ifinsta accounts. There is no qualified production identity provider integration and no external entitlement (Authority) service.
 - **Coordination:** state is local SQLite. There is no distributed coordinator and no cross-host lease or fencing.
 - **Checkpoints:** a task's conversation is saved in a checkpoint, with secrets scrubbed, and a later run with the same task id resumes it. A model request interrupted mid-way is not resumed, and a task whose worker died mid-way is quarantined, not replayed.
-- **Plugins:** only signed sidecar plugins can run, brokered through bubblewrap on Linux. WASM and builtin plugin types are declared but not executable. The end-to-end test of the sidecar path is skipped in CI because it needs a bubblewrap host.
+- **Plugins:** only signed sidecar plugins can run, brokered through bubblewrap on Linux. WASM and builtin plugin types are declared but not executable. The end-to-end test of the sidecar path is skipped in CI because it needs a bubblewrap host. Plugins can be installed from a signed catalog (`--plugin-catalog`), switched on or off per person and team, and add declarative commands and panels to the workspace; see [Plugin runtime](docs/integrations/PLUGIN_RUNTIME.md).
 - **Unattended work:** `jani work run --watch` keeps polling the queue and runs tasks inside their granted authority with nobody present. It is a local worker, not a managed service.
 
 These are stated limits, not hidden fallbacks. Several controls are tested to fail closed when a requirement is unavailable; this page does not claim that every control does.
@@ -230,7 +230,7 @@ Detailed contracts: [ARCHITECTURE](docs/ARCHITECTURE.md), [AUTHORIZATION MATRIX]
 ## Deliberate limits
 
 - **Platform confinement is incomplete.** bubblewrap provides real filesystem and network confinement only on Linux hosts that support it. The Windows Job Object bounds a process tree but is not an OS sandbox. macOS has no backend. Do not describe Jani as sandboxed on Windows or macOS.
-- **Plugins are verified, not executable.** Manifests are signed and catalogued; there is no WASM, sidecar or MCP plugin runtime.
+- **Plugins execute only as signed Linux sidecars.** Manifests are signed and verified; only the sidecar runtime runs, and only with bubblewrap. There is no WASM or MCP plugin runtime, and no plugin has been run in CI.
 - **No managed identity or policy control plane.** There is no IdP/SCIM, policy administration, key rotation/revocation, signed execution receipt or nonce replay cache; approval roles are caller-asserted.
 - **Local state is plaintext.** Journal, approvals and budget ledgers are JSON in `--state-dir`, with no encryption, tenant partitioning, retention/erasure or external anchoring.
 - **Signatures are not RFC 8785/JCS.** They cover this binary's `serde_json` field order, and no issuer CLI ships.

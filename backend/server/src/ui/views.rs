@@ -157,9 +157,44 @@ pub(super) fn plugins(cfg: &Config) -> Value {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned()),
     });
+    out["catalog"] = json!({
+        "configured": cfg.plugin_catalog.is_some(),
+        "canInstall": crate::plugin_install::can_change_plugins(cfg).is_ok(),
+        "cannotInstallBecause": crate::plugin_install::can_change_plugins(cfg).err(),
+        // Only plugins Jani installed itself are removable from the page.
+        "managedFolder": cfg.plugin_catalog.is_some()
+            && cfg.plugin_dir.as_deref() == Some(cfg.state_dir.join("plugins").as_path()),
+    });
     match plugins::PluginRegistry::load(cfg) {
         Ok(registry) => {
-            out["plugins"] = registry.list()["plugins"].clone();
+            let rules = crate::plugin_access::load(&cfg.state_dir);
+            let mut list = registry.list()["plugins"].clone();
+            if let Some(items) = list.as_array_mut() {
+                for item in items {
+                    let id = item["id"].as_str().unwrap_or_default().to_string();
+                    match &rules {
+                        Ok(rules) => {
+                            let rule = rules.rule(&id);
+                            item["enabled"] = json!(rule.enabled);
+                            item["access"] = json!(rule.summary());
+                        }
+                        Err(_) => {
+                            item["enabled"] = json!(false);
+                            item["access"] = json!("Off (the access rules cannot be read)");
+                        }
+                    }
+                    let ui = registry
+                        .plugins
+                        .get(&id)
+                        .and_then(|p| p.manifest.spec.ui.as_ref());
+                    item["commands"] = json!(ui.map_or(0, |u| u.commands.len()));
+                    item["panels"] = json!(ui.map_or(0, |u| u.panels.len()));
+                }
+            }
+            out["plugins"] = list;
+            if let Err(error) = &rules {
+                out["accessError"] = json!(error);
+            }
             out["verify"] = registry
                 .verify(None)
                 .unwrap_or_else(|e| json!({"ok": false, "error": e}));
@@ -185,6 +220,29 @@ pub(super) fn plugin_detail(cfg: &Config, id: &str) -> JResult<Value> {
     }
     let sidecar = value["runtime"].as_str() == Some("sidecar");
     value["invocable"] = json!(sidecar);
+    match crate::plugin_access::load(&cfg.state_dir) {
+        Ok(rules) => {
+            let rule = rules.rule(id);
+            value["access"] = json!({"summary": rule.summary(), "rule": rule});
+        }
+        Err(error) => value["access"] = json!({"error": error}),
+    }
+    if let Some(plugin) = registry.plugins.get(id) {
+        value["managed"] = json!(
+            cfg.plugin_catalog.is_some()
+                && cfg.plugin_dir.as_deref() == Some(cfg.state_dir.join("plugins").as_path())
+                && plugin.source == cfg.state_dir.join("plugins").join(format!("{id}.json"))
+        );
+        if let Some(ui) = plugin.manifest.spec.ui.as_ref() {
+            value["ui"] = json!({
+                "commands": ui.commands.iter().map(|c| json!({
+                    "name": c.name, "title": c.title, "description": c.description,
+                    "arguments": c.arguments.iter().map(|a| json!({"name": a.name, "label": a.label, "required": a.required})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "panels": ui.panels.iter().map(|p| json!({"id": p.id, "title": p.title, "description": p.description})).collect::<Vec<_>>(),
+            });
+        }
+    }
     if let Some(map) = value.as_object_mut() {
         map.remove("invocationNote");
     }

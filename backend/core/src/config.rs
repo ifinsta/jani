@@ -223,6 +223,8 @@ pub struct Config {
     pub sandbox_net: NetworkPolicy,
     pub plugin_dir: Option<PathBuf>,
     pub plugin_keys: Vec<String>,
+    /// A signed plugin catalog (an https URL or a file) the operator may install from.
+    pub plugin_catalog: Option<String>,
     pub mcp_contract_path: Option<PathBuf>,
     pub mcp_federation_path: Option<PathBuf>,
     pub mcp_federation_digest: Option<String>,
@@ -383,6 +385,7 @@ OPTIONS:
   --sandbox-net POLICY    deny | loopback | host (default deny)
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
+  --plugin-catalog SRC    Signed plugin catalog to install from: an https URL or a file
   --mcp-federation FILE   Operator-pinned source registry (restricted reads)
   --mcp-federation-digest SHA256  Exact registry file digest
   --mcp-contract FILE     Signed MCP governance contract
@@ -470,7 +473,7 @@ ENVIRONMENT:
   {e_mode}, {e_tenant}, {e_principal}, {e_purpose}
   {e_policy}, {e_policy_keys}, {e_identity}, {e_contract}
   {e_state_dir}, {e_sandbox}, {e_sandbox_net}
-  {e_plugin_dir}, {e_plugin_keys}, {e_provider_region}, {e_provider_class}
+  {e_plugin_dir}, {e_plugin_keys}, {e_plugin_catalog}, {e_provider_region}, {e_provider_class}
   {e_settings}            Alternate settings file
   {e_user_settings}       Override the user-wide settings path
   {e_update_source}       HTTPS (or loopback HTTP) origin for `jani update`
@@ -536,6 +539,7 @@ verified backend is selected and attested.
         e_sandbox_net = env::SANDBOX_NET,
         e_plugin_dir = env::PLUGIN_DIR,
         e_plugin_keys = env::PLUGIN_KEYS,
+        e_plugin_catalog = env::PLUGIN_CATALOG,
         e_provider_region = env::PROVIDER_REGION,
         e_provider_class = env::PROVIDER_CLASS,
         e_settings = env::SETTINGS,
@@ -690,6 +694,7 @@ impl Config {
             sandbox_net: NetworkPolicy::Deny,
             plugin_dir: None,
             plugin_keys: Vec::new(),
+            plugin_catalog: None,
             mcp_contract_path: None,
             mcp_federation_path: None,
             mcp_federation_digest: None,
@@ -1081,6 +1086,7 @@ impl Config {
         cfg.plugin_keys = env_nonempty(crate::env::PLUGIN_KEYS)
             .map(|v| split_list(&v))
             .unwrap_or_default();
+        cfg.plugin_catalog = env_nonempty(crate::env::PLUGIN_CATALOG);
         cfg.provider_region = env_nonempty(crate::env::PROVIDER_REGION)
             .unwrap_or_else(|| defaults::PROVIDER_REGION.into());
         cfg.provider_class = env_nonempty(crate::env::PROVIDER_CLASS)
@@ -1221,6 +1227,7 @@ impl Config {
                     cfg.plugin_dir = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
                 "--plugin-key" => cfg.plugin_keys.push(take_value(args, &mut i, a)?),
+                "--plugin-catalog" => cfg.plugin_catalog = Some(take_value(args, &mut i, a)?),
                 "--mcp-federation" => {
                     cfg.mcp_federation_path = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
@@ -1442,6 +1449,19 @@ impl Config {
         format!("resource is outside the operator-approved write scope (--write-path): {path:?}; configured scopes: {scopes}; choose a path within scope or ask the operator to restart Jani with an explicit grant")
     }
 
+    /// True for enterprise mode and any run bound to a signed policy, identity,
+    /// work contract or MCP contract. Such a run's authority comes from signed
+    /// files, so nothing a person does in the workspace may widen it.
+    pub fn governed(&self) -> bool {
+        self.mode == RuntimeMode::Enterprise
+            || self.policy_path.is_some()
+            || self.identity_path.is_some()
+            || self.contract_path.is_some()
+            || self.mcp_contract_path.is_some()
+            || self.mcp_federation_path.is_some()
+            || self.mcp_agent_only
+    }
+
     fn finalize(cfg: &mut Config) -> JResult<()> {
         cfg.root = cfg
             .root
@@ -1452,6 +1472,15 @@ impl Config {
         }
         if cfg.state_dir.is_relative() {
             cfg.state_dir = cfg.root.join(&cfg.state_dir);
+        }
+        if cfg.plugin_catalog.is_some() {
+            if cfg.plugin_keys.is_empty() {
+                return Err("--plugin-catalog needs at least one --plugin-key: a catalog is only as trusted as the publishers you name".into());
+            }
+            // Installed plugins land in a folder Jani owns unless the operator chose one.
+            if cfg.plugin_dir.is_none() {
+                cfg.plugin_dir = Some(cfg.state_dir.join("plugins"));
+            }
         }
         if cfg.command == "run" && cfg.prompt.as_ref().is_none_or(|p| p.trim().is_empty()) {
             return Err("run requires a non-empty prompt".into());
@@ -1684,14 +1713,7 @@ impl Config {
     /// interactive `repl` and `ui`, otherwise Edit automatically so scripted
     /// runs behave as they did before modes existed).
     fn resolve_permission_mode(cfg: &mut Config) -> JResult<()> {
-        let governed = cfg.mode == RuntimeMode::Enterprise
-            || cfg.policy_path.is_some()
-            || cfg.identity_path.is_some()
-            || cfg.contract_path.is_some()
-            || cfg.mcp_contract_path.is_some()
-            || cfg.mcp_federation_path.is_some()
-            || cfg.mcp_agent_only;
-        if cfg.bypass_flag && governed {
+        if cfg.bypass_flag && cfg.governed() {
             return Err("--dangerously-bypass-permissions is refused in enterprise mode and with a signed policy, identity, work contract or MCP contract: governed runs never bypass authority".into());
         }
         if cfg.cli_permission_mode == Some(Mode::Bypass) && !cfg.bypass_flag {

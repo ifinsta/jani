@@ -61,6 +61,14 @@ pub mod reason {
     pub const MODE_SWITCHED: &str = "permission_mode_switched";
     /// Recorded once when a session starts with --dangerously-bypass-permissions.
     pub const BYPASS_STARTED: &str = "permission_bypass_started";
+    /// A plugin call refused because its access rules turn this person away.
+    pub const PLUGIN_NOT_AVAILABLE: &str = "plugin_not_available";
+    /// The operator installed, removed or changed who may use a plugin.
+    pub const PLUGIN_INSTALLED: &str = "plugin_installed";
+    pub const PLUGIN_REMOVED: &str = "plugin_removed";
+    pub const PLUGIN_ACCESS_CHANGED: &str = "plugin_access_changed";
+    /// An install that was journaled but could not be completed.
+    pub const PLUGIN_INSTALL_FAILED: &str = "plugin_install_failed";
     /// Broker-side rejections before a call plan exists.
     pub const UNKNOWN_TOOL: &str = "unknown_tool";
     pub const INVALID_TOOL_ARGUMENTS: &str = "invalid_tool_arguments";
