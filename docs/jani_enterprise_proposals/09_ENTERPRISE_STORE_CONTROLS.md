@@ -21,7 +21,7 @@ Built:
 - SCIM 2.0 parsing (`scim.rs`): Group create/replace, Group PatchOp (add/remove/replace members, rename), User create and `active` patch, bearer comparison in constant time against a stored SHA-256. Only the IdP subject (`externalId`) and `active` are read from a user: email, userName and role attributes are ignored, and member values must be 64-hex principal references. Bodies, member counts and strings are bounded.
 - SCIM deactivation offboards the principal (a permanent tombstone), removes them from every group and revokes every role. `active: true` grants nothing.
 
-Not built: a screen for any of this; SAML or OIDC sign-in (sign-in is still `ifinsta-auth` only); trusted-group claims inside tokens. Deactivation is permanent by the existing offboarding design, so re-activation needs a deliberate re-enrolment.
+Not built: SAML or OIDC sign-in (sign-in is still `ifinsta-auth` only); trusted-group claims inside tokens. Deactivation is permanent by the existing offboarding design, so re-activation needs a deliberate re-enrolment.
 
 ## 2. Mission catalogue — `entitlement.rs`, `admission.rs`
 
@@ -51,7 +51,7 @@ Built:
 - Reserve, settle and release, idempotent on the caller's key; an overrun beyond the hold is accepted, flagged and counted against later requests; terminal entries cannot change (trigger-enforced).
 - Chargeback rollups by department and by person for a time window, restricted to the departments where the viewer is a manager or auditor; the organisation total needs authority over every department.
 
-Not built: price lists, provider-invoice reconciliation, wiring the per-task `BudgetLedger` in `jani-core` to these limits, and any screen. Amounts are what the caller reports.
+Not built: price lists, provider-invoice reconciliation, wiring the per-task `BudgetLedger` in `jani-core` to these limits, and any screen on the `jani-server` Organisation page. Amounts are what the caller reports.
 
 ## 5. Fleet health and queueing — `fleet.rs`
 
@@ -88,15 +88,32 @@ Tested in `cloud/` (unit tests per route family, plus HTTP tests through the man
 
 | Row | In the managed gateway | Still missing |
 |---|---|---|
-| People and groups | Manager group and binding admin; SCIM 2.0 endpoint, bearer-only, off unless configured | A screen; SAML or OIDC sign-in; a live directory was never connected |
+| People and groups | Manager group and binding admin; SCIM 2.0 endpoint, bearer-only, off unless configured | SAML or OIDC sign-in; a live directory was never connected; the SCIM endpoint itself has no screen |
 | Mission catalogue | Entitlement admin, next to the existing mission routes | Admission queue and running anything |
 | Policy per organisation and domain | Not connected | Runtime scope selection in the server |
 | Usage and cost by team | Chargeback reports by department and person | Nothing reserves against the limits, so reports stay empty; no invoice reconciliation |
 | Fleet health and queueing | Deliberately not exposed: it has no actor model and no hosts report to it | Transport, coordinator, hosts |
-| Central audit search and export | Search, export, export log, holds, erasure evidence | A screen; the purge is an offline operator command, not a schedule; journals not covered |
+| Central audit search and export | Search, export, export log, holds, erasure evidence | The purge is an offline operator command, not a schedule; journals not covered |
 | Data residency and retention | Org admins read and set region and retention; operator attests the store region offline | Verified geography; enforcement by host choice (no fleet) |
 
+The managed gateway's Organisation dashboard (`cloud/src/organisation_dashboard.html` and `.js`) has tabs for groups, missions, audit and holds, usage and residency and retention, each shown only to the roles the store would allow. See "Screens" below for how far that was checked.
+
 Two behaviours worth knowing. A SCIM group push that still lists a deactivated person is refused whole (409) rather than applied around them. A bound gateway administers only its own department: binding or entitling another department is refused even for a tenant manager.
+
+## Screens
+
+Built on the `ifinsta/ui-skill` kit (compact density, tokens only, no gradients, strict CSP with no inline script or style). Mutations are two-step (arm, then confirm) and report success only when the gateway says `changed: true`; refusals are shown as refusals, with the store's reason in plain words.
+
+| Check | Result |
+|---|---|
+| ui-skill `check.py` on the dashboard HTML against the full kit CSS | PASS (0 errors) |
+| ui-skill `gradient_gate.py` on `cloud/src` | PASS (0 violations) |
+| Real Chrome against a mock gateway that sends the real CSP: tabs per role, forms, two-step confirm, refusals, paging, export, step-up, empty usage, no horizontal overflow at 1440 and 390 px in light and dark, no console or CSP errors (57 checks) | PASS, scratch script, not committed |
+| Against a real gateway with a real `ifinsta-auth` sign-in | NOT VERIFIED |
+| Independent accessibility engine, screen reader, keyboard walk-through by a person | NOT VERIFIED |
+| Human sign-off on the design | NOT VERIFIED (an agent cannot give it) |
+
+The mock gateway re-implements the response shapes by hand, so it can drift from the real routes; the Rust tests cover the routes, the browser run covers the page, and nothing yet covers them together.
 
 ## Verification run
 
