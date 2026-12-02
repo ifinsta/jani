@@ -731,6 +731,108 @@ pub struct PluginSpec {
     pub capabilities: Vec<CapabilityDescriptor>,
     #[serde(default)]
     pub requested_permissions: Option<RequestedPermissions>,
+    /// Commands and panels the plugin adds to the workspace. Omitted when absent so
+    /// the digest of a manifest signed before this field existed does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<PluginUi>,
+}
+
+/// Declarative workspace contributions. A plugin ships no page code: Jani renders
+/// these itself, and every call they make goes through the broker like a model's.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginUi {
+    #[serde(default)]
+    pub commands: Vec<PluginCommand>,
+    #[serde(default)]
+    pub panels: Vec<PluginPanel>,
+}
+
+/// A command a person runs by name; its arguments fill the capability's input.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginCommand {
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub capability: String,
+    /// Positional values the person types; the last one takes the rest of the line.
+    #[serde(default)]
+    pub arguments: Vec<PluginArgument>,
+    /// Fixed input merged under the typed values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<Value>,
+    /// How to show the result; plain text when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<PanelView>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginArgument {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// A read-only view Jani loads from one capability and draws itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginPanel {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub capability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Value>,
+    pub view: PanelView,
+}
+
+/// How a JSON result becomes something to read. `path` is a JSON Pointer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    tag = "type",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PanelView {
+    /// Rows of an array, one column per key.
+    Table {
+        #[serde(default)]
+        path: String,
+        columns: Vec<PanelColumn>,
+    },
+    /// Rows of an array as a title with an optional second line.
+    List {
+        #[serde(default)]
+        path: String,
+        title_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail_key: Option<String>,
+    },
+    /// The keys of one object as label and value.
+    Facts {
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        columns: Vec<PanelColumn>,
+    },
+    /// One string value.
+    Text {
+        #[serde(default)]
+        path: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelColumn {
+    pub key: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -753,6 +855,148 @@ impl PluginManifest {
         sha256_hex(&serde_json::to_vec(&clone).unwrap_or_default())
     }
 
+    /// Check the signature against the trust roots and return the digest it covers.
+    /// The registry and the catalog installer both call this, so a plugin is trusted
+    /// by one rule wherever it came from.
+    pub fn verify_signed(&self, trusted: &[String], revoked: &[String]) -> Result<String, String> {
+        let id = &self.metadata.id;
+        let digest = self.computed_digest();
+        let integrity = self
+            .integrity
+            .as_ref()
+            .ok_or_else(|| format!("plugin {id} is not signed"))?;
+        if integrity.digest != digest {
+            return Err(format!("plugin {id} digest does not match its manifest"));
+        }
+        let signature_bytes = hex::decode(integrity.signature.trim())
+            .map_err(|_| format!("plugin {id} signature is not hex"))?;
+        if signature_bytes.len() != 64 {
+            return Err(format!("plugin {id} signature must be 64 bytes"));
+        }
+        crate::crypto::verify_signature_with_revoked(
+            trusted,
+            revoked,
+            &integrity.key_id,
+            digest.as_bytes(),
+            &integrity.signature,
+        )
+        .map_err(|e| format!("plugin {id} signature rejected: {e}"))?;
+        Ok(digest)
+    }
+
+    /// Refuse commands and panels that name a missing capability, ask for more than
+    /// a read, or are too large to show. Checked at load, so a signed manifest with a
+    /// bad `ui` block never reaches the page.
+    pub fn validate_ui(&self) -> Result<(), String> {
+        let Some(ui) = self.spec.ui.as_ref() else {
+            return Ok(());
+        };
+        let id = &self.metadata.id;
+        if ui.commands.len() > 16 || ui.panels.len() > 8 {
+            return Err(format!(
+                "plugin {id} declares more than 16 commands or 8 panels"
+            ));
+        }
+        let find = |name: &str| self.spec.capabilities.iter().find(|c| c.name == name);
+        let mut seen = std::collections::BTreeSet::new();
+        for command in &ui.commands {
+            if !ui_name(&command.name) || !seen.insert(command.name.clone()) {
+                return Err(format!(
+                    "plugin {id} has an invalid or repeated command name '{}'",
+                    command.name
+                ));
+            }
+            ui_text(id, "command title", &command.title, 80, true)?;
+            ui_text(id, "command description", &command.description, 240, false)?;
+            if find(&command.capability).is_none() {
+                return Err(format!(
+                    "plugin {id} command '{}' names the undeclared capability '{}'",
+                    command.name, command.capability
+                ));
+            }
+            if command.arguments.len() > 8 {
+                return Err(format!(
+                    "plugin {id} command '{}' takes more than 8 arguments",
+                    command.name
+                ));
+            }
+            let mut args = std::collections::BTreeSet::new();
+            for argument in &command.arguments {
+                if !arg_name(&argument.name) || !args.insert(argument.name.clone()) {
+                    return Err(format!(
+                        "plugin {id} command '{}' has an invalid or repeated argument '{}'",
+                        command.name, argument.name
+                    ));
+                }
+                ui_text(id, "argument label", &argument.label, 60, true)?;
+            }
+            if let Some(fixed) = command.fixed.as_ref() {
+                let object = fixed.as_object().ok_or_else(|| {
+                    format!(
+                        "plugin {id} command '{}' fixed input must be an object",
+                        command.name
+                    )
+                })?;
+                if object.keys().any(|key| args.contains(key)) {
+                    return Err(format!(
+                        "plugin {id} command '{}' fixes an input the person also types",
+                        command.name
+                    ));
+                }
+                if fixed.to_string().len() > 4096 {
+                    return Err(format!(
+                        "plugin {id} command '{}' fixed input is too large",
+                        command.name
+                    ));
+                }
+            }
+            if let Some(view) = command.view.as_ref() {
+                validate_view(id, &command.name, view)?;
+            }
+        }
+        let mut panels = std::collections::BTreeSet::new();
+        for panel in &ui.panels {
+            if !ui_name(&panel.id) || !panels.insert(panel.id.clone()) {
+                return Err(format!(
+                    "plugin {id} has an invalid or repeated panel id '{}'",
+                    panel.id
+                ));
+            }
+            ui_text(id, "panel title", &panel.title, 80, true)?;
+            ui_text(id, "panel description", &panel.description, 240, false)?;
+            let capability = find(&panel.capability).ok_or_else(|| {
+                format!(
+                    "plugin {id} panel '{}' names the undeclared capability '{}'",
+                    panel.id, panel.capability
+                )
+            })?;
+            // A panel loads whenever someone opens the page, so it may only read,
+            // and may never wait on a person.
+            if capability.effect != Effect::Read
+                || capability.risk_tier > RiskTier::R1
+                || !matches!(
+                    capability.approval_class.as_deref(),
+                    None | Some("") | Some("auto")
+                )
+            {
+                return Err(format!(
+                    "plugin {id} panel '{}' must use a read-only, low-risk capability that needs no approval",
+                    panel.id
+                ));
+            }
+            if let Some(arguments) = panel.arguments.as_ref() {
+                if !arguments.is_object() || arguments.to_string().len() > 4096 {
+                    return Err(format!(
+                        "plugin {id} panel '{}' arguments must be a small object",
+                        panel.id
+                    ));
+                }
+            }
+            validate_view(id, &panel.id, &panel.view)?;
+        }
+        Ok(())
+    }
+
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read plugin manifest {}: {e}", path.display()))?;
@@ -765,6 +1009,99 @@ impl PluginManifest {
             return Err("plugin manifest requires metadata.id and metadata.version".into());
         }
         Ok(manifest)
+    }
+}
+
+/// `[a-z][a-z0-9-]{0,31}`: what a person types after the slash.
+fn ui_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn arg_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && name.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn ui_text(id: &str, what: &str, text: &str, max: usize, required: bool) -> Result<(), String> {
+    if (required && text.trim().is_empty())
+        || text.chars().count() > max
+        || text.chars().any(|c| c.is_control())
+    {
+        return Err(format!(
+            "plugin {id} has an invalid {what}: use at most {max} characters, no control characters{}",
+            if required { ", and not empty" } else { "" }
+        ));
+    }
+    Ok(())
+}
+
+fn view_path(id: &str, what: &str, path: &str) -> Result<(), String> {
+    if path.len() > 200
+        || (!path.is_empty() && !path.starts_with('/'))
+        || path.chars().any(|c| c.is_control())
+    {
+        return Err(format!(
+            "plugin {id} '{what}' has an invalid path; use a JSON Pointer such as /items"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_columns(
+    id: &str,
+    what: &str,
+    columns: &[PanelColumn],
+    at_least_one: bool,
+) -> Result<(), String> {
+    if (at_least_one && columns.is_empty()) || columns.len() > 8 {
+        return Err(format!("plugin {id} '{what}' needs 1 to 8 columns"));
+    }
+    for column in columns {
+        if column.key.is_empty()
+            || column.key.len() > 64
+            || column.key.chars().any(|c| c.is_control())
+        {
+            return Err(format!("plugin {id} '{what}' has an invalid column key"));
+        }
+        ui_text(id, "column label", &column.label, 60, true)?;
+    }
+    Ok(())
+}
+
+fn validate_view(id: &str, what: &str, view: &PanelView) -> Result<(), String> {
+    match view {
+        PanelView::Table { path, columns } => {
+            view_path(id, what, path)?;
+            validate_columns(id, what, columns, true)
+        }
+        PanelView::List {
+            path,
+            title_key,
+            detail_key,
+        } => {
+            view_path(id, what, path)?;
+            if title_key.is_empty()
+                || title_key.len() > 64
+                || detail_key
+                    .as_ref()
+                    .is_some_and(|k| k.is_empty() || k.len() > 64)
+            {
+                return Err(format!("plugin {id} '{what}' has an invalid list key"));
+            }
+            Ok(())
+        }
+        PanelView::Facts { path, columns } => {
+            view_path(id, what, path)?;
+            validate_columns(id, what, columns, false)
+        }
+        PanelView::Text { path } => view_path(id, what, path),
     }
 }
 
@@ -967,6 +1304,7 @@ mod tests {
                 },
                 capabilities: vec![],
                 requested_permissions: None,
+                ui: None,
             },
             integrity: None,
         };
@@ -977,5 +1315,226 @@ mod tests {
             key_id: "default".into(),
         });
         assert_eq!(d1, manifest.computed_digest());
+    }
+    fn ui_manifest(ui: PluginUi) -> PluginManifest {
+        let cap = |name: &str, effect: Effect, risk: RiskTier, approval: Option<&str>| {
+            CapabilityDescriptor {
+                name: name.into(),
+                version: 1,
+                effect,
+                risk_tier: risk,
+                approval_class: approval.map(str::to_string),
+                idempotency: None,
+                input_schema: None,
+                output_schema: None,
+                resources: vec![],
+                data_classes: vec![],
+            }
+        };
+        PluginManifest {
+            api_version: "plugins.jani.dev/v1alpha1".into(),
+            kind: "Plugin".into(),
+            metadata: PluginMetadata {
+                id: "com.example.ui".into(),
+                name: "Ui".into(),
+                version: "1.0.0".into(),
+                publisher: "example".into(),
+            },
+            spec: PluginSpec {
+                kind: PluginKind::Tool,
+                runtime: PluginRuntime {
+                    runtime_type: "builtin".into(),
+                    artifact: String::new(),
+                    artifact_sha256: None,
+                    entrypoint: "x".into(),
+                },
+                capabilities: vec![
+                    cap("read.low", Effect::Read, RiskTier::R1, None),
+                    cap("read.auto", Effect::Read, RiskTier::R1, Some("auto")),
+                    cap("read.high", Effect::Read, RiskTier::R2, None),
+                    cap(
+                        "read.asks",
+                        Effect::Read,
+                        RiskTier::R1,
+                        Some("second_person"),
+                    ),
+                    cap("write.some", Effect::ExternalWrite, RiskTier::R1, None),
+                ],
+                requested_permissions: None,
+                ui: Some(ui),
+            },
+            integrity: None,
+        }
+    }
+
+    fn command(name: &str, capability: &str) -> PluginCommand {
+        PluginCommand {
+            name: name.into(),
+            title: "Title".into(),
+            description: String::new(),
+            capability: capability.into(),
+            arguments: vec![],
+            fixed: None,
+            view: None,
+        }
+    }
+
+    fn panel(id: &str, capability: &str) -> PluginPanel {
+        PluginPanel {
+            id: id.into(),
+            title: "Title".into(),
+            description: String::new(),
+            capability: capability.into(),
+            arguments: None,
+            view: PanelView::Text {
+                path: String::new(),
+            },
+        }
+    }
+
+    fn ui_of(commands: Vec<PluginCommand>, panels: Vec<PluginPanel>) -> PluginUi {
+        PluginUi { commands, panels }
+    }
+
+    #[test]
+    fn a_manifest_without_ui_serializes_exactly_as_before() {
+        let manifest = ui_manifest(PluginUi::default());
+        let mut plain = manifest.clone();
+        plain.spec.ui = None;
+        assert!(!serde_json::to_string(&plain).unwrap().contains("\"ui\""));
+        assert!(plain.validate_ui().is_ok());
+        assert_ne!(manifest.computed_digest(), plain.computed_digest());
+    }
+
+    #[test]
+    fn declared_commands_and_read_panels_are_accepted() {
+        let m = ui_manifest(ui_of(
+            vec![command("find", "write.some"), command("look", "read.low")],
+            vec![panel("a", "read.low"), panel("b", "read.auto")],
+        ));
+        assert!(m.validate_ui().is_ok(), "{:?}", m.validate_ui());
+    }
+
+    #[test]
+    fn a_panel_may_only_read_at_low_risk_without_waiting_on_anyone() {
+        for capability in ["write.some", "read.high", "read.asks", "missing"] {
+            let m = ui_manifest(ui_of(vec![], vec![panel("p", capability)]));
+            assert!(
+                m.validate_ui().is_err(),
+                "{capability} must not back a panel"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_must_name_a_capability_the_plugin_declares() {
+        let m = ui_manifest(ui_of(vec![command("go", "missing")], vec![]));
+        let error = m.validate_ui().unwrap_err();
+        assert!(error.contains("undeclared capability"), "{error}");
+    }
+
+    #[test]
+    fn names_are_what_a_person_can_type_and_are_not_repeated() {
+        for bad in [
+            "Find",
+            "1find",
+            "has space",
+            "slash/cmd",
+            "",
+            &"a".repeat(33),
+        ] {
+            let m = ui_manifest(ui_of(vec![command(bad, "read.low")], vec![]));
+            assert!(m.validate_ui().is_err(), "{bad:?} must be refused");
+        }
+        let twice = ui_manifest(ui_of(
+            vec![command("same", "read.low"), command("same", "read.low")],
+            vec![],
+        ));
+        assert!(twice.validate_ui().is_err());
+        let panels = ui_manifest(ui_of(
+            vec![],
+            vec![panel("p", "read.low"), panel("p", "read.low")],
+        ));
+        assert!(panels.validate_ui().is_err());
+    }
+
+    #[test]
+    fn the_number_of_commands_and_panels_is_bounded() {
+        let many: Vec<_> = (0..17)
+            .map(|i| command(&format!("c{i}"), "read.low"))
+            .collect();
+        assert!(ui_manifest(ui_of(many, vec![])).validate_ui().is_err());
+        let few: Vec<_> = (0..16)
+            .map(|i| command(&format!("c{i}"), "read.low"))
+            .collect();
+        assert!(ui_manifest(ui_of(few, vec![])).validate_ui().is_ok());
+        let panels: Vec<_> = (0..9)
+            .map(|i| panel(&format!("p{i}"), "read.low"))
+            .collect();
+        assert!(ui_manifest(ui_of(vec![], panels)).validate_ui().is_err());
+    }
+
+    #[test]
+    fn typed_arguments_cannot_be_overridden_by_fixed_input() {
+        let mut c = command("go", "read.low");
+        c.arguments = vec![PluginArgument {
+            name: "query".into(),
+            label: "Query".into(),
+            required: true,
+        }];
+        c.fixed = Some(serde_json::json!({"query": "x"}));
+        assert!(ui_manifest(ui_of(vec![c.clone()], vec![]))
+            .validate_ui()
+            .is_err());
+        c.fixed = Some(serde_json::json!({"limit": 5}));
+        assert!(ui_manifest(ui_of(vec![c.clone()], vec![]))
+            .validate_ui()
+            .is_ok());
+        c.fixed = Some(serde_json::json!("not an object"));
+        assert!(ui_manifest(ui_of(vec![c], vec![])).validate_ui().is_err());
+    }
+
+    #[test]
+    fn a_manifest_cannot_smuggle_page_code_through_unknown_fields() {
+        let text = r#"{"id":"p","title":"T","capability":"read.low",
+            "view":{"type":"text","path":""},"script":"alert(1)"}"#;
+        assert!(serde_json::from_str::<PluginPanel>(text).is_err());
+        let text = r#"{"id":"p","title":"T","capability":"read.low",
+            "view":{"type":"html","path":""}}"#;
+        assert!(serde_json::from_str::<PluginPanel>(text).is_err());
+        let text = r#"{"panels":[],"commands":[],"html":"<b>x</b>"}"#;
+        assert!(serde_json::from_str::<PluginUi>(text).is_err());
+    }
+
+    #[test]
+    fn view_paths_and_columns_are_bounded() {
+        let mut p = panel("p", "read.low");
+        p.view = PanelView::Table {
+            path: "no-leading-slash".into(),
+            columns: vec![PanelColumn {
+                key: "a".into(),
+                label: "A".into(),
+            }],
+        };
+        assert!(ui_manifest(ui_of(vec![], vec![p.clone()]))
+            .validate_ui()
+            .is_err());
+        p.view = PanelView::Table {
+            path: "/rows".into(),
+            columns: vec![],
+        };
+        assert!(ui_manifest(ui_of(vec![], vec![p.clone()]))
+            .validate_ui()
+            .is_err());
+        p.view = PanelView::Table {
+            path: "/rows".into(),
+            columns: (0..13)
+                .map(|i| PanelColumn {
+                    key: format!("k{i}"),
+                    label: "L".into(),
+                })
+                .collect(),
+        };
+        assert!(ui_manifest(ui_of(vec![], vec![p])).validate_ui().is_err());
     }
 }

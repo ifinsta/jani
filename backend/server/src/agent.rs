@@ -504,7 +504,7 @@ impl Session {
                 }
             })
             .unwrap_or_else(|| "none declared".to_string());
-        let capabilities = plugins.capability_summary();
+        let capabilities = plugins.capability_summary(cfg, &identity);
         let project_permissions = cfg
             .permissions
             .as_ref()
@@ -692,6 +692,28 @@ Discovered skill names: {skills}{memory}"#,
             .map(|_| ())
     }
 
+    /// Plugins can be installed, removed or switched off while a session is open.
+    /// Read the folder again at the start of each turn and tell the model only what
+    /// this person may use. If the folder cannot be loaded, no plugin is callable
+    /// until it can: failing closed beats serving a stale list.
+    fn sync_plugins(&mut self, cfg: &Config) {
+        const PREFIX: &str = "- Approved plugin capabilities (advisory catalog): ";
+        self.plugins = PluginRegistry::load(cfg).unwrap_or_default();
+        let summary = self.plugins.capability_summary(cfg, &self.identity);
+        let Some(system) = self.messages.first_mut() else {
+            return;
+        };
+        let Some(text) = system.get("content").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(start) = text.find(PREFIX) else {
+            return;
+        };
+        let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+        let updated = format!("{}{PREFIX}{summary}{}", &text[..start], &text[end..]);
+        system["content"] = json!(updated);
+    }
+
     /// Rewrite the "Permission mode" line of the system message to the live mode.
     fn sync_mode_line(&mut self, cfg: &Config) {
         const PREFIX: &str = "- Permission mode: ";
@@ -762,6 +784,7 @@ Discovered skill names: {skills}{memory}"#,
         // The operator may have switched modes since the last turn; the model is
         // told the current one. The broker enforces it either way.
         self.sync_mode_line(cfg);
+        self.sync_plugins(cfg);
         // A failed turn must not leave a dangling assistant tool call in the
         // conversation, or the next provider request would be invalid.
         // An index is unsafe here: trim_messages() can remove earlier turns.
@@ -1706,6 +1729,11 @@ impl<'a> Agent<'a> {
     #[cfg(test)]
     pub(crate) fn refresh_mode_line(&mut self) {
         self.session.sync_mode_line(self.cfg);
+    }
+
+    /// `/plugin`: list, run a plugin's command or panel, or switch one on or off.
+    pub fn plugin_command(&self, argument: &str) -> Result<String, String> {
+        crate::plugin_host::session_command(self.cfg, &self.session.identity, argument)
     }
 
     /// A handle that journals and applies mode changes from any thread.

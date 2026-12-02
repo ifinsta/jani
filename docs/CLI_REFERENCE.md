@@ -33,7 +33,7 @@ Use this page to find the command family or safety switch you need. It is an ent
 | `dispatch --event FILE --contract FILE` | Claim an incoming webhook or schedule delivery once in the local task store, then launch the bounded task |
 | `dispatch dry-run --event FILE --contract FILE` | Validate the event and work contract and show a redacted preview without claiming the delivery or calling a model |
 | `repl`, bare `jani` | Open an interactive session that keeps conversation across turns under one task; bare `jani` does this only when stdin is a terminal, otherwise it prints help |
-| `doctor`, `skills`, `sandbox`, `plugins`, `policy`, `audit`, `recovery status`, `evidence RUN_ID`, `inspect`, `approvals`, `budget`, `identity`, `contract` | Inspect configuration, unfinished runs, audited evidence and safety state. `plugins invoke` runs eligible sidecars on Linux with Bubblewrap. |
+| `doctor`, `skills`, `sandbox`, `plugins`, `policy`, `audit`, `recovery status`, `evidence RUN_ID`, `inspect`, `approvals`, `budget`, `identity`, `contract` | Inspect configuration, unfinished runs, audited evidence and safety state. `plugins invoke` runs eligible sidecars on Linux with Bubblewrap. See [Plugins](#plugins). |
 | `agent`, `alerts`, `wake` | Operate local attention state and org kill switch (`agent kill-switch enable\|clear\|status`); neither alerts nor wake automatically invokes a model |
 | `ui` | Serve the local web workspace on loopback: run graph, approvals, journal, budgets and an interactive terminal; see [Web workspace](WEB_WORKSPACE.md) |
 | `mirror` | Produce deterministic critique and evidence-linked proposals from recorded runs |
@@ -41,6 +41,22 @@ Use this page to find the command family or safety switch you need. It is an ent
 | `native TOOL OPERATION` | Run bounded indexing, planning, context, evidence, workspace and simulation operations |
 | `update check\|install\|watch` | Deliver verified release-channel artifacts to this or other local agent binaries |
 | `--version`, `--help` | Print version or help without reading credentials or settings |
+
+## Plugins
+
+| Command | What it does |
+| --- | --- |
+| `plugins [list]`, `inspect ID`, `verify [ID]` | What the registry holds and whether each manifest verifies. |
+| `plugins catalog` | List the signed catalog named by `--plugin-catalog`, with each entry's state (`available`, `installed`, `update`, `changed`, `older`) and any problem. |
+| `plugins install ID [DIGEST]` | Without a digest, show what the plugin asks for and stop. With the digest you read, install exactly that. The plugin arrives off. Journaled first; refused for governed runs. |
+| `plugins uninstall ID` | Remove a plugin the catalog installed. |
+| `plugins enable ID`, `plugins disable ID` | Turn a plugin on or off for everyone. |
+| `plugins access ID [ACTION person:NAME\|team:NAME]` | Show who may use a plugin, or `allow`, `disallow`, `block`, `unblock` a person or team, or `everyone`. Blocking beats allowing. |
+| `plugins commands` | The commands and panels the plugins you may use declare. |
+| `plugins run COMMAND [ARGS]`, `plugins panel PLUGIN:PANEL` | Run a plugin's command or load its panel through the broker. |
+| `plugins invoke PLUGIN CAPABILITY [JSON]` | Call a capability directly through the broker. |
+
+Inside `jani repl` and the full-screen view, `/plugin` lists what you may use, `/plugin NAME ARGS` runs a command, `/plugin panel PLUGIN:PANEL` loads a panel, and `/plugin on|off ID` switches a plugin for everyone (refused in a hosted workspace). Catalog flags: `--plugin-catalog SRC` (or `JANI_PLUGIN_CATALOG`) and at least one `--plugin-key ID:HEX`; the managed folder defaults to `<state-dir>/plugins`. Plugins run in a sandbox, so use `--sandbox auto`.
 
 ## Model and settings switches
 

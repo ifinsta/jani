@@ -849,6 +849,13 @@ fn route(shared: &Shared, request: &Request) -> Reply {
                 .ok_or((400, "id is required".to_string()))?;
             view(views::plugin_detail(cfg, id))
         }
+        ("GET", "/api/plugins/catalog") => Ok((200, plugin_catalog_view(cfg))),
+        ("GET", "/api/plugins/contributions") => view(plugin_contributions(cfg)),
+        ("POST", "/api/plugins/install") => plugin_install(shared, request),
+        ("POST", "/api/plugins/uninstall") => plugin_uninstall(shared, request),
+        ("POST", "/api/plugins/access") => plugin_access_change(shared, request),
+        ("POST", "/api/plugins/command") => plugin_command(shared, request),
+        ("POST", "/api/plugins/panel") => plugin_panel(shared, request),
         ("GET", "/api/native") => Ok((200, views::native_catalog())),
         ("POST", "/api/native/run") => view(views::native_run(cfg, &json_body(request)?)),
         ("GET", "/api/updates") => Ok((200, views::updates_info(cfg))),
@@ -1368,6 +1375,137 @@ fn mode_view(cfg: &Config) -> Value {
             "summary": mode.summary(),
         })).collect::<Vec<_>>(),
     })
+}
+
+/// Installing, removing and limiting plugins is for the person running this
+/// workspace. A front end that signs people in and proxies here keeps these in its
+/// own admin screens, so the browser is refused.
+fn operator_only(shared: &Shared) -> Result<(), (u16, String)> {
+    let _ = shared;
+    if std::env::var("JANI_UI_PROXIED").as_deref() == Ok("1") {
+        return Err((
+            403,
+            "Plugins are managed by your administrator in the organisation gateway, not from this page.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn plugin_catalog_view(cfg: &Config) -> Value {
+    if cfg.plugin_catalog.is_none() {
+        return json!({"configured": false});
+    }
+    match crate::plugin_install::list(cfg) {
+        Ok(listing) => {
+            let mut out = crate::plugin_install::listing_json(cfg, &listing);
+            out["configured"] = json!(true);
+            out
+        }
+        // A catalog that cannot be reached or does not verify is shown, not hidden.
+        Err(error) => json!({"configured": true, "error": error, "entries": []}),
+    }
+}
+
+fn plugin_contributions(cfg: &Config) -> JResult<Value> {
+    let identity = identity::load(cfg)?;
+    let registry = crate::plugins::PluginRegistry::load(cfg)?;
+    Ok(registry.contributions(cfg, &identity))
+}
+
+fn plugin_admin(shared: &Shared) -> Result<crate::plugin_install::PluginAdmin, (u16, String)> {
+    let identity = identity::load(&shared.cfg).map_err(|e| (422, e))?;
+    Ok(crate::plugin_install::PluginAdmin::new(
+        &shared.cfg,
+        &identity,
+    ))
+}
+
+fn body_str<'a>(body: &'a Value, key: &str) -> Result<&'a str, (u16, String)> {
+    body[key]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .ok_or((400, format!("{key} is required")))
+}
+
+fn plugin_install(shared: &Shared, request: &Request) -> Reply {
+    operator_only(shared)?;
+    let body = json_body(request)?;
+    let (id, digest) = (body_str(&body, "id")?, body_str(&body, "digest")?);
+    let admin = plugin_admin(shared)?;
+    let done =
+        crate::plugin_install::install(&shared.cfg, &admin, id, digest).map_err(|e| (422, e))?;
+    shared.push("note", format!("Installed plugin {id}."), json!({}));
+    Ok((200, done))
+}
+
+fn plugin_uninstall(shared: &Shared, request: &Request) -> Reply {
+    operator_only(shared)?;
+    let body = json_body(request)?;
+    let id = body_str(&body, "id")?;
+    let admin = plugin_admin(shared)?;
+    crate::plugin_install::uninstall(&shared.cfg, &admin, id)
+        .map(|v| (200, v))
+        .map_err(|e| (422, e))
+}
+
+fn plugin_access_change(shared: &Shared, request: &Request) -> Reply {
+    operator_only(shared)?;
+    let body = json_body(request)?;
+    let id = body_str(&body, "id")?;
+    let action = body_str(&body, "action")?;
+    let who = match (body["kind"].as_str(), body["name"].as_str()) {
+        (Some(kind), Some(name)) => {
+            Some(crate::plugin_access::Who::from_parts(kind, name).map_err(|e| (400, e))?)
+        }
+        _ => None,
+    };
+    let registry = crate::plugins::PluginRegistry::load(&shared.cfg).map_err(|e| (422, e))?;
+    if !registry.plugins.contains_key(id) {
+        return Err((404, format!("'{id}' is not installed")));
+    }
+    let change = crate::plugin_access::Change::parse(action, who).map_err(|e| (400, e))?;
+    let rule = plugin_admin(shared)?
+        .set_access(id, &change)
+        .map_err(|e| (422, e))?;
+    Ok((
+        200,
+        json!({"id": id, "summary": rule.summary(), "rule": rule}),
+    ))
+}
+
+fn shown_json(shown: crate::plugin_host::Shown) -> Value {
+    json!({
+        "status": shown.status,
+        "view": shown.rendered,
+        "message": shown.message,
+        "approvalId": shown.approval_id,
+    })
+}
+
+fn plugin_command(shared: &Shared, request: &Request) -> Reply {
+    let body = json_body(request)?;
+    let (plugin, name) = (body_str(&body, "plugin")?, body_str(&body, "command")?);
+    let typed: std::collections::BTreeMap<String, String> = body["args"]
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let registry = crate::plugins::PluginRegistry::load(&shared.cfg).map_err(|e| (422, e))?;
+    crate::plugin_host::run_command(&shared.cfg, &registry, plugin, name, &typed, None)
+        .map(|s| (200, shown_json(s)))
+        .map_err(|e| (422, e))
+}
+
+fn plugin_panel(shared: &Shared, request: &Request) -> Reply {
+    let body = json_body(request)?;
+    let (plugin, id) = (body_str(&body, "plugin")?, body_str(&body, "id")?);
+    let registry = crate::plugins::PluginRegistry::load(&shared.cfg).map_err(|e| (422, e))?;
+    crate::plugin_host::load_panel(&shared.cfg, &registry, plugin, id, None)
+        .map(|s| (200, shown_json(s)))
+        .map_err(|e| (422, e))
 }
 
 /// The operator picks a mode. The model has no tool that reaches this route, and

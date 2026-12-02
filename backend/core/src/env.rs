@@ -32,6 +32,7 @@ pub const SANDBOX: &str = "JANI_SANDBOX";
 pub const SANDBOX_NET: &str = "JANI_SANDBOX_NET";
 pub const PLUGIN_DIR: &str = "JANI_PLUGIN_DIR";
 pub const PLUGIN_KEYS: &str = "JANI_PLUGIN_KEYS";
+pub const PLUGIN_CATALOG: &str = "JANI_PLUGIN_CATALOG";
 pub const SETTINGS: &str = "JANI_SETTINGS";
 pub const USER_SETTINGS: &str = "JANI_USER_SETTINGS";
 pub const SKILL_DIRS: &str = "JANI_SKILL_DIRS";

@@ -1,8 +1,12 @@
 use crate::config::{validate_relative, Config};
-use crate::crypto;
 use crate::data::Governance;
+use crate::identity::VerifiedIdentity;
+use crate::plugin_access;
 use crate::sandbox::SandboxManager;
-use crate::types::{CapabilityDescriptor, PluginManifest, SandboxProfile, SandboxReceipt};
+use crate::types::{
+    CapabilityDescriptor, PluginCommand, PluginManifest, PluginPanel, SandboxProfile,
+    SandboxReceipt,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,6 +43,11 @@ impl PluginRegistry {
             return Ok(Self::default());
         };
         if !dir.is_dir() {
+            // The folder Jani creates for catalog installs does not exist until the
+            // first install; that is an empty registry, not an error.
+            if cfg.plugin_catalog.is_some() && *dir == cfg.state_dir.join("plugins") {
+                return Ok(Self::default());
+            }
             return Err(format!("plugin directory not found: {}", dir.display()));
         }
         if cfg.plugin_keys.is_empty() {
@@ -95,33 +104,12 @@ impl PluginRegistry {
                     manifest.metadata.id, manifest.spec.runtime.runtime_type
                 ));
             }
-            let digest = manifest.computed_digest();
+            let digest = manifest.verify_signed(&cfg.plugin_keys, &cfg.revoked_keys)?;
             let integrity = manifest
                 .integrity
                 .as_ref()
                 .ok_or_else(|| format!("plugin {} is not signed", manifest.metadata.id))?;
-            if integrity.digest != digest {
-                return Err(format!(
-                    "plugin {} digest does not match its manifest",
-                    manifest.metadata.id
-                ));
-            }
-            let signature_bytes = hex::decode(integrity.signature.trim())
-                .map_err(|_| format!("plugin {} signature is not hex", manifest.metadata.id))?;
-            if signature_bytes.len() != 64 {
-                return Err(format!(
-                    "plugin {} signature must be 64 bytes",
-                    manifest.metadata.id
-                ));
-            }
-            crypto::verify_signature_with_revoked(
-                &cfg.plugin_keys,
-                &cfg.revoked_keys,
-                &integrity.key_id,
-                digest.as_bytes(),
-                &integrity.signature,
-            )
-            .map_err(|e| format!("plugin {} signature rejected: {e}", manifest.metadata.id))?;
+            manifest.validate_ui()?;
 
             let mut names = std::collections::BTreeSet::new();
             for capability in &manifest.spec.capabilities {
@@ -196,6 +184,164 @@ impl PluginRegistry {
         Ok(registry)
     }
 
+    /// May this person use this plugin right now? Read from the rules file on every
+    /// call, so a change made elsewhere applies at once. An unreadable file turns
+    /// plugins off rather than on.
+    pub fn access_check(
+        &self,
+        cfg: &Config,
+        identity: &VerifiedIdentity,
+        plugin_id: &str,
+    ) -> Result<(), String> {
+        let rules = plugin_access::load(&cfg.state_dir).map_err(|error| {
+            format!("plugin access rules cannot be read, so plugins are off: {error}")
+        })?;
+        rules
+            .check(plugin_id, &identity.principal, &identity.groups)
+            .map_err(|why| {
+                format!(
+                    "plugin '{plugin_id}' is not available to {}: {why}",
+                    identity.principal
+                )
+            })
+    }
+
+    /// Plugins this person may use.
+    pub fn available<'a>(
+        &'a self,
+        cfg: &Config,
+        identity: &VerifiedIdentity,
+    ) -> Vec<&'a RegisteredPlugin> {
+        let Ok(rules) = plugin_access::load(&cfg.state_dir) else {
+            return Vec::new();
+        };
+        self.plugins
+            .values()
+            .filter(|plugin| {
+                rules
+                    .check(
+                        &plugin.manifest.metadata.id,
+                        &identity.principal,
+                        &identity.groups,
+                    )
+                    .is_ok()
+            })
+            .collect()
+    }
+
+    /// The commands and panels this person can see, as the page and the terminal
+    /// list them.
+    pub fn contributions(&self, cfg: &Config, identity: &VerifiedIdentity) -> Value {
+        let entries = self
+            .available(cfg, identity)
+            .into_iter()
+            .filter_map(|plugin| {
+                let ui = plugin.manifest.spec.ui.as_ref()?;
+                if ui.commands.is_empty() && ui.panels.is_empty() {
+                    return None;
+                }
+                Some(json!({
+                    "plugin": plugin.manifest.metadata.id,
+                    "name": plugin.manifest.metadata.name,
+                    "commands": ui.commands.iter().map(|c| json!({
+                        "name": c.name,
+                        "title": c.title,
+                        "description": c.description,
+                        "capability": c.capability,
+                        "effect": plugin.manifest.spec.capabilities.iter().find(|k| k.name == c.capability).map(|k| k.effect),
+                        "riskTier": plugin.manifest.spec.capabilities.iter().find(|k| k.name == c.capability).map(|k| k.risk_tier),
+                        "approvalClass": plugin.manifest.spec.capabilities.iter().find(|k| k.name == c.capability).and_then(|k| k.approval_class.clone()),
+                        "arguments": c.arguments.iter().map(|a| json!({
+                            "name": a.name, "label": a.label, "required": a.required,
+                        })).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "panels": ui.panels.iter().map(|panel| json!({
+                        "id": panel.id,
+                        "title": panel.title,
+                        "description": panel.description,
+                    })).collect::<Vec<_>>(),
+                }))
+            })
+            .collect::<Vec<_>>();
+        json!({"contributions": entries})
+    }
+
+    pub fn command(
+        &self,
+        plugin_id: &str,
+        name: &str,
+    ) -> Result<(&RegisteredPlugin, &PluginCommand), String> {
+        let plugin = self
+            .plugins
+            .get(plugin_id)
+            .ok_or_else(|| format!("unknown plugin '{plugin_id}'"))?;
+        let command = plugin
+            .manifest
+            .spec
+            .ui
+            .as_ref()
+            .and_then(|ui| ui.commands.iter().find(|c| c.name == name))
+            .ok_or_else(|| format!("plugin '{plugin_id}' has no command '{name}'"))?;
+        Ok((plugin, command))
+    }
+
+    pub fn panel(
+        &self,
+        plugin_id: &str,
+        panel_id: &str,
+    ) -> Result<(&RegisteredPlugin, &PluginPanel), String> {
+        let plugin = self
+            .plugins
+            .get(plugin_id)
+            .ok_or_else(|| format!("unknown plugin '{plugin_id}'"))?;
+        let panel = plugin
+            .manifest
+            .spec
+            .ui
+            .as_ref()
+            .and_then(|ui| ui.panels.iter().find(|p| p.id == panel_id))
+            .ok_or_else(|| format!("plugin '{plugin_id}' has no panel '{panel_id}'"))?;
+        Ok((plugin, panel))
+    }
+
+    /// `plugin-id:name`, or a bare `name` when exactly one available plugin has it.
+    pub fn find_command(
+        &self,
+        cfg: &Config,
+        identity: &VerifiedIdentity,
+        text: &str,
+    ) -> Result<(String, String), String> {
+        if let Some((plugin, name)) = text.split_once(':') {
+            self.access_check(cfg, identity, plugin)?;
+            self.command(plugin, name)?;
+            return Ok((plugin.to_string(), name.to_string()));
+        }
+        let matches = self
+            .available(cfg, identity)
+            .into_iter()
+            .filter(|plugin| {
+                plugin
+                    .manifest
+                    .spec
+                    .ui
+                    .as_ref()
+                    .is_some_and(|ui| ui.commands.iter().any(|c| c.name == text))
+            })
+            .map(|plugin| plugin.manifest.metadata.id.clone())
+            .collect::<Vec<_>>();
+        match matches.as_slice() {
+            [one] => Ok((one.clone(), text.to_string())),
+            [] => Err(format!("no plugin command named '{text}'")),
+            many => Err(format!(
+                "'{text}' is a command in more than one plugin; use {}",
+                many.iter()
+                    .map(|id| format!("{id}:{text}"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            )),
+        }
+    }
+
     pub fn list(&self) -> Value {
         let plugins = self
             .plugins
@@ -252,12 +398,10 @@ impl PluginRegistry {
         }
     }
 
-    pub fn capability_summary(&self) -> String {
-        if self.plugins.is_empty() {
-            return "none".into();
-        }
+    /// What the model is told it may call: only plugins this person may use.
+    pub fn capability_summary(&self, cfg: &Config, identity: &VerifiedIdentity) -> String {
         let mut items = Vec::new();
-        for plugin in self.plugins.values() {
+        for plugin in self.available(cfg, identity) {
             for capability in &plugin.manifest.spec.capabilities {
                 items.push(capability.namespaced(&plugin.manifest.metadata.id));
             }
@@ -427,6 +571,7 @@ mod tests {
                 },
                 capabilities: vec![],
                 requested_permissions: None,
+                ui: None,
             },
             integrity: None,
         }
@@ -773,5 +918,91 @@ print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":{
         );
         assert!(receipt.filesystem_confined && receipt.network_confined && receipt.process_tree);
         fs::remove_dir_all(dir).unwrap();
+    }
+    fn access_cfg() -> (Config, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("jani-access-{}", crate::process::unique_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = signed_sidecar(&dir, "#!/bin/sh\nexit 0\n", vec![]);
+        cfg.state_dir = dir.join("state");
+        (cfg, dir)
+    }
+
+    fn person(name: &str, groups: &[&str]) -> VerifiedIdentity {
+        let mut who = VerifiedIdentity::local(&Config::baseline());
+        who.principal = name.into();
+        who.groups = groups.iter().map(|g| g.to_string()).collect();
+        who
+    }
+
+    #[test]
+    fn a_plugin_is_on_for_everyone_until_a_rule_says_otherwise() {
+        let (cfg, dir) = access_cfg();
+        let registry = PluginRegistry::load(&cfg).unwrap();
+        let alice = person("alice", &[]);
+        assert_eq!(registry.available(&cfg, &alice).len(), 1);
+        assert!(registry
+            .capability_summary(&cfg, &alice)
+            .contains("records.list"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn people_and_teams_are_matched_from_the_verified_identity() {
+        use crate::plugin_access::{update, Change, Who};
+        let (cfg, dir) = access_cfg();
+        let registry = PluginRegistry::load(&cfg).unwrap();
+        let id = "com.example.issues";
+        update(
+            &cfg.state_dir,
+            id,
+            &Change::Allow(Who::Team("support".into())),
+            "admin",
+        )
+        .unwrap();
+        update(
+            &cfg.state_dir,
+            id,
+            &Change::Block(Who::Person("mallory".into())),
+            "admin",
+        )
+        .unwrap();
+        let member = person("alice", &["support"]);
+        let outsider = person("bob", &["sales"]);
+        let blocked = person("mallory", &["support"]);
+        assert!(registry.access_check(&cfg, &member, id).is_ok());
+        assert!(registry.access_check(&cfg, &outsider, id).is_err());
+        assert!(
+            registry.access_check(&cfg, &blocked, id).is_err(),
+            "blocking beats the team"
+        );
+        // What the model is told follows the same rule, so it cannot name what it may not use.
+        assert!(registry
+            .capability_summary(&cfg, &member)
+            .contains("records.list"));
+        assert_eq!(registry.capability_summary(&cfg, &outsider), "none");
+        assert!(registry.contributions(&cfg, &outsider)["plugins"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_that_is_off_is_off_for_everyone_and_an_unreadable_rule_file_turns_all_off() {
+        use crate::plugin_access::{update, Change};
+        let (cfg, dir) = access_cfg();
+        let registry = PluginRegistry::load(&cfg).unwrap();
+        let id = "com.example.issues";
+        update(&cfg.state_dir, id, &Change::Disable, "admin").unwrap();
+        let alice = person("alice", &[]);
+        assert!(registry.access_check(&cfg, &alice, id).is_err());
+        assert_eq!(registry.capability_summary(&cfg, &alice), "none");
+
+        update(&cfg.state_dir, id, &Change::Enable, "admin").unwrap();
+        assert!(registry.access_check(&cfg, &alice, id).is_ok());
+        fs::write(cfg.state_dir.join("plugin-access.json"), b"{ not json").unwrap();
+        let error = registry.access_check(&cfg, &alice, id).unwrap_err();
+        assert!(error.contains("plugins are off"), "{error}");
+        assert!(registry.available(&cfg, &alice).is_empty());
+        let _ = fs::remove_dir_all(dir);
     }
 }

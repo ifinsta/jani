@@ -117,7 +117,7 @@ Jani follows an ifinpay-style Rust workspace. There is **no root-level `src/` an
 - `backend/core/` (`jani-core`): signed identity, policy, data-governance, core types, budget, audit, approvals, kill switch and generated contracts; no dependency on the model or CLI.
 - `backend/store/` (`jani-store`): SQLite-backed attention state, durable task checkpoints/idempotency (`TaskStore`), plus transaction outbox.
 - `backend/verifier/` (`jani-verifier`): model-free contract verifier running structured `acceptanceChecks` and emitting signed `VerificationReceipt`s.
-- `backend/server/` (`jani`): executable and composition root; model loop, broker, sandbox, skills, sandboxed sidecar plugins + zero-secret credential proxy, event `dispatch`, alert commands, and CI end-to-end tests.
+- `backend/server/` (`jani`): executable and composition root; model loop, broker, sandbox, skills, sandboxed sidecar plugins + zero-secret credential proxy, a signed plugin catalog with operator-only install, per-person and per-team plugin access, declarative plugin commands and panels, event `dispatch`, alert commands, and CI end-to-end tests.
 - `tools/jani-issuer/`: offline Ed25519 keygen and canonical JCS signer for policies, identities, plugins, and assignment grants.
 - `tools/jani-check/`: architecture gates and contract checks.
 

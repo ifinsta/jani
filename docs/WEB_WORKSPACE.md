@@ -65,13 +65,23 @@ Even a read-only native operation is governed: it passes policy and identity and
 
 ## What stays on the command line
 
-The browser never offers: `mirror record`, native operations that change state (`index build`, `context pin`/`assemble`, `planner create`/`report`, `pruner run`, `checkpoint create`, `workspace snapshot`, `evidence record`), operator-only operations (`planner verify`, `workspace rollback`, `verifier run`), agent registration and alert send/claim/resolve, `lab evaluate`, `update install`, and anything that would change authority or policy.
+The browser never offers: signing a catalog (`jani-issuer sign-catalog`, offline), installing from a catalog in a governed or hosted run, `mirror record`, native operations that change state (`index build`, `context pin`/`assemble`, `planner create`/`report`, `pruner run`, `checkpoint create`, `workspace snapshot`, `evidence record`), operator-only operations (`planner verify`, `workspace rollback`, `verifier run`), agent registration and alert send/claim/resolve, `lab evaluate`, `update install`, and anything that would change authority or policy.
 
 ## Permission modes in the browser
 
 The composer shows the live mode as a chip. Opening it lists Manual, Edit automatically, Plan and Auto with a sentence each; choosing one switches immediately (`POST /api/mode`, loopback and token only, journaled before it applies). The palette (`/`) has the same switches. In Manual the conversation shows an **edit** card with the exact path and content summary: **Allow once**, **Allow for this session** (moves to Edit automatically) or **Deny**. In Plan, Jani ends with a plan card instead of changes.
 
 Bypass permissions appears in the picker only when `jani ui` was started with `--dangerously-bypass-permissions`. Choosing it asks first, in plain words, and a banner stays on every page while it is on, with a one-click way back to Manual. The page cannot turn Bypass on in a session that was not started with the flag, and the model cannot switch modes. The browser never binds `Shift+Tab` (it would trap keyboard focus).
+
+## Plugins in the browser
+
+The **Plugins** page shows the signed plugins the registry holds: each one's capabilities with effect, risk tier and approval class, what it asks for (outside services, secret names, data purposes, files), who may use it, and what it adds to the workspace.
+
+- **Install from a catalog.** With `--plugin-catalog SRC` and a `--plugin-key` for each publisher you trust, the page lists the signed catalog (`GET /api/plugins/catalog`). **Review and install** shows exactly what the plugin asks for, and `POST /api/plugins/install` with `{id, digest}` installs only the digest that was reviewed. The install is journaled first, the plugin arrives **off**, and `POST /api/plugins/uninstall` removes it. A catalog that fails its signature is shown as an error and offers nothing. Install and uninstall are refused with 403 when `JANI_UI_PROXIED=1` (a hosted workspace keeps these in its own admin screens) and with 422 for a governed run.
+- **Who can use it.** `POST /api/plugins/access` takes `{id, action, kind?, name?}`: `action` is `enable`, `disable`, `allow`, `disallow`, `block`, `unblock` or `everyone`, and `kind` is `person` or `team`. The rules are enforced in the broker, not the page, and every change is journaled.
+- **Commands and panels.** `GET /api/plugins/contributions` lists what the signed manifests of plugins you may use declare. The **Panels** page loads each panel (`POST /api/plugins/panel`) and **Run…** in a plugin's detail runs a command (`POST /api/plugins/command`). The page draws plain strings the server rendered. A plugin ships no page code and the CSP is unchanged. Each call is a broker call, journaled as `connector.<plugin>.<capability>`.
+
+Plugins run in a sandbox. On a local run started without one, a command or panel says so and names `--sandbox auto`.
 
 ## Authority is the process's authority
 
@@ -102,4 +112,4 @@ Anyone who can read the printed URL, or who can run code as your user on the sam
 - No authentication beyond the token; no TLS; no remote or multi-user mode. `jani ui` itself stays loopback-only by design. A hosted, multi-user prototype is a separate front end, [jani-cloud](../cloud/README.md), that signs people in with ifinsta and runs one `jani ui` per person behind it.
 - One agent session per process. A turn that is already waiting on the model cannot be preempted; Esc cancels cooperatively between model calls and tool calls.
 - The graph shows 40 tool calls at a time with a pager for earlier ones. The journal view loads 200 events at a time, up to 1,000 matches; narrow with the filters beyond that.
-- Verification: `backend/server/tests/ui.rs` covers the trust boundary, the refusals above, paging and filtering, and the real session wiring. Browser behaviour was exercised by hand against a scripted local model provider, in light and dark, at desktop and 400 px width. Not exercised: Windows, macOS, a live model provider, enterprise mode with a signed policy bundle, and an executable plugin (none exist).
+- Verification: `backend/server/tests/ui.rs` covers the trust boundary, the refusals above, paging and filtering, and the real session wiring. Browser behaviour was exercised by hand against a scripted local model provider, in light and dark, at desktop and 400 px width. Not exercised: Windows, macOS, a live model provider, enterprise mode with a signed policy bundle, and a plugin that actually runs (this needs Linux with bubblewrap). The plugin pages are covered by `tests/plugin_catalog.rs`, `tests/ui.rs` and `tests/browser/plugins_browser.py`.

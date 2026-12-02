@@ -3,6 +3,7 @@ mod audit_page;
 use ed25519_dalek::{Signer, SigningKey};
 use jani_core::assignment::{AssignmentGrant, SignedAssignment};
 use jani_core::identity::{IdentityAssertion, IdentitySignature};
+use jani_core::plugin_catalog::{CatalogIntegrity, PluginCatalog};
 use jani_core::policy::{PolicyBundle, PolicySignature};
 use jani_core::types::{PluginIntegrity, PluginManifest};
 use serde_json::json;
@@ -11,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn usage() -> &'static str {
-    "jani-issuer <keygen|sign-identity|sign-policy|sign-plugin|sign-assignment|sign-audit-page|verify-audit-page> [OPTIONS]"
+    "jani-issuer <keygen|sign-identity|sign-policy|sign-plugin|sign-catalog|sign-assignment|sign-audit-page|verify-audit-page> [OPTIONS]"
 }
 
 fn take_arg(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -120,6 +121,30 @@ fn sign_file(
                 key_id: key_id.into(),
             });
             serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?
+        }
+        "sign-catalog" => {
+            let mut catalog = PluginCatalog::parse(raw.as_bytes())?;
+            catalog.integrity = None;
+            // Each entry must already carry its publisher's signature; the catalog
+            // vouches for the list, not for the plugins in it.
+            for entry in &catalog.entries {
+                let id = &entry.manifest.metadata.id;
+                let integrity =
+                    entry.manifest.integrity.as_ref().ok_or_else(|| {
+                        format!("plugin {id} is not signed; run sign-plugin first")
+                    })?;
+                if integrity.digest != entry.manifest.computed_digest() {
+                    return Err(format!("plugin {id} was changed after it was signed"));
+                }
+            }
+            let digest = catalog.computed_digest();
+            let sig = sign_bytes_hex(&key, digest.as_bytes());
+            catalog.integrity = Some(CatalogIntegrity {
+                key_id: key_id.into(),
+                digest,
+                signature: sig,
+            });
+            serde_json::to_string_pretty(&catalog).map_err(|e| e.to_string())?
         }
         "sign-assignment" => {
             let grant: AssignmentGrant =
@@ -277,6 +302,7 @@ mod tests {
                 },
                 capabilities: vec![],
                 requested_permissions: Default::default(),
+                ui: None,
             },
             integrity: None,
         };

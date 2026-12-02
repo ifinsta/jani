@@ -1,6 +1,6 @@
 pub use jani_core::{
     approvals, budget, config, crypto, data, env, evidence, identity, journal, net, permissions,
-    policy, process, recovery, schema, tools, types,
+    plugin_access, plugin_catalog, policy, process, recovery, schema, tools, types,
 };
 mod agent;
 mod async_store;
@@ -28,6 +28,9 @@ mod mirror;
 mod mode;
 mod model;
 mod native;
+mod plugin_host;
+mod plugin_install;
+mod plugin_ui;
 mod plugins;
 mod provider;
 mod repl;
@@ -286,7 +289,12 @@ fn doctor(cfg: &Config, catalog: &Catalog) -> JResult<()> {
                     format!(
                         "{} verified ({})",
                         registry.plugins.len(),
-                        registry.capability_summary()
+                        registry.capability_summary(
+                            cfg,
+                            &identity
+                                .clone()
+                                .unwrap_or_else(|_| identity::VerifiedIdentity::local(cfg))
+                        )
                     )
                 }
             }
@@ -422,69 +430,8 @@ fn plugins_command(cfg: &Config) -> JResult<()> {
             } else {
                 json!({})
             };
-            let policy = PolicyEngine::load(cfg)?;
-            let identity = identity::load(cfg)?;
-            let contract = match cfg.contract_path.as_ref() {
-                Some(path) => Some(types::WorkContract::load(path)?),
-                None => None,
-            };
-            let limits = policy::effective_limits(&policy, contract.as_ref())?;
-            let sandbox_profile = limits
-                .sandbox_profile
-                .unwrap_or_else(|| policy.default_sandbox_profile());
-            let network = policy.default_network();
-            let governance = data::Governance::new(
-                policy.data_policy(),
-                identity.tenant.clone(),
-                identity.principal.clone(),
-                cfg.purpose.clone(),
-            );
-            let task_id = cfg.task_id.clone().unwrap_or_else(|| new_id("task"));
-            let mut journal =
-                journal::Journal::open_with_anchor(&cfg.state_dir, cfg.audit_anchor.as_deref())?;
-            let mut approvals = approvals::ApprovalStore::open(&cfg.state_dir)?;
-            let mut budget = budget::BudgetLedger::new_for_tenant(
-                &cfg.state_dir,
-                &identity.tenant,
-                &task_id,
-                &limits,
-            )?;
-            let mut tasks = jani_store::tasks::TaskStore::open(&cfg.state_dir)?;
-            let catalog = Catalog::load(cfg)?;
-            let mut session_exec = Vec::new();
-            let mut asked = None;
-            let mut broker = broker::Broker {
-                cfg,
-                policy: &policy,
-                identity: &identity,
-                governance: &governance,
-                contract: contract.as_ref(),
-                catalog: &catalog,
-                plugins: Some(&registry),
-                journal: &mut journal,
-                approvals: &mut approvals,
-                budget: &mut budget,
-                tasks: Some(&mut tasks),
-                task_epoch: 1,
-                run_id: new_id("run"),
-                task_id,
-                default_profile: sandbox_profile,
-                default_network: network,
-                approval_ids: &cfg.approval_ids,
-                consent: None,
-                session_exec: &mut session_exec,
-                asked: &mut asked,
-                cancelled: None,
-            };
-            let result = broker.invoke(
-                &new_id("inv"),
-                "plugin",
-                &json!({
-                    "plugin_id": plugin_id,
-                    "capability": capability,
-                    "arguments": arguments,
-                }),
-            );
+            let result =
+                plugin_host::call(cfg, &registry, plugin_id, capability, &arguments, None)?;
             print_json(&serde_json::to_value(&result).map_err(|e| e.to_string())?)?;
             if result.status != types::tool_status::OK {
                 return Err(result.error.unwrap_or_else(|| {
@@ -493,7 +440,146 @@ fn plugins_command(cfg: &Config) -> JResult<()> {
             }
             Ok(())
         }
+        Some("catalog") => {
+            let listing = plugin_install::list(cfg)?;
+            print_json(&plugin_install::listing_json(cfg, &listing))
+        }
+        Some("install") => plugin_install_command(cfg),
+        Some("uninstall") => {
+            let id = cfg
+                .positional
+                .first()
+                .ok_or("plugins uninstall requires a plugin id")?;
+            let identity = identity::load(cfg)?;
+            print_json(&plugin_install::uninstall(
+                cfg,
+                &plugin_install::PluginAdmin::new(cfg, &identity),
+                id,
+            )?)
+        }
+        Some(action @ ("enable" | "disable")) => {
+            let id = cfg
+                .positional
+                .first()
+                .ok_or_else(|| format!("plugins {action} requires a plugin id"))?;
+            plugin_access_change(cfg, &registry, id, action, None)
+        }
+        Some("access") => {
+            let id = cfg
+                .positional
+                .first()
+                .ok_or("plugins access requires a plugin id")?;
+            match cfg.positional.get(1) {
+                None => {
+                    let rule = plugin_access::load(&cfg.state_dir)?.rule(id);
+                    print_json(&json!({"id": id, "summary": rule.summary(), "rule": rule}))
+                }
+                Some(action) => {
+                    let who = cfg
+                        .positional
+                        .get(2)
+                        .map(|w| plugin_access::Who::parse(w))
+                        .transpose()?;
+                    plugin_access_change(cfg, &registry, id, action, who)
+                }
+            }
+        }
+        Some("commands") => {
+            let identity = identity::load(cfg)?;
+            print_json(&registry.contributions(cfg, &identity))
+        }
+        Some("run") => {
+            let identity = identity::load(cfg)?;
+            let ident = cfg
+                .positional
+                .first()
+                .ok_or("plugins run requires COMMAND [ARGUMENTS]")?;
+            let (plugin, name) = registry.find_command(cfg, &identity, ident)?;
+            let (_, command) = registry.command(&plugin, &name)?;
+            let line = cfg.positional[1..].join(" ");
+            let typed = plugin_ui::split_line(command, &line);
+            print_shown(plugin_host::run_command(
+                cfg, &registry, &plugin, &name, &typed, None,
+            )?)
+        }
+        Some("panel") => {
+            let ident = cfg
+                .positional
+                .first()
+                .ok_or("plugins panel requires PLUGIN:PANEL")?;
+            let (plugin, panel) = ident
+                .split_once(':')
+                .ok_or("name a panel as PLUGIN:PANEL")?;
+            let identity = identity::load(cfg)?;
+            registry.access_check(cfg, &identity, plugin)?;
+            print_shown(plugin_host::load_panel(
+                cfg, &registry, plugin, panel, None,
+            )?)
+        }
         Some(other) => Err(format!("unknown plugins subcommand '{other}'")),
+    }
+}
+
+fn print_shown(shown: plugin_host::Shown) -> JResult<()> {
+    match (shown.status, shown.rendered) {
+        ("ok", Some(rendered)) => {
+            println!("{}", plugin_ui::plain(&rendered));
+            Ok(())
+        }
+        ("ok", None) => Ok(()),
+        (_, _) => Err(shown
+            .message
+            .unwrap_or_else(|| format!("the plugin call finished with {}", shown.status))),
+    }
+}
+
+fn plugin_access_change(
+    cfg: &Config,
+    registry: &plugins::PluginRegistry,
+    id: &str,
+    action: &str,
+    who: Option<plugin_access::Who>,
+) -> JResult<()> {
+    if !registry.plugins.contains_key(id) {
+        return Err(format!("'{id}' is not installed"));
+    }
+    let change = plugin_access::Change::parse(action, who)?;
+    let identity = identity::load(cfg)?;
+    let admin = plugin_install::PluginAdmin::new(cfg, &identity);
+    let rule = admin.set_access(id, &change)?;
+    print_json(&json!({"id": id, "summary": rule.summary(), "rule": rule}))
+}
+
+/// `jani plugins install ID [DIGEST]`. Without the digest it only shows what the
+/// plugin is and asks for it; the digest is how you confirm you installed what you read.
+fn plugin_install_command(cfg: &Config) -> JResult<()> {
+    let id = cfg
+        .positional
+        .first()
+        .ok_or("plugins install requires a plugin id")?;
+    match cfg.positional.get(1) {
+        Some(digest) => {
+            let identity = identity::load(cfg)?;
+            print_json(&plugin_install::install(
+                cfg,
+                &plugin_install::PluginAdmin::new(cfg, &identity),
+                id,
+                digest,
+            )?)
+        }
+        None => {
+            let listing = plugin_install::list(cfg)?;
+            let view = plugin_install::listing_json(cfg, &listing);
+            let entry = view["entries"]
+                .as_array()
+                .and_then(|entries| entries.iter().find(|e| e["id"] == json!(id)))
+                .ok_or_else(|| format!("the catalog has no plugin '{id}'"))?;
+            print_json(entry)?;
+            Err(format!(
+                "Review what it asks for above, then confirm with: jani plugins install {id} {}",
+                entry["digest"].as_str().unwrap_or("DIGEST")
+            ))
+        }
     }
 }
 
