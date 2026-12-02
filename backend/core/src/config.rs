@@ -192,6 +192,8 @@ pub struct Config {
     pub repeat: usize,
     pub only: Option<String>,
     pub write_paths: Vec<PathBuf>,
+    /// Diagnostic-only provenance of startup scopes; never used to authorize writes.
+    pub write_path_origins: Vec<(PathBuf, &'static str)>,
     pub exec_programs: Vec<String>,
     pub mode: RuntimeMode,
     pub tenant: String,
@@ -643,6 +645,7 @@ impl Config {
             repeat: 1,
             only: None,
             write_paths: Vec::new(),
+            write_path_origins: Vec::new(),
             exec_programs: Vec::new(),
             mode: RuntimeMode::LocalUnmanaged,
             tenant: defaults::TENANT.into(),
@@ -817,6 +820,16 @@ impl Config {
         Self::parse_args(&mut cfg, args)?;
         cfg.settings_path = loaded.as_ref().map(|(path, _)| path.clone());
         Self::finalize(&mut cfg)?;
+        if !cfg.allow_write
+            && cfg
+                .permissions
+                .as_ref()
+                .is_some_and(PermissionPolicy::requests_write)
+        {
+            cfg.settings_warnings.push(
+                "settings Write/Edit allow or ask rules and acceptEdits cannot enable editing; restart Jani with --allow-write and --write-path DIR (or JANI_WRITE_PATHS); settings and policy may still restrict writes".into(),
+            );
+        }
         if !cfg.revoked_keys.is_empty() {
             let roots = [
                 &cfg.identity_keys,
@@ -1047,7 +1060,13 @@ impl Config {
         cfg.provider_class = env_nonempty(crate::env::PROVIDER_CLASS)
             .unwrap_or_else(|| defaults::PROVIDER_CLASS.into());
         if let Some(paths) = env_nonempty(crate::env::WRITE_PATHS) {
-            cfg.write_paths = paths.split(',').map(PathBuf::from).collect();
+            cfg.write_paths = split_list(&paths).into_iter().map(PathBuf::from).collect();
+            cfg.write_path_origins.extend(
+                cfg.write_paths
+                    .iter()
+                    .cloned()
+                    .map(|p| (p, crate::env::WRITE_PATHS)),
+            );
         }
         if let Some(programs) = env_nonempty(crate::env::EXEC_PROGRAMS) {
             cfg.exec_programs = split_list(&programs);
@@ -1311,9 +1330,11 @@ impl Config {
                     cfg.positional.extend(args[i + 1..].iter().cloned());
                     break;
                 }
-                "--write-path" => cfg
-                    .write_paths
-                    .push(PathBuf::from(take_value(args, &mut i, a)?)),
+                "--write-path" => {
+                    let path = PathBuf::from(take_value(args, &mut i, a)?);
+                    cfg.write_path_origins.push((path.clone(), "--write-path"));
+                    cfg.write_paths.push(path);
+                }
                 "--exec-program" => cfg.exec_programs.push(take_value(args, &mut i, a)?),
                 "--action" => cfg.action = Some(take_value(args, &mut i, a)?),
                 "--resource" => cfg.resource = Some(take_value(args, &mut i, a)?),
@@ -1367,6 +1388,20 @@ impl Config {
             return Err(format!("unknown command: {}", cfg.positional[0]));
         }
         Ok(())
+    }
+
+    pub const WRITE_DISABLED_MESSAGE: &'static str =
+        "file editing is not enabled; restart Jani with --allow-write and --write-path DIR (or JANI_WRITE_PATHS); settings and policy may still restrict writes";
+
+    pub fn write_scope_denial(&self, path: &str) -> String {
+        let scopes = self
+            .write_paths
+            .iter()
+            .map(|p| format!("{p:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let scopes = if scopes.is_empty() { "none" } else { &scopes };
+        format!("resource is outside the operator-approved write scope (--write-path): {path:?}; configured scopes: {scopes}; choose a path within scope or ask the operator to restart Jani with an explicit grant")
     }
 
     fn finalize(cfg: &mut Config) -> JResult<()> {

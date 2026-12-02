@@ -1921,11 +1921,32 @@ mod tests {
             )
         };
         assert_eq!(result.status, "denied");
-        assert!(result
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("operator-approved write scope"));
+        let error = result.error.as_deref().unwrap();
+        assert!(error.contains("operator-approved write scope"));
+        assert!(error.contains("configured scopes: \"src\""));
+        assert!(error.contains("restart Jani"));
+        assert!(!env.dir.join("tests/escape.rs").exists());
+        cleanup(env);
+    }
+
+    #[test]
+    fn operator_write_disabled_explains_startup_grant() {
+        let mut env = TestEnv::new(None, &EffectiveLimits::default(), false);
+        env.cfg.allow_write = false;
+        let result = env.broker().invoke(
+            "inv-disabled",
+            "write",
+            &json!({"path": "src/one.txt", "content": "changed"}),
+        );
+        assert_eq!(result.status, "denied");
+        let error = result.error.as_deref().unwrap();
+        assert!(error.contains("restart Jani"));
+        assert!(error.contains("--allow-write"));
+        assert!(error.contains("--write-path"));
+        assert_eq!(
+            fs::read_to_string(env.dir.join("src/one.txt")).unwrap(),
+            "hello\n"
+        );
         cleanup(env);
     }
 

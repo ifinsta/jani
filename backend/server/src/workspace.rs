@@ -134,7 +134,7 @@ impl<'a> Workspace<'a> {
 
     pub fn write(&self, name: &str, text: &str) -> JResult<String> {
         if !self.cfg.allow_write {
-            return Err("file editing disabled; use --allow-write".into());
+            return Err(crate::config::Config::WRITE_DISABLED_MESSAGE.into());
         }
         if text.len() as u64 > MAX_FILE_BYTES {
             return Err("write exceeds 180 KB limit".into());
@@ -146,7 +146,7 @@ impl<'a> Workspace<'a> {
             .iter()
             .any(|scope| rel.starts_with(scope))
         {
-            return Err(format!("file outside allowed --write-path scope: {name}"));
+            return Err(self.cfg.write_scope_denial(name));
         }
         let target = self.target(name, false)?;
         let parent = target.parent().ok_or("invalid file path")?;
@@ -272,11 +272,28 @@ mod tests {
     }
 
     #[test]
+    fn disabled_write_explains_required_startup_grant() {
+        let root = temp_root();
+        let mut cfg = test_config(root.clone());
+        cfg.allow_write = false;
+        let ws = Workspace { cfg: &cfg };
+        let error = ws.write("src/lib.rs", "x").unwrap_err();
+        assert!(error.contains("restart Jani"));
+        assert!(error.contains("--allow-write"));
+        assert!(error.contains("--write-path"));
+        assert!(!root.join("src/lib.rs").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn write_outside_scope_is_refused() {
         let root = temp_root();
         let cfg = test_config(root.clone());
         let ws = Workspace { cfg: &cfg };
-        assert!(ws.write("tests/escape.rs", "x").is_err());
+        let error = ws.write("tests/escape.rs", "x").unwrap_err();
+        assert!(error.contains("tests/escape.rs"));
+        assert!(error.contains("configured scopes: \"src\""));
+        assert!(error.contains("restart Jani"));
         assert!(ws.write("src/../escape.rs", "x").is_err());
         fs::remove_dir_all(&root).unwrap();
     }

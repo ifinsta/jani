@@ -122,6 +122,16 @@ impl Policy {
         self.mode
     }
 
+    /// Settings that express intent to permit or approve edits, not deny-only rules.
+    pub fn requests_write(&self) -> bool {
+        self.mode == Mode::AcceptEdits
+            || self
+                .allow
+                .iter()
+                .chain(&self.ask)
+                .any(|r| r.category == Category::Write)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.allow.is_empty() && self.ask.is_empty() && self.deny.is_empty()
     }
@@ -847,6 +857,16 @@ mod tests {
         assert!(Policy::compile(Mode::Default, &["Read(/etc/passwd)".into()], &[], &[]).is_err());
         assert!(Policy::compile(Mode::Default, &["Read(./../outside)".into()], &[], &[]).is_err());
         assert!(Policy::compile(Mode::Default, &["Bash()".into()], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn write_intent_distinguishes_settings_from_denials() {
+        assert!(policy(Mode::AcceptEdits, &[], &[], &[]).requests_write());
+        assert!(policy(Mode::Default, &["Write(./src/**)"], &[], &[]).requests_write());
+        assert!(policy(Mode::Default, &[], &["Edit(./src/**)"], &[]).requests_write());
+        assert!(!policy(Mode::Default, &[], &[], &["Write(./src/**)"]).requests_write());
+        assert!(!policy(Mode::Default, &["Read(./src/**)"], &[], &[]).requests_write());
+        assert!(!policy(Mode::Plan, &[], &[], &[]).requests_write());
     }
 
     #[test]
