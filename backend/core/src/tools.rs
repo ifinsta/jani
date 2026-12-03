@@ -75,6 +75,8 @@ pub enum Tool {
     Ask,
     Checklist,
     Plugin,
+    /// Offered only when the run may send images.
+    ViewImage,
     /// Offered only when the operator named hosts with `--allow-fetch`.
     Fetch,
     /// A tool of a configured MCP server. Its wire names are the server's
@@ -96,6 +98,7 @@ impl Tool {
         Self::Ask,
         Self::Checklist,
         Self::Plugin,
+        Self::ViewImage,
         Self::Fetch,
     ];
 
@@ -114,6 +117,7 @@ impl Tool {
             Self::Checklist => "checklist",
             Self::Plugin => "plugin",
             Self::Fetch => "fetch",
+            Self::ViewImage => "view_image",
             Self::Mcp => "mcp",
         }
     }

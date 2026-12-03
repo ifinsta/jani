@@ -63,6 +63,8 @@ pub mod reason {
     pub const FETCH_REFUSED: &str = "fetch_refused";
     /// A URL that would have carried a secret out.
     pub const FETCH_URL_SECRET: &str = "fetch_url_contains_secret";
+    /// An image asked for where none may be sent.
+    pub const IMAGES_NOT_AVAILABLE: &str = "images_not_available";
     pub const MCP_SERVER_STARTED: &str = "mcp_server_started";
     pub const MCP_SERVER_UNAVAILABLE: &str = "mcp_server_unavailable";
     pub const OPERATOR_UNDO: &str = "operator_undo";

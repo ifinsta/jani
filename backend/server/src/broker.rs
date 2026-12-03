@@ -397,6 +397,12 @@ impl<'a> Broker<'a> {
                 risk: RiskTier::R0,
                 resource: canonical_resource("repo", get_str(args, "path")?)?,
             }),
+            Tool::ViewImage => Ok(Call {
+                action: Cow::Borrowed(action::REPO_READ),
+                effect: Effect::Read,
+                risk: RiskTier::R0,
+                resource: canonical_resource("repo", get_str(args, "path")?)?,
+            }),
             Tool::Search => {
                 get_str(args, "pattern")?;
                 let directory = args.get("directory").and_then(Value::as_str).unwrap_or(".");
@@ -625,7 +631,7 @@ impl<'a> Broker<'a> {
         args: &'v Value,
     ) -> Result<Option<PermissionRequest<'v>>, String> {
         match tool {
-            Tool::Read => Ok(Some(PermissionRequest::Read {
+            Tool::Read | Tool::ViewImage => Ok(Some(PermissionRequest::Read {
                 path: get_str(args, "path")?,
                 directory: false,
             })),
@@ -1326,6 +1332,15 @@ impl<'a> Broker<'a> {
                     format!("invalid tool arguments: {error}"),
                 );
             }
+        }
+        if tool == Tool::ViewImage && (self.cfg.governed() || self.cfg.vision == Some(false)) {
+            return self.reject(
+                invocation_id,
+                action::REPO_READ,
+                "repo:image".into(),
+                reason::IMAGES_NOT_AVAILABLE,
+                "this run does not send images".into(),
+            );
         }
         if tool == Tool::Fetch {
             if let Err((code, why)) = self.refused_fetch(args) {
@@ -2225,6 +2240,16 @@ impl<'a> Broker<'a> {
     ) -> Result<(Value, Option<crate::types::SandboxReceipt>, Option<String>), String> {
         let workspace = Workspace { cfg: self.cfg };
         match tool {
+            Tool::ViewImage => {
+                let path = canonical_path(get_str(args, "path")?)?;
+                let bytes = workspace.read_bytes(&path, crate::images::MAX_IMAGE_BYTES)?;
+                let image = crate::images::keep(&self.cfg.state_dir, &path, &bytes)?;
+                Ok((
+                    json!({"image": image, "note": "The image follows in the next message"}),
+                    None,
+                    None,
+                ))
+            }
             Tool::Fetch => {
                 let target = crate::fetch::check_url(&self.cfg.allow_fetch, get_str(args, "url")?)?;
                 let from = target.resource();

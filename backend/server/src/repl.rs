@@ -25,7 +25,7 @@ pub(crate) struct Command {
     pub aliases: &'static [&'static str],
 }
 
-pub(crate) static COMMANDS: [Command; 14] = [
+pub(crate) static COMMANDS: [Command; 15] = [
     Command {
         name: "help",
         usage: "",
@@ -94,6 +94,13 @@ pub(crate) static COMMANDS: [Command; 14] = [
         usage: "ID",
         summary: "Attach an approval a verified approver already decided",
         requires_argument: true,
+        aliases: &[],
+    },
+    Command {
+        name: "image",
+        usage: "[FILE|clear]",
+        summary: "Send a picture with your next prompt, or list what is waiting",
+        requires_argument: false,
         aliases: &[],
     },
     Command {
@@ -296,6 +303,7 @@ pub(crate) fn execute_command(
         }
         "plugin" => agent.plugin_command(argument)?,
         "skills" => catalog.listing(),
+        "image" => agent.images(argument)?,
         "undo" => agent
             .undo((!argument.is_empty()).then_some(argument))?
             .summary(),

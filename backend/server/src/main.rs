@@ -20,6 +20,7 @@ mod fetch;
 mod gateway;
 mod goal;
 mod http;
+mod images;
 mod insight;
 mod instructions;
 mod interrupted;

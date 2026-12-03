@@ -118,6 +118,8 @@ pub struct ModelGateway<'a> {
     governance: &'a Governance,
     authority: jani_core::authority::AuthorityWindow,
     prompt_tokens: std::sync::atomic::AtomicU64,
+    /// Where kept images are, when this run may send them.
+    images: Option<std::path::PathBuf>,
 }
 
 fn provider_from_base(base: &str) -> String {
@@ -221,6 +223,7 @@ impl<'a> ModelGateway<'a> {
             governance,
             authority,
             prompt_tokens: Default::default(),
+            images: (!cfg.governed() && cfg.vision != Some(false)).then(|| cfg.state_dir.clone()),
         })
     }
 
@@ -337,6 +340,7 @@ impl<'a> ModelGateway<'a> {
             return Err("MODEL_CANCELLED".into());
         }
         let (redacted, envelopes) = self.governance.prepare_model_request(messages)?;
+        let redacted = crate::images::expand(messages, redacted, self.images.as_deref());
         for route in &self.routes {
             self.governance
                 .authorize_model_egress(&envelopes, &route.sink)?;
@@ -393,6 +397,7 @@ impl<'a> ModelGateway<'a> {
             return Err("MODEL_CANCELLED".into());
         }
         let (redacted, envelopes) = self.governance.prepare_model_request(messages)?;
+        let redacted = crate::images::expand(messages, redacted, self.images.as_deref());
         for route in &self.routes {
             self.governance
                 .authorize_model_egress(&envelopes, &route.sink)?;

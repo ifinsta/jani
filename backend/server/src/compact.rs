@@ -27,6 +27,7 @@ pub fn size(message: &Value) -> usize {
     serde_json::to_string(message)
         .map(|text| text.len())
         .unwrap_or(0)
+        + crate::images::count(message) * crate::images::WEIGHT
 }
 
 pub fn total(messages: &[Value]) -> usize {

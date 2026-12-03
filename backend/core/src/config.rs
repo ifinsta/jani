@@ -201,6 +201,11 @@ pub struct Config {
     /// `--allow-fetch` and `JANI_ALLOW_FETCH`: the web hosts the agent may fetch
     /// from. Empty means no fetch tool.
     pub allow_fetch: Vec<crate::web::AllowedHost>,
+    /// `--image`: pictures sent with the first prompt.
+    pub images: Vec<PathBuf>,
+    /// `--vision`, `--no-vision` or `JANI_VISION`. Unset: images the operator
+    /// attaches are sent, and the agent may then open others.
+    pub vision: Option<bool>,
     pub root: PathBuf,
     pub allow_write: bool,
     pub allow_exec: bool,
@@ -316,6 +321,9 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> JResult<String> {
         .cloned()
         .ok_or_else(|| format!("{flag} requires a value"))
 }
+
+/// Images one prompt may carry.
+pub const MAX_ATTACHED_IMAGES: usize = 8;
 
 fn split_list(value: &str) -> Vec<String> {
     value
@@ -446,6 +454,11 @@ OPTIONS:
   --mcp-config FILE       MCP servers to use, from a file outside the worktree (default
                           mcp.json beside the user settings; JANI_MCP_CONFIG)
   --no-mcp-servers        Start no MCP server
+  --image FILE            run, repl: send this PNG, JPEG, GIF or WEBP with the first
+                          prompt (repeatable; /image adds more in a session)
+  --vision / --no-vision  The model takes images, so the agent may open them with
+                          view_image; or send none at all ({e_vision}=on|off). Images
+                          are not available to governed runs
   --allow-fetch HOST      Let the agent fetch web pages from HOST (repeatable): docs.rs,
                           *.example.com or localhost:3000; HTTPS only except the local
                           machine (JANI_ALLOW_FETCH). Settings files cannot add hosts
@@ -556,6 +569,7 @@ verified backend is selected and attested.
         e_max_output_tokens = env::MAX_OUTPUT_TOKENS,
         e_write_paths = env::WRITE_PATHS,
         e_permission_mode = env::PERMISSION_MODE,
+        e_vision = env::VISION,
         e_exec_programs = env::EXEC_PROGRAMS,
         e_skill_dirs = env::SKILL_DIRS,
         e_mode = env::MODE,
@@ -696,6 +710,8 @@ impl Config {
             mcp_disabled: false,
             mcp_servers: Vec::new(),
             allow_fetch: Vec::new(),
+            images: Vec::new(),
+            vision: None,
             root: root.clone(),
             allow_write: false,
             allow_exec: false,
@@ -1042,6 +1058,25 @@ impl Config {
         Ok(None)
     }
 
+    /// Data governance cannot inspect a picture, so governed runs take none.
+    fn check_images(cfg: &Config) -> JResult<()> {
+        if !cfg.images.is_empty() {
+            if !matches!(cfg.command.as_str(), "run" | "repl") {
+                return Err("--image goes with run or repl".into());
+            }
+            if cfg.vision == Some(false) {
+                return Err("--image cannot be used when images are turned off".into());
+            }
+            if cfg.images.len() > MAX_ATTACHED_IMAGES {
+                return Err(format!("at most {MAX_ATTACHED_IMAGES} --image files"));
+            }
+        }
+        if cfg.governed() && (!cfg.images.is_empty() || cfg.vision == Some(true)) {
+            return Err("IMAGES_NOT_AVAILABLE_UNDER_GOVERNANCE: data governance cannot inspect pictures, so enterprise and signed runs send none".into());
+        }
+        Ok(())
+    }
+
     /// Load the MCP server list for the commands that run an agent. The default
     /// file sits beside the user settings; a run under signed authority uses
     /// only a file named explicitly, and enterprise and restricted MCP runs use
@@ -1177,6 +1212,13 @@ impl Config {
             .unwrap_or_default();
         cfg.identity_path = env_nonempty(crate::env::IDENTITY).map(PathBuf::from);
         cfg.mcp_config = env_nonempty(crate::env::MCP_CONFIG).map(PathBuf::from);
+        if let Some(value) = env_nonempty(crate::env::VISION) {
+            cfg.vision = Some(match value.to_ascii_lowercase().as_str() {
+                "on" | "1" | "true" => true,
+                "off" | "0" | "false" => false,
+                _ => return Err(format!("{} must be on or off", crate::env::VISION)),
+            });
+        }
         if let Some(hosts) = env_nonempty(crate::env::ALLOW_FETCH) {
             for host in split_list(&hosts) {
                 cfg.allow_fetch.push(crate::web::AllowedHost::parse(&host)?);
@@ -1475,6 +1517,9 @@ impl Config {
                     cfg.mcp_config = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
                 "--no-mcp-servers" => cfg.mcp_disabled = true,
+                "--image" => cfg.images.push(PathBuf::from(take_value(args, &mut i, a)?)),
+                "--vision" => cfg.vision = Some(true),
+                "--no-vision" => cfg.vision = Some(false),
                 "--allow-fetch" => {
                     let host = take_value(args, &mut i, a)?;
                     cfg.allow_fetch.push(crate::web::AllowedHost::parse(&host)?);
@@ -1793,6 +1838,7 @@ impl Config {
                 crate::web::MAX_ALLOWED_HOSTS
             ));
         }
+        Self::check_images(cfg)?;
         Self::resolve_mcp_servers(cfg, Self::user_settings_path())?;
         Self::resolve_permission_mode(cfg)?;
         if cfg.allow_write && cfg.write_paths.is_empty() {
@@ -2188,6 +2234,35 @@ mod tests {
             );
         }
         assert!(parse_args(&["repl", "--allow-fetch"]).is_err());
+    }
+
+    #[test]
+    fn images_are_for_ungoverned_runs_and_sessions() {
+        let cfg = parse_args(&["run", "look", "--image", "a.png", "--image", "b.png"]).unwrap();
+        assert_eq!(cfg.images.len(), 2);
+        assert_eq!(cfg.vision, None);
+        assert_eq!(
+            parse_args(&["repl", "--vision"]).unwrap().vision,
+            Some(true)
+        );
+        assert_eq!(
+            parse_args(&["repl", "--no-vision"]).unwrap().vision,
+            Some(false)
+        );
+        for bad in [
+            &["doctor", "--image", "a.png"][..],
+            &["repl", "--image"],
+            &["repl", "--image", "a.png", "--no-vision"],
+            &["repl", "--image", "a.png", "--policy", "p.json"],
+            &["repl", "--vision", "--identity", "id.json"],
+        ] {
+            assert!(parse_args(bad).is_err(), "{bad:?}");
+        }
+        let mut many = vec!["repl"];
+        for _ in 0..=MAX_ATTACHED_IMAGES {
+            many.extend(["--image", "a.png"]);
+        }
+        assert!(parse_args(&many).is_err());
     }
 
     #[test]

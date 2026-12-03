@@ -433,7 +433,7 @@ impl<'a> Workspace<'a> {
         Ok(found)
     }
 
-    fn read_bytes(&self, name: &str, limit: u64) -> JResult<Vec<u8>> {
+    pub fn read_bytes(&self, name: &str, limit: u64) -> JResult<Vec<u8>> {
         let target = self.target(name, true)?;
         let info = fs::metadata(&target).map_err(|e| e.to_string())?;
         if info.len() > limit {
