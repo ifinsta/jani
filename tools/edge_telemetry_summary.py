@@ -2,6 +2,10 @@
 """Read an explicitly supplied local Edge summary, not an authorization token."""
 import argparse
 import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import re
 import sys
 
@@ -42,16 +46,43 @@ def decode(raw, tenant, device, stream, epoch):
         raise ValueError("summary_counts")
     return data
 
+def inspect_local(executable, database, tenant, device, stream, epoch):
+    """Run a trusted, operator-selected local Edge inspector; no agent invocation.
+    This does not confer authority or verify portable signatures.
+    """
+    if not all(identifier(v) for v in (tenant, device, stream)) or not positive(epoch):
+        raise ValueError("expected_scope")
+    exe,db=Path(executable),Path(database)
+    for path in (exe,db):
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("local_path")
+        if os.name=="posix" and path.stat().st_mode & 0o022:
+            raise ValueError("local_path_permissions")
+    if os.name=="posix" and not exe.stat().st_mode & 0o111:
+        raise ValueError("inspector_not_executable")
+    with tempfile.TemporaryFile() as out:
+        subprocess.run([str(exe),str(db),tenant,device,stream,str(epoch)],
+                       stdout=out,stderr=subprocess.DEVNULL,check=True,timeout=15)
+        out.seek(0)
+        return decode(out.read(MAX_BYTES+1),tenant,device,stream,epoch)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tenant")
     parser.add_argument("device")
     parser.add_argument("stream")
     parser.add_argument("epoch", type=int)
+    parser.add_argument("--inspect", help="trusted absolute Edge inspector executable")
+    parser.add_argument("--db", help="local native Edge database")
     args = parser.parse_args()
     try:
-        data = decode(sys.stdin.buffer.read(MAX_BYTES + 1), args.tenant, args.device, args.stream, args.epoch)
-    except (ValueError, TypeError, UnicodeError, RecursionError):
+        if bool(args.inspect)!=bool(args.db):
+            raise ValueError("inspect_pair")
+        if args.inspect:
+            data=inspect_local(args.inspect,args.db,args.tenant,args.device,args.stream,args.epoch)
+        else:
+            data = decode(sys.stdin.buffer.read(MAX_BYTES + 1), args.tenant, args.device, args.stream, args.epoch)
+    except (ValueError, TypeError, UnicodeError, RecursionError, OSError, subprocess.SubprocessError):
         print("Edge telemetry summary rejected", file=sys.stderr)
         return 1
     # No policy, execution, remediation, gateway or credential side effect.

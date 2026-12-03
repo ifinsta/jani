@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 
 from edge_telemetry_summary import decode
@@ -31,6 +32,20 @@ class SummaryTests(unittest.TestCase):
         for payload in [raw.encode(), b" " * 8193, b"{}"]:
             with self.assertRaises(ValueError):
                 decode(payload, "tenant", "device", "metrics", 1)
+    def test_inspector_rejects_unpaired_and_relative_path(self):
+        cmd=[sys.executable,str(ROOT/"edge_telemetry_summary.py"),"tenant","device","metrics","1"]
+        for args in [["--inspect","relative"],["--db","relative"],["--inspect","relative","--db","relative"]]:
+            r=subprocess.run(cmd+args,capture_output=True,timeout=5)
+            self.assertNotEqual(r.returncode,0)
+            self.assertFalse(r.stdout)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            db=root/"db";db.write_bytes(b"not a database")
+            bad=root/"absent"
+            r=subprocess.run(cmd+["--inspect",str(bad),"--db",str(db)],capture_output=True,timeout=5)
+            self.assertNotEqual(r.returncode,0)
+            self.assertFalse(r.stdout)
+
     def test_cli(self):
         cmd = [sys.executable, str(ROOT / "edge_telemetry_summary.py"), "tenant", "device", "metrics", "1"]
         good = subprocess.run(cmd, input=json.dumps(GOOD).encode(), capture_output=True)
