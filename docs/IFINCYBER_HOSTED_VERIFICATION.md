@@ -2,7 +2,7 @@
 
 **Release verdict: BLOCK.** Hosted Rust compilation and regression tests now pass; real Accounts authentication, runtime containment and independent assurance are not established.
 
-- Tested clean Jani commit: `54b32fa5841e863a1a2be888bfcaa59da4e5d164`.
+- Tested clean Jani commit: `c4674c95562d0087aa269f1fd90799eee19f02f1`.
 - SIWI revision: `996f0d74c19199c3ab5c705a7b3189c647a7f802`. A build-only subset of 26 source, manifest and embedded asset files was transferred from the authorized connector, each checked against its Git blob hash. No SIWI code is included in this evidence report.
 - Runpod disposable Secure Cloud CPU, 4 vCPU, 8 GB, rust:bookworm; Rust stable 1.100.1. No application ports requested. No real account credentials, production service or public probing.
 - Gateway manifest now declares Rust 1.95 minimum to align with the native toolchain; the actual verification used 1.100.1, not 1.95.

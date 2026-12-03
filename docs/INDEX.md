@@ -46,8 +46,8 @@ The documents below define Jani's implemented boundaries and forward-looking con
 
 ## Sentinel security and monitoring compliance
 
-- [Historical protocol (Git history only)](https://github.com/ifinsta/jani/blob/bd8d973eb6aeae25765d0db7c6cc11575a7bddfc/protocol/jsmt/v1/SPEC.md)
-- [Historical JSMT/1 reference and integration evidence](https://github.com/ifinsta/jani/blob/bd8d973eb6aeae25765d0db7c6cc11575a7bddfc/protocol/jsmt/v1/README.md)
+- [Historical protocol (Git history only)](https://github.com/ifinsta/jani/blob/48aa48c584dfeeb3d0661164dda9beac8f7a2b3c/protocol/jsmt/v1/SPEC.md)
+- [Historical JSMT/1 reference and integration evidence](https://github.com/ifinsta/jani/blob/48aa48c584dfeeb3d0661164dda9beac8f7a2b3c/protocol/jsmt/v1/README.md)
 
 - [Sentinel client and host monitoring contract](SENTINEL_CONTRACT.md)
 - [Sentinel secure transport and service readiness gates](SENTINEL_RELEASE_GATES.md)

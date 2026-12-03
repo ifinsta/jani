@@ -30,7 +30,7 @@ Sentinel proposes one consent-based, low-overhead, independently restartable pro
 
 ## Protected transmission and proprietary implementation
 
-The historical **JSMT/1 protocol specification and its former Python interoperability reference were published openly** under [JSMT/1](https://github.com/ifinsta/jani/blob/bd8d973eb6aeae25765d0db7c6cc11575a7bddfc/protocol/jsmt/v1/README.md) and the repository's MIT license. Future implementation may have independently licensed proprietary components, but publication does not revoke existing open-source rights. Obscurity is not a cryptographic control. Transport must enforce TLS 1.3, verified server identity, authenticated registered client devices, fail-closed protocol downgrade and tenant/device authorization, authenticated ACK and bounded replay protection. Internal onward hops must protect data in transit too.
+The historical **JSMT/1 protocol specification and its former Python interoperability reference were published openly** under [JSMT/1](https://github.com/ifinsta/jani/blob/48aa48c584dfeeb3d0661164dda9beac8f7a2b3c/protocol/jsmt/v1/README.md) and the repository's MIT license. Future implementation may have independently licensed proprietary components, but publication does not revoke existing open-source rights. Obscurity is not a cryptographic control. Transport must enforce TLS 1.3, verified server identity, authenticated registered client devices, fail-closed protocol downgrade and tenant/device authorization, authenticated ACK and bounded replay protection. Internal onward hops must protect data in transit too.
 
 No default shell access or general remote command execution is permitted. A future local enforcer requires signed specific host policy, independent authorization, time-limited permissions, safe rollback and break-glass before customer deployment.
 
@@ -48,4 +48,4 @@ No public claims of intrusion prevention, all-services coverage, production-cert
 
 See [Sentinel security and service acceptance gates](SENTINEL_RELEASE_GATES.md).
 
-Jani main no longer builds a separate collector, gateway, or legacy protocol implementation. These security obligations now apply to Edge-backed telemetry and independent Jani governance; no gate is waived by source retirement. Historical implementation: https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c.
+Jani main no longer builds a separate collector, gateway, or legacy protocol implementation. These security obligations now apply to Edge-backed telemetry and independent Jani governance; no gate is waived by source retirement. Historical implementation: https://github.com/ifinsta/jani/tree/efccf3fe55472171e9e9d4b47e6d79ac9d6d775e.

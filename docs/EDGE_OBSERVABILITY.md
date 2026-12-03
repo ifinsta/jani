@@ -1,6 +1,6 @@
 # Edge application observability
 
-Native local consumption is the only supported Jani-main telemetry integration. See the [historical implementation](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c) for audit and controlled migration only. No production activation or remote execution grant.
+Native local consumption is the only supported Jani-main telemetry integration. See the [historical implementation](https://github.com/ifinsta/jani/tree/efccf3fe55472171e9e9d4b47e6d79ac9d6d775e) for audit and controlled migration only. No production activation or remote execution grant.
 
 ## Replacement candidate — local summary consumption
 

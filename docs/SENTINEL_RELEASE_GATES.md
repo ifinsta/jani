@@ -14,7 +14,7 @@ tests: []
 
 # Sentinel security and service acceptance gates
 
-**Mandatory planned compliance contract, not an implemented release certificate.** The open-source JSMT/1 Python reference is published at [the protocol directory](https://github.com/ifinsta/jani/blob/bd8d973eb6aeae25765d0db7c6cc11575a7bddfc/protocol/jsmt/v1/README.md), but passing its tests is not a Rust or production certification. Jani must reject attempts to label experimental host monitoring or intrusion protection as production ready without independently observed runtime evidence.
+**Mandatory planned compliance contract, not an implemented release certificate.** The open-source JSMT/1 Python reference is published at [the protocol directory](https://github.com/ifinsta/jani/blob/48aa48c584dfeeb3d0661164dda9beac8f7a2b3c/protocol/jsmt/v1/README.md), but passing its tests is not a Rust or production certification. Jani must reject attempts to label experimental host monitoring or intrusion protection as production ready without independently observed runtime evidence.
 
 ## Threat and safety gates
 
@@ -59,4 +59,4 @@ unverified as a compiled end-to-end system until a real Rust toolchain and
 assigned CI runner exercise the native suite. Refer to
 [Sentinel operations](SENTINEL_OPERATIONS.md) for remaining gates.
 
-Jani main no longer builds a separate collector, gateway, or legacy protocol implementation. These security obligations now apply to Edge-backed telemetry and independent Jani governance; no gate is waived by source retirement. Historical implementation: https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c.
+Jani main no longer builds a separate collector, gateway, or legacy protocol implementation. These security obligations now apply to Edge-backed telemetry and independent Jani governance; no gate is waived by source retirement. Historical implementation: https://github.com/ifinsta/jani/tree/efccf3fe55472171e9e9d4b47e6d79ac9d6d775e.

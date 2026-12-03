@@ -16,7 +16,7 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 
 **Self-improvement experiments (limited):** [Jani Lab](docs/LAB.md) exposes evidence-linked hypotheses and comparison of independent signed test receipts. It cannot execute trials, sign evidence, approve patches or deploy. The feature is advisory and not production-certified.
 
-**Telemetry:** Edge is the operational telemetry owner. Jani consumes scoped observations through [Edge integration](docs/EDGE_OBSERVABILITY.md). The historical [JSMT/1 specification](https://github.com/ifinsta/jani/blob/bd8d973eb6aeae25765d0db7c6cc11575a7bddfc/protocol/jsmt/v1/SPEC.md) is accessible only in immutable Git history; the old probe and gateway are no longer built or supported from main. Production migration remains independently gated.
+**Telemetry:** Edge is the operational telemetry owner. Jani consumes scoped observations through [Edge integration](docs/EDGE_OBSERVABILITY.md). The historical [JSMT/1 specification](https://github.com/ifinsta/jani/blob/48aa48c584dfeeb3d0661164dda9beac8f7a2b3c/protocol/jsmt/v1/SPEC.md) is accessible only in immutable Git history; the old probe and gateway are no longer built or supported from main. Production migration remains independently gated.
 
 ## Choose your path
 

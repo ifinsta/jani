@@ -1,7 +1,7 @@
 # Proposal 06 implementation tracker — asynchronous runtime
 
 Status: partial implementation; not production certified.
-Source baseline: d7ad8274381c71dfc47fb9dbfa31456f7edb3603 (proposal 06).
+Source baseline: 76686a410d546d37206e4c4e0eb1bfe565ed4a79 (proposal 06).
 Verification: Linux, Runpod CPU environment (4 vCPU / 16 GiB), Rust 1.95.0 pinned toolchain.
 
 ## Increment 01 — asynchronous transport and ingress
@@ -45,7 +45,7 @@ No phase is marked complete solely because the existing suite passes. Existing s
 
 ## Increment 02 — asynchronous agent orchestration and session ownership
 
-Baseline: 4dde4fd5dab60373d8743712a4ef7b7a38980353.
+Baseline: 7d6a00053363994b5b46814444890acad6f7abe4.
 
 The server now uses one asynchronous agent turn loop for streaming and non-streaming execution. The governed model gateway directly awaits the existing asynchronous provider transport and preserves egress authorization, output redaction, authority checks, and durable usage accounting. CLI/TUI callers retain a synchronous compatibility boundary. The local workspace uses a bounded Tokio mailbox and supervised session actor, rather than a dedicated session thread.
 
@@ -66,7 +66,7 @@ Increment 02 final verification (Linux, pinned Rust 1.95.0, 4 vCPU / 16 GiB):
 
 ## Increment 03 — bounded asynchronous storage and effect admission
 
-Baseline: cf9e069250dd86fc1f4c2c579c60bf863f1cfdc8.
+Baseline: 6bb65f91f2313a9a5fba71e0ef9f33bf44cf8605.
 
 - Agent checkpoint persistence, epoch reads and step records now use an asynchronous task-store adapter with owned data, a bounded blocking-worker pool and an awaited result. Existing SQLite remains the authoritative local store; this is not a native async database driver. Storage permits remain owned by the worker even if the waiter is dropped. A synchronous connection guard is used only inside the legacy broker's scoped blocking section.
 - Configure the storage pool using `JANI_STORAGE_WORKERS` (1–128, default 16). The separate tool admission pool uses `JANI_TOOL_WORKERS` (1–128, default 8). Both reject invalid configuration on initialization. Tool admission awaits capacity without blocking the executor, preserves semaphore ordering, and checks cancellation and authority expiry while waiting and on admission.
@@ -78,7 +78,7 @@ Verification: Runpod Linux CPU environment (4 vCPU / 8 GiB), pinned Rust 1.95.0.
 
 ## Increment 04 — governed provider routing and capacity
 
-Baseline: 5349a41ff2f12459126cec64f7c143de25ffd40f.
+Baseline: 2d2549086d5d323338bbfad0f3e901b944da392c.
 
 The existing trusted model settings profiles are the source of provider configurations. The new runtime provider registry shares bounded admission capacity and health across turns within a process, keyed by endpoint authority and a non-exported credential digest. It is limited to 256 entries. The per-endpoint/credential concurrency limit defaults to 8 and is configured by JANI_PROVIDER_CONCURRENCY (1–128). Admission checks cancellation and authority while waiting. Health tracks successful and failed model invocations, rate-limit responses, last observed duration, active capacity and cooldown. The local authenticated workspace overview exposes the initially configured provider's aggregate health; it does not expose credentials or claim fleet-wide telemetry.
 
@@ -97,7 +97,7 @@ Verification: Linux Runpod CPU pod (4 vCPU / 8 GiB), pinned Rust toolchain. Fina
 
 ## Increment 05 — scoped signed MCP capability catalogue
 
-Baseline: f29d4404b2ab14984a21be11bc1b710363d40c63.
+Baseline: 70ab5eccb4745e5f476091057d485219db19fbaf.
 
 - Added reusable `jani_mcp::discover` and the `jani mcp discover` CLI command. Discovery derives capabilities dynamically from verified signed contracts and task-specific delegations, not an ifinsta-specific list or an untrusted model response.
 - Catalogue entries contain operation, source tool, read/prepare mode, narrowed input schema, exact permitted resources, classification ceilings and contract version digest. Filters intersect required roles, entitlements, delegated operations and resources with local policy, source classification floor and current human identity. User-commit operations are never exposed; object-level enum schemas are conservatively omitted. A catalogue is a candidate list, not an execution grant.
@@ -109,7 +109,7 @@ Verification: Linux Runpod CPU pod (4 vCPU / 8 GiB). Full locked workspace/all-t
 
 ## Increment 06 — remote availability intersection for governed MCP
 
-Baseline: 7247c860a94284ec799b9876f0646668a1febb02.
+Baseline: 5e431493472208d6a4b03165ed38ca2aeb6f6507.
 
 Added `jani mcp discover-live` to the existing constrained, stateless HTTPS MCP interoperability profile. The command first runs the offline signed catalogue checks. If no capability is permitted, it returns an empty catalogue without opening the token file or contacting the server. Otherwise it requires organizational permission for `mcp.tools.list` on `mcp:<server-id>:catalogue`, a private owned bearer-token file, live verified authority, and a durable audit intent before network access. The source endpoint comes solely from the verified signed contract.
 
@@ -121,7 +121,7 @@ Verification: Linux Runpod CPU pod (4 vCPU / 8 GiB). Final locked workspace/all-
 
 ## Increment 07A — restricted public read-only MCP gateway
 
-Baseline: 3c76baf7ce0f2dacfc3058a95cb99f929c8da5f9.
+Baseline: 56f00dfdbc1e531f1594db7224d64858b9eefa08.
 
 Added `jani_mcp::discover_public_read_agent` and explicit operator-facing `jani mcp discover-agent`, `discover-agent-live` and `call-agent` commands. The profile requires signed PUBLIC request and response ceilings, read mode, current delegation and identity, organizational policy and an explicitly PUBLIC source classification floor. Live discovery intersects the permitted catalogue with remote availability using the existing bounded transport; an empty catalogue never sends credentials. Invocation independently checks both signed object version pins, exact arguments, policy, classification and response attestation before disclosure. Existing general MCP commands retain their semantics. This profile is not a model sandbox or proof of prior live availability. Do not expose general CLI or shell access to the model.
 
@@ -129,7 +129,7 @@ Verification: Runpod Linux CPU (4 vCPU / 8 GiB), pinned Rust. Locked workspace/a
 
 ## Increment 07B — opt-in model-facing public MCP execution
 
-Baseline: b26d7fc47295666630dd04476021e6ece33f5f26.
+Baseline: 684d72b9bfee712e722538093222612ae3fc1cf8.
 
 Added the explicit `jani run --mcp-agent-only` profile for fresh local-mode runs with signed human identity, organization policy, MCP contract and delegation, and an explicit task. No local filesystem, shell or plugin tools are registered. The live signed public catalogue is transformed into at most 64 deterministic contract-bound model function definitions with scoped schemas and public-classification checks. Unknown names and out-of-scope arguments are rejected without local broker fallback. Each call uses in-memory arguments, pins both signed digests and retains gateway authorization, receipt verification and replay fencing. Discovery and calls reserve durable tool budget and use bounded admission. Cooperative asynchronous network dispatch checks task epoch, cancellation, authority and deadline at boundaries and periodically during transport. Catalogue expiry is checked during the reasoning loop. Existing operator CLI and ordinary agent behavior remain available.
 
@@ -137,7 +137,7 @@ Verification: Linux Runpod CPU (2 vCPU / 4 GiB), pinned Rust, debug symbols disa
 
 ## Increment 07C.1 — bounded parallel MCP reads and recovery fences
 
-Baseline: d0ad22a2ec750b636e759487892cf667500bbdae.
+Baseline: 0be4ed113962eb0c327f117830cf98502d46f866.
 
 Implemented batches of at most 32 uniquely identified model tool calls. The durable budget ledger reserves each entire batch atomically. Valid public reads run in waves of at most four distinct exact resources under the existing global admission semaphore; identical resources are serialized. Result order follows model call order even if transport replies arrive out of order. Invalid or unregistered operations are denied without local broker fallback. The existing signed gateway, receipt verification and invocation replay fence still apply. Task epoch, cancellation, deadline and authority are checked at scheduling and transport boundaries. Batch admission and completion counts/digests are persisted without raw arguments in step evidence.
 
@@ -147,7 +147,7 @@ Verification: Linux Runpod CPU (2 vCPU / 4 GiB), pinned Rust, debug symbols disa
 
 ## Increment 07C.2 — bounded dependency-aware public read execution
 
-Baseline: d2e8d1030b5c61386f49850de0825287d632b3b7.
+Baseline: fb7082001c064c17d5f756264b01504ee3274a42.
 
 Added local model-facing `mcp_read_plan` orchestration only for a nonempty verified live public catalogue. Each plan contains 1–32 uniquely identified fixed-argument registered read nodes and explicit dependency IDs. The full graph is structurally and schema validated before atomic per-node budget admission; unknown tools, recursive plans, cycles (including disconnected components), malformed dependencies, duplicate IDs and mixed plan/ordinary batches fail closed. The scheduler repeatedly selects ready nodes in bounded waves of up to four distinct exact resources. Dependencies must verify successfully before descendants execute. Denied/uncertain prerequisites cause transitive skips; unrelated branches continue. The same governance gateway, global admission, epoch/authority/deadline checks, receipt verification and replay fencing apply. Results retain input order; oversized verified payloads are omitted with digests. Persisted batch evidence includes counts and node-index statuses without raw arguments or result payloads.
 
@@ -157,7 +157,7 @@ Scope: explicit DAGs with static arguments only, bounded waves rather than a wor
 
 ## Increment 07C.3 — bounded asynchronous MCP policy/storage boundaries
 
-Baseline: 4b5d35dd29cdb9a03c823e7b8291e9db7896688a.
+Baseline: ed674a93b93db5cf3d06b3c30ac8cb1f983a7510.
 
 Split gateway execution into synchronous preparation on a bounded worker, cooperative async transport, and synchronous verification/finalization on a bounded worker. The shared storage lane (`JANI_STORAGE_WORKERS`, 1–128, default 16) now handles signed identity/contract/policy loading, credential file reads, authorization, replay reservation, audit writes, authority/kill checks and receipt/ledger finalization. No invocation database connection crosses a network await. Recheck task epoch, cancellation, deadline and authority at admission, after worker completion, between discovery pages and while waiting for transport, and before returning verified output. Cancelled waiters cannot undo durable reservation or release the worker's permit before the underlying work exits. Ordinary operator CLI remains a synchronous compatibility entry point. Model budget refresh/usage and MCP batch reservations also execute on the bounded worker lane, reopening independent budget lock handles and reloading under lock.
 
@@ -167,7 +167,7 @@ Scope: this completes the MCP blocking-I/O boundary migration and model budget I
 
 ## Increment 07C.4A — restricted-session safe checkpoint recovery
 
-Baseline: 39e42cce4145b8e11d12f1bc4311ec0c4df38199.
+Baseline: 205bee097f7056c56b06dc26debaa6a84380a7dc.
 
 Added SQLite recovery states (safe, pending, blocked), atomic complete conversation checkpoints, and a restricted-only resume claim that increments the task epoch. The recovery binding covers the verified identity scope and expiry, signed policy content, contract/delegation digests, trust and revocation configuration, mode, agent and purpose. Every actual MCP discovery/invocation checks the session binding. A batch is marked pending before dispatch; only a complete verified batch with a complete conversation can restore a safe boundary. Denied/uncertain outcomes permanently block resume; legacy checkpoints cannot be upgraded implicitly. Ordinary resume is still forbidden. `jani mcp recovery-status --task TASK` inspects scoped metadata without invoking the model; `jani resume --task TASK --mcp-agent-only` revalidates the original authorization and discovers capabilities again. The existing budget and invocation ledgers survive restart; no uncertain source invocation is automatically repeated.
 
@@ -177,7 +177,7 @@ Scope: recovery from complete safe boundaries, with explicit operator/supervisor
 
 ## Increment 07C.4B.1 — bounded local autonomous restart supervisor
 
-Baseline: bd1d3ce483a09b2ab58e2cdd9fda89b80ba94520.
+Baseline: b0154ef113331a563717922d0e01286038d906e5.
 
 Opt-in Linux foreground supervision of restricted run/resume launches only the current executable without a shell. Private task-scoped supervisor and worker locks exclude overlapping local CLI workers. Parent-death signaling terminates the live child if the supervisor dies. Selected fatal crash signals qualify for restart; ordinary failures and intentional termination signals do not. Signed authority and original binding are rechecked; durable restart reservations require the exact crashed epoch and a complete safe checkpoint. Replacement workers claim the expected epoch. Three lifetime reservations per task and bounded backoff prevent endless retries. Recovery-status exposes counters and advisory availability. Pending and blocked batches remain fenced.
 
@@ -187,7 +187,7 @@ Remaining: partial graph resumption, remote outcome reconciliation, supervisor s
 
 ## Increment 07C.4B.2 — durable dependency-graph node recovery
 
-Baseline: 67933784ef991278669fdb8b392dd914c70d56d9.
+Baseline: bcf04e127588a0b20023b9533fb79f28db2ddef8.
 
 Restricted read plans now persist the exact public plan, digest and complete pre-call conversation together with the pending marker, after full graph-budget reservation. An epoch/digest/index-fenced node journal commits each start before invocation and each verified/denied/skipped outcome individually. An atomic restricted recovery claim increments the epoch and converts interrupted started nodes to uncertain. The scheduler reuses bounded verified historical results without transport, refuses uncertain replay, skips failed prerequisites transitively and runs only never-started eligible nodes under the original signed authority and freshly discovered catalogue. No second reservation for the stored graph; rediscovery still consumes its normal budget. Final graph outcomes and matching conversation are committed atomically. Generic checkpoints cannot overwrite an active graph. Recovery-status exposes ordered node states. A partial recovered graph pauses with observed evidence rather than asking the model to replan uncertain operations. Pending ordinary batches and previously blocked tasks remain fenced.
 
@@ -197,7 +197,7 @@ Scope: explicit bounded public read graphs under unchanged signed authority. No 
 
 ## Increment 07C.5A — operator-pinned enterprise MCP work contracts
 
-Baseline: 5d3fe8de19dd94f3faf6ec307906305b8700b59b.
+Baseline: 760c01147697674fe7e9d4497cfae439e46e3d38.
 
 Restricted enterprise run/resume now accepts a typed work contract only with an explicit operator-supplied canonical digest. Exact tenant, human principal, task, workspace, purpose, public-only read scope and bounded budgets are required. Work capability ceilings intersect signed source contracts, delegations and organization policy at discovery and invocation. Approval-required decisions remain denied. The work digest is included in recovery binding, and the pin is checked again at live gateway boundaries. Existing policy/contract budget intersection remains in force.
 
@@ -209,7 +209,7 @@ Scope: the work contract is a pinned operator restriction, not a separately sign
 
 ## Increment 07C.5B.1 — manager-signed MCP assignment admission and revocation
 
-Baseline: f58b413494ed535fe4d2afff2e94bb1ddaeb7987.
+Baseline: a1cadaba2ad6bd8bd15d2f0adfa1a11901d13719.
 
 Added an opt-in detached Ed25519 manager authorization envelope for enterprise restricted read assignments, with separate signing domain and trust roots. The envelope binds tenant, initiating human, task, canonical workspace, purpose, agent, typed work-contract digest, signed policy digest, signed MCP contract and delegation digests, exact initial prompt digest, manager label, nonce and bounded expiry. The maximum 900-second assignment lifetime is further constrained by identity, policy and delegation expiries. Manager keys cannot reuse the other configured authority or verifier key material. The signed assignment is an additional ceiling, not a source permission or approval override.
 
@@ -222,7 +222,7 @@ Scope: local protected state and operator-provisioned manager roots, opt-in sign
 
 ## Increment 07C.5B.2A — independent completion certification
 
-Baseline: fa0e993d83440a63f39b2869206c382a38dbf622.
+Baseline: 594a0d8fd71f7be4291221d4d1c228e9e9d897cb.
 
 Manager-signed assignments now require independently provisioned verifier roots, pinned in the recovery binding and separated from manager, identity, policy and source trust domains. Passing source acceptance freezes the redacted candidate at awaiting_certification, rather than completing it or returning a model success claim. Ordinary checkpoint/resume paths cannot overwrite the frozen candidate or complete an assigned task. The certification-context command independently revalidates signed receipt evidence and exposes an exact context binding task, tenant, assignment, authority binding, epoch, checkpoint and receipt/acceptance digests. An external verifier signs that context in a separate Ed25519 domain. The certify command repeats evidence verification, checks signer separation, lifetime and revocation, and atomically stores the certificate and marks the task completed. Identical replay is idempotent within valid authority, replacement is denied.
 
@@ -232,7 +232,7 @@ Scope: independent certification of retained source-signed synthetic receipt evi
 
 ## Increment 07C.5B.2B — exact manager read approval consumption
 
-Baseline: 816ba19225167f45799516ca0fc616689ed2e5f2.
+Baseline: 0df805e4f59d7bc715bd11ba0b1f74dd190149e4.
 
 Added domain-separated manager-signed public read approvals bound to the exact assignment, tenant, task, action, resource, request and arguments digests, and policy approval class. Only RequireApproval for an otherwise authorized public read qualifies; explicit denial and non-read operations remain fenced. Offline approval-context and bounded signed approval files support operator pre-authorization. The invocation ledger consumes the tenant-scoped nonce and reserves the logical invocation atomically before transport. Expiry is checked through response release; uncertain execution never refunds approvals. Historical acceptance independently re-verifies the retained approval and includes its digest in completion evidence.
 
@@ -242,7 +242,7 @@ Scope: pre-authorized read-only operations with protected local state. No intera
 
 ## Increment 07C.5B.3 — local enterprise assignment dispatch
 
-Baseline: 319628d7b1421cc5592042d0d54635e14e2ee71b.
+Baseline: b983083a7e08ff6578654b5957d16b8934c71c6e.
 
 Added a durable source-only dispatch queue alongside existing repository delivery. Operator-owned private launch profiles are pinned by exact bytes, signed assignment digest and authority binding. Enqueue is idempotent and task/profile/nonce collisions are rejected. Queue claim generations are transactionally fenced; direct restricted admission/resume and ordinary delivery cannot take over a queued assignment. Linux process locks and parent-death signals protect local controller/supervisor/worker ownership. Workers revalidate signed scope before launch, use the existing bounded crash supervisor and resume only recoverable running checkpoints. At most four queue claim generations; terminal or uncertain work is not blindly retried. Revocation remains authoritative. Only a durable completed checkpoint with an independent certificate permits queue completion. Added enqueue, once, watch and status commands; watch polls every 500 ms while idle, with bounded scans and multiple local controllers supported. The queue retains only identifiers and digests, not profile arguments, credentials or model output.
 
@@ -252,7 +252,7 @@ Scope: Linux single-host polling-based dispatch with trusted operator profiles a
 
 ## Increment 07C.6A — restricted public-read multi-source federation
 
-Baseline: 4f6d48bfd50e54e9bb0d34b94d56f365cc4ebd52.
+Baseline: 8db6c02fab13b2d412ca803ebb2a2e36893e702c.
 
 Implemented operator-pinned private federation manifests (2–4 independently signed sources, maximum 64 combined tools). Separate source IDs, endpoints, audiences, credential files/values and signing domains; verified source contracts, delegations and revocation checks before transport. All-member binding and earliest expiry fence recovery. Per-source immutable routing configs and source-qualified resource scheduling support a shared dependency graph (32 nodes, four-wide waves); discovery budget charges each member. Each remote response remains subject to the individual gateway's receipt and classification verification, with server attribution added after verification. Source-qualified invocation keys preserve replay protection; standalone remote commands cannot take over an admitted restricted task.
 
@@ -262,7 +262,7 @@ Scope: restricted public-read sessions without enterprise work contracts or mana
 
 ## Increments 07C.6B–D — federated enterprise contract, approval, certification and dispatch
 
-Baseline: e87ab919156008f6beae904200f80a64e999e031.
+Baseline: dfd0eaab0f8dca1bf219c6913c0ccff9ae7c9b00.
 
 6B: enterprise work contracts now admit exact source-qualified capabilities across the verified federation, rejecting unknown sources and out-of-scope operations. Source-local admission still enforces the relevant signed delegation and organizational policy. Shared task budgets, deadlines and recovery are preserved. Verified work records use the aggregate recovery binding; acceptance routes each record to its signed source, re-authorizes it and validates the retained receipt and approval. All required acceptance checks must pass. 6C: the original manager grant context binds domain-separated contract/delegation set digests, including the exact manifest pin and ordered signed-object digests. Federation-verify exposes these pins; the original source-specific approval format is retained, with approval-context accepting SOURCE_ID OPERATION RESOURCE. Independent completion certification binds the frozen task, full authority and aggregate verified evidence. Manager/verifier and all source trust domains remain separate. 6D: the existing local queue and crash supervisor admit and launch federated profiles without duplicating dispatch machinery; completion requires the retained certificate, and unsupported model claims pause. Existing single-source profile remains compatible. Offline federation verification, recovery, acceptance and certification are audited.
 
@@ -274,7 +274,7 @@ Final lint: full Clippy with warnings denied passed; formatting, documentation, 
 
 ## Increment 07C.7 — controlled HTTPS production integration release gate
 
-Baseline: 2ac4885abd54078f5ac4340163c46c77ffcbe42f.
+Baseline: 129dd7a00170ad3c8c49fa5ce681b361e0f34866.
 
 Federation supports optional source-specific exact-byte-pinned private CA roots; public root trust is disabled when a private root is selected, and certificate/hostname verification remains mandatory. Real Linux CLI integration uses two independently configured loopback TLS servers, separate credentials and source receipt signers. Each source validates the actual request's signed delegation, contract and request digest and generates a fresh receipt after authorization. The actual queue executes the approved graph, retains both receipts and the independent certificate, and reconciles to completed. Negative cases exercise changed CA bytes, valid pins for a wrong root, swapped bearer values, signed payload tampering, unapproved remote catalogue entries, premature certification and real dispatcher death during an in-flight HTTPS call. Recovered epoch 2 pauses and never repeats the interrupted source call.
 

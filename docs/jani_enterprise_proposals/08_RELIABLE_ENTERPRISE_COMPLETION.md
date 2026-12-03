@@ -1,7 +1,7 @@
 # 08 — Reliable enterprise completion and release qualification
 
 Status: PROPOSED; no implementation or certification is asserted by this document.
-Source baseline: `1f4e7c52d80562271363b62bb32cc868c6774991` (main, 2026-12-01).
+Source baseline: `529277549153f537cee7e1e5a0527ce92ea052ac` (main, 2026-12-01).
 Supersedes no existing security boundary. Complements [07 — Enterprise consolidation](07_ENTERPRISE_CONSOLIDATION.md).
 
 ## Outcome

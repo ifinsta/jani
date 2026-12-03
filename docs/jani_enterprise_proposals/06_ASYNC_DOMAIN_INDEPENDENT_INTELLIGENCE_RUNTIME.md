@@ -3,7 +3,7 @@
 - Status: PROPOSED; no implementation or production certification implied.
 - Date: 2026-11-30
 - Target: ifinsta/jani, main
-- Jani inspected baseline: a31fe60ffc07c1e93ef4aa867f44d311232d05df
+- Jani inspected baseline: c1b0eafb45e0e64b094e05219cc62d298296b5ec
 - ifinsta inspected baseline: ec6f9fccb00b8f39206408dcf1614bb034139cc8
 - Dependencies: proposals 01–05; their sandbox, governance and plugin safety constraints remain normative.
 

@@ -22,9 +22,11 @@ This page records what changed and what it means for compatibility. It is a deve
 
 ## Release status
 
+Commit IDs in the documentation are the ones on `main` since its history was rewritten on 2026-12-03. Release manifests and validation records keep the original IDs; [commit-id-map.tsv](docs/commit-id-map.tsv) pairs them.
+
 - **No Git tags exist.** The workspace version in `Cargo.toml` is `0.1.2`.
-- `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
-- This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
+- `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `da7fb07` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
+- This page describes commit `da7fb07` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
 ## Unreleased: goals and following the work
 
@@ -156,7 +158,7 @@ This page records what changed and what it means for compatibility. It is a deve
 - The system prompt now says to work toward a deliverable, not a number of calls.
 - Mirror still reports `step_budget_exhausted` for checkpointed runs.
 
-## Short tool names and rendered hash-led tables — `c2b8b60`
+## Short tool names and rendered hash-led tables — `da7fb07`
 
 - The model-facing workspace tools are now `list`, `read`, `write` and `command` (previously `workspace_list`, `workspace_read`, `workspace_write` and `workspace_command`); `skill_read` and `native_tool` keep their names. The transcript shows the short names. Journals are unaffected because they record actions such as `repo.read`, and project permission rules still map through `Read`, `Write` and `Bash`; the broker rejects the old names as unknown.
 - Markdown tables whose first column header is `#` now render as tables. The heading parser previously claimed the line before the table parser saw it, so a table with a row-number column was emitted as raw pipe text. The real-console probe now streams a table with a `#` header and asserts the rendered header and row.
@@ -224,13 +226,13 @@ This page records what changed and what it means for compatibility. It is a deve
 - Added a root `releases/` channel with a versioned Windows binary, SHA-256 checksum and manifest, plus `install.ps1` for one-command, checksum-verifying installation and `tools/release.ps1` for packaging future releases.
 - The installer now asks before adding its install directory to the user `PATH`, defaults to no, never prompts in a non-interactive session, and accepts `-NoPath` to suppress the question or `-AddToPath` to add the entry without prompting.
 - `tools/release.ps1` now measures dirty state over tracked build inputs only, records commit, build time and dirty state per artifact, refuses to mix commits within a version, and requires `-Replace` to rebuild an existing target from a different commit.
-- Rebuilt the `v0.1.0` Windows artifact from clean build inputs at `c9e3f3b`, so its manifest records `"dirty": false`. The first local build had recorded `"dirty": true` while the release tooling was uncommitted.
-- Repackaged the typed `releases/agent/windows/v0.1.0/` artifact from commit `a4bc254` with clean build inputs (SHA-256 `14233b98…`, 9,552,384 bytes); the real-console probe passed twice against the identical bytes, command palette checks included. `install.ps1 -Type agent -NoPath` then installed and re-verified the same SHA-256 over the running session by renaming the image first, so the installed copy and the channel now agree; the open session keeps the previous code until it is restarted. The legacy `releases/v0.1.0/` alias remains the earlier `c9e3f3b` artifact.
+- Rebuilt the `v0.1.0` Windows artifact from clean build inputs at `bcf0c49`, so its manifest records `"dirty": false`. The first local build had recorded `"dirty": true` while the release tooling was uncommitted.
+- Repackaged the typed `releases/agent/windows/v0.1.0/` artifact from commit `643c732` with clean build inputs (SHA-256 `14233b98…`, 9,552,384 bytes); the real-console probe passed twice against the identical bytes, command palette checks included. `install.ps1 -Type agent -NoPath` then installed and re-verified the same SHA-256 over the running session by renaming the image first, so the installed copy and the channel now agree; the open session keeps the previous code until it is restarted. The legacy `releases/v0.1.0/` alias remains the earlier `bcf0c49` artifact.
 - Rewrote the root guides so each has one purpose: evaluation and quick start (README), evidence and gaps (VALIDATION), reporting and guarantees (SECURITY), the contribution gate (CONTRIBUTING) and this record.
 - Documented `--settings`, `--model-profile` and `JANI_SETTINGS` in the CLI and configuration references.
 - Corrected the contribution instructions to use `jani-claims sync` then `check`; `scan` only prints findings.
 
-## Model profiles and documentation contracts — `8bb3080`, `916b90f`
+## Model profiles and documentation contracts — `9b16033`, `4a94403`
 
 - Added `.jani/settings.json` with named model profiles, a default profile and a `maxSteps` limit. Precedence is CLI flag > environment > settings > built-in default.
 - Added `--settings FILE`, `--model-profile NAME` and the `JANI_SETTINGS` environment variable. Relative paths resolve against the worktree.
@@ -240,37 +242,37 @@ This page records what changed and what it means for compatibility. It is a deve
 
 **Compatibility:** the settings file is optional, so existing environment-only setups are unchanged. A profile that names `apiKeyEnv` will not fall back to `JANI_API_KEY` or `OPENAI_API_KEY`; this is intentional, to avoid sending one provider's key to another endpoint.
 
-## Twelve native tools — `ae5fcde`
+## Twelve native tools — `72e2e86`
 
 - Added Index, Context, Planner, Pruner, Checkpoint, Verifier, Impact, Scheduler, Workspace, Evidence, Optimizer and Simulator under `backend/native`.
 - Exposed them through `jani native TOOL OPERATION` and the governed `native_tool` broker function. They receive no additional permissions, and test execution still routes through the governed `workspace_command`.
 
-## Fault corpus and release gates — `aa13ef5`, `8582661`
+## Fault corpus and release gates — `de7df77`, `4e13098`
 
 - Added a deterministic 5,000,000-case fault-injection corpus covering 23 subsystem domains, 371 failure hooks, 32 mutation variants and 17 profiles, with sharded output, SHA-256 manifests and a coverage summary.
 - Added a readiness evaluator in `synthetic/readiness.py` and tightened release-acceptance evidence requirements.
 - CI generates and verifies small samples only. Generating a corpus is **not** execution evidence for Jani.
 
-## Documentation claims audit — `90194a2`
+## Documentation claims audit — `41ccaf2`
 
 - Added `tools/jani-claims` to check Markdown links, source references and explicit source-backed assertions, and to write discrepancies to `claims/`.
 - Added `scan`, `sync`, `check`, `strict` and `queue`. AI-submitted review candidates are never treated as verified facts.
 
 **Compatibility:** changing Markdown can make the claims register stale. Run `cargo run -p jani-claims -- sync` before `-- check`.
 
-## MCP governance — `79b3c5a`, `57f43db`, `fa9ef14`
+## MCP governance — `b66c94a`, `af300ef`, `1665049`
 
 - Added signed, fail-closed MCP delegation: verified initiator identity and task roles must match an approved server contract, and results require signed authorization and classification receipts.
 - Agent invocations of user-only commit tools are always blocked.
 - Rejected wildcard grants and unsafe signed endpoints.
 - Only the explicitly authorized `tools/call` transport is supported.
 
-## Mirror retrospective critique — `af74c7d`, `f475136`
+## Mirror retrospective critique — `c80d2ee`, `d79584c`
 
 - Added deterministic review of recorded runs, run comparison and evidence-linked improvement proposals that are saved only on request.
 - Added tenant boundaries and journal-tamper tests. Mirror does not execute or self-apply recommendations and has no model-client dependency.
 
-## Workspace, store and attention lifecycle — `c79729b`, `e36f9c9`, `ff4b75a`
+## Workspace, store and attention lifecycle — `9c9e707`, `d0b8cc1`, `ff4b75a`
 
 - Introduced the virtual Cargo workspace and a transactional attention store.
 - Added local `agent`, `alerts` and `wake` commands, delivery leases and replay-safe publish keys. Alerts never authorize or launch tools.
@@ -285,7 +287,7 @@ This page records what changed and what it means for compatibility. It is a deve
 
 - Added the first standalone skill-aware Rust coding agent with a bounded model/tool loop and scoped writes.
 - Added architecture, testing and validation documentation plus the MIT license.
-- `809c695` (`v0.1.2`) broadened hardening and tests across configuration, crypto, MCP, Mirror, native tools and attention, and added `Cargo.lock`; `e3d1f18` removed an archived synthetic data file. `70b2790` (`v0.1.1`) was a marker commit with no functional change.
+- `abf87d6` (`v0.1.2`) broadened hardening and tests across configuration, crypto, MCP, Mirror, native tools and attention, and added `Cargo.lock`; `cd2312f` removed an archived synthetic data file. `ec81829` (`v0.1.1`) was a marker commit with no functional change.
 
 ## Compatibility notes
 

@@ -4,7 +4,7 @@
 
 ## Changes
 
-- Jani test revision: `62d808557e50247f6998c0697a6cb1b19ecc3538`. The browser test checks the actual SIWI RFC 9470 `insufficient_user_authentication` challenge, ACR2, max age 300, WWW-Authenticate header, missing CSRF header denial, and renews passkey authentication before later privileged operations. A virtual authenticator is enrolled once per test page.
+- Jani test revision: `e0121d61de66678f99943394fd025aa162b9cd1c`. The browser test checks the actual SIWI RFC 9470 `insufficient_user_authentication` challenge, ACR2, max age 300, WWW-Authenticate header, missing CSRF header denial, and renews passkey authentication before later privileged operations. A virtual authenticator is enrolled once per test page.
 - Private SIWI workflow revision: `14ec9cbdcde3c4a40f6f240065ca54a59af46d85`. The workflow is triggered by a change to its own file on main or manual dispatch. Exact Jani and Accounts commits are required, and SIWI defaults to the workflow commit. The default Accounts pin is `c61c1632c1fd4297129fec88756327ce33a15e74`.
 - Workflow requires the Accounts repository secret before build, checks checkout revisions, uses locked Rust checks and strict Clippy, and runs the browser suite on a disposable runner with an explicit minimal environment and UID isolation. Checkout credentials are not persisted. Required TAP cases must report success without SKIP or TODO. Private TAP evidence is retained for 14 days when available.
 - The exact TAP matching expression was exercised locally with 40 synthetic assertions covering eight case names and pass, failure, skip, TODO, and absent outcomes. All 40 assertions passed. No actual browser tests were run in this session.

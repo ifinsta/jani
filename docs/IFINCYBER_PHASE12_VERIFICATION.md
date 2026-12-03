@@ -4,8 +4,8 @@
 
 ## Scope and provenance
 
-- Source reviewed and initially tested: `ebbbc8829dbd957b02615d7bba5d533dfe810b34` (main).
-- Native formatting and lint correction, retested: `cdfc47040ff99d9e7cc39fedc457c12b9d293b81` (tree `d42e628fd8133f089169212045382ef10fbfe234`). Clean checkout. This report is a documentation-only subsequent commit.
+- Source reviewed and initially tested: `b7297262ee7b5597cbf8bbdbfea9b0e25d2722d9` (main).
+- Native formatting and lint correction, retested: `0110b971c614f2b8cf663ea3386126946d7f32ac` (tree `d42e628fd8133f089169212045382ef10fbfe234`). Clean checkout. This report is a documentation-only subsequent commit.
 - ifincyber skill and assurance source: `3bef2ce5fba0a353cbaa030f9aff6add8a7d0809`. Six assurance, auditor, collector, package-init and assurance-test files were transferred using the authorized GitHub connector; each Git blob hash was checked before execution. No full ifincyber checkout.
 - Disposable Runpod Secure Cloud CPU pod (4 vCPU, 8 GB, rust:bookworm; no requested public ports). Rust 1.95.0, Python 3.11.2, OpenSSL 3.0.22. Pod stopped after verification. No production endpoints, real accounts, real financial operations or external service probes.
 - Debug artifact on corrected source: SHA-256 `8163c2cac8e44153836f4de4a9df2b13149780aa97497556631c1cba0e62cd9c`. Not a released image, protected-builder attestation or retained artifact.
@@ -35,7 +35,7 @@ Observed log SHA-256 identifiers (raw logs were not retained after the disposabl
 
 ## Adversarial inventory
 
-Earlier symbolic intake and approval case models contain 1,000 distinct rows each, seed 42. The archive digest is `ca183716b1f9aacd554eb916c2d1b3927008327e276702903128fb9b29ea77f8`. The intake and approval file digests were rechecked, matching the original summary. Reported pairwise model coverage is 251/251 and 295/295 respectively. These models target the earlier gateway review revision `86b1ddc3583ed05084cbfa90a5f918fa4f4fd7ff`; their semantics must be mapped to the new receipt-only and managed-mode routes before execution. 2,000 generated, 0 executed against the gateway, 0 observed runtime failures (no denominator for a failure rate). No higher-order interaction or mutation adequacy claim. Archive is not checked into this repository.
+Earlier symbolic intake and approval case models contain 1,000 distinct rows each, seed 42. The archive digest is `ca183716b1f9aacd554eb916c2d1b3927008327e276702903128fb9b29ea77f8`. The intake and approval file digests were rechecked, matching the original summary. Reported pairwise model coverage is 251/251 and 295/295 respectively. These models target the earlier gateway review revision `23b51fe467a623875d634e177c6dec11460ef8fb`; their semantics must be mapped to the new receipt-only and managed-mode routes before execution. 2,000 generated, 0 executed against the gateway, 0 observed runtime failures (no denominator for a failure rate). No higher-order interaction or mutation adequacy claim. Archive is not checked into this repository.
 
 ## Assurance decision
 
