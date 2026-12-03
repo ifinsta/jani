@@ -1,4 +1,4 @@
-name: Rust CI
+name: CI
 on:
   push:
   pull_request:
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  rust:
+  build-and-test:
     strategy:
       fail-fast: false
       matrix:

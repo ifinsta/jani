@@ -26,6 +26,11 @@ This page records what changed and what it means for compatibility. It is a deve
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
+## Unreleased: product wording
+
+- The help text, the agent's instructions and the package description no longer name the implementation language. The documentation still does.
+- The CI workflow is now called `CI` and its main job `build-and-test` (previously `Rust CI` and `rust`).
+
 ## Unreleased: plans, change previews and better following
 
 - **A plan you can watch.** A new `checklist` tool lets the agent record the steps it intends to take and how far it says it has got. The web workspace shows it as it changes; the terminal shows the step under way. It is read-level (`agent.checklist`). **Compatibility:** under a work contract or signed policy it is refused until listed, and each call counts against the tool-call budget.

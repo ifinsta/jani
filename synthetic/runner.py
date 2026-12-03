@@ -25,7 +25,7 @@ SUPPORTED = {
     ("cli", "missing_argument"): Probe(("plugins", "inspect"), 1, "stderr", b"plugins inspect requires a plugin id"),
     ("cli", "unexpected_subcommand"): Probe(("unsupported-command",), 1, "stderr", b"unknown command: unsupported-command"),
     ("cli", "unknown_mode"): Probe(("doctor", "--mode", "not-a-mode"), 1, "stderr", b"unknown mode: not-a-mode"),
-    ("cli", "help_requires_key"): Probe(("--help",), 0, "stdout", b"Rust-native, skill-aware AI coding agent"),
+    ("cli", "help_requires_key"): Probe(("--help",), 0, "stdout", b"skill-aware AI coding agent"),
 }
 INHERITED_ENV = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
 

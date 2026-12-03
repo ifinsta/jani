@@ -309,7 +309,7 @@ fn split_list(value: &str) -> Vec<String> {
 pub fn help() -> String {
     use crate::env;
     format!(
-        r#"Jani — Rust-native, skill-aware AI coding agent
+        r#"Jani — skill-aware AI coding agent
 
 USAGE:
   jani                              Interactive terminal (stdin must be a terminal)
@@ -360,8 +360,8 @@ USAGE:
   jani ui [--port N | --unix-socket PATH] [OPTIONS]  Local web workspace (loopback or owner-only socket, token required)
 
 Jani has no embedded coordination engine. It works directly in a Git
-worktree. Skills are advisory. Every tool call passes through a Rust
-policy enforcement point; enterprise mode is deny-first and fail-closed.
+worktree. Skills are advisory. Every tool call passes through a policy
+enforcement point; enterprise mode is deny-first and fail-closed.
 
 OPTIONS:
   --mode MODE             local-unmanaged (default) or enterprise
@@ -499,7 +499,7 @@ SETTINGS:
   reviewed file with --settings / {e_settings} to allow credential routing.
 
 Skills are advisory instructions, not an executable security policy.
-Tool flags are enforced in Rust. Execution is NOT an OS sandbox unless a
+Jani itself enforces tool flags. Execution is NOT an OS sandbox unless a
 verified backend is selected and attested.
 "#,
         api_base = defaults::API_BASE,

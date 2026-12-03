@@ -204,7 +204,7 @@ def run_trial(
             transcript = output.read().decode("utf-8", errors="replace")
         matches = RESULT.findall(transcript)
         if not matches:
-            raise TrialError("trusted runner could not find a complete Rust test summary")
+            raise TrialError("trusted runner could not find a complete cargo test summary")
         passed = sum(int(row[1]) for row in matches)
         failed = sum(int(row[2]) for row in matches)
         skipped = sum(int(row[3]) for row in matches)

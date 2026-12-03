@@ -1,6 +1,6 @@
 [package]
 name = "jani"
-description = "Rust-native, skill-aware coding agent with a governed execution runtime"
+description = "Skill-aware coding agent with a governed execution runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
