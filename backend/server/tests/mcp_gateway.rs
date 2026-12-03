@@ -976,6 +976,8 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         store.load("org-1", "task-1").unwrap().unwrap().status,
         "paused"
     );
+    // Release SQLite handles before later subprocesses and Windows cleanup.
+    drop(store);
     let result = scoped("verify", &provider.base, &digest).output().unwrap();
     assert!(!result.status.success());
     let evidence: Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -1273,6 +1275,7 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
         store.load("org-1", "task-1").unwrap().unwrap().status,
         "completed"
     );
+    drop(store);
 
     #[cfg(target_os = "linux")]
     {
