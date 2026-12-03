@@ -327,3 +327,82 @@ fn the_operator_can_undo_the_latest_turn_from_the_command_line() {
     assert!(journal.contains("operator_undo"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A process killed while a command is running leaves a task that can be
+/// resumed: what ran is known, nothing is run again, and the model is told.
+#[cfg(unix)]
+#[test]
+fn a_killed_run_resumes_without_replaying_anything() {
+    let dir = fixture();
+    let mut two_calls = write(0, "first.txt", "written before the crash\n");
+    let mut command = tool(
+        1,
+        "command",
+        json!({"argv": ["sleep", "20"], "timeout_secs": 60}),
+    )["choices"][0]["message"]["tool_calls"][0]
+        .clone();
+    command["id"] = json!("call-sleep");
+    let mut third =
+        write(2, "second.txt", "never reached\n")["choices"][0]["message"]["tool_calls"][0].clone();
+    third["id"] = json!("call-third");
+    let calls = two_calls["choices"][0]["message"]["tool_calls"]
+        .as_array_mut()
+        .unwrap();
+    calls.push(command);
+    calls.push(third);
+    let model = start(vec![two_calls, say("I checked; carrying on.")]);
+    let grants = ["--dangerously-bypass-permissions"];
+    let mut args = vec!["--print", "do the work", "--task", "task-crash"];
+    args.extend(grants);
+    let mut child = jani(&dir, &model, &args).spawn().unwrap();
+    let journal = dir.join(".jani/journal.jsonl");
+    let started = std::time::Instant::now();
+    loop {
+        let log = std::fs::read_to_string(&journal).unwrap_or_default();
+        if log.contains("command.exec") {
+            break;
+        }
+        if started.elapsed().as_secs() > 30 || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "the command never started: {log}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    // While it is alive nobody else may take it over.
+    let taken = run(&dir, &model, &["resume", "--task", "task-crash"]);
+    assert!(!taken.status.success());
+    assert!(String::from_utf8_lossy(&taken.stderr).contains("TASK_STILL_RUNNING"));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let hint = run(&dir, &model, &["resume"]);
+    assert!(String::from_utf8_lossy(&hint.stderr).contains("task-crash"));
+
+    let mut args = vec!["resume", "--task", "task-crash"];
+    args.extend(grants);
+    ok(&run(&dir, &model, &args));
+    let sent = requests(&model);
+    assert_eq!(sent.len(), 2);
+    let messages = sent[1]["messages"].as_array().unwrap();
+    let result = |id: &str| {
+        messages
+            .iter()
+            .find(|m| m["tool_call_id"] == id)
+            .unwrap_or_else(|| panic!("no result for {id}: {messages:?}"))["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(result("call-0").contains("\"status\":\"ok\""));
+    assert!(result("call-sleep").contains("outcome is unknown"));
+    assert!(result("call-third").contains("not run"));
+    assert!(sent[1].to_string().contains("Nothing has been run again"));
+    assert!(!dir.join("second.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

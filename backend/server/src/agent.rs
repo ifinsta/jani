@@ -597,6 +597,7 @@ impl Session {
             match start {
                 SessionStart::Fresh | SessionStart::Dispatch(_) => None,
                 SessionStart::Resume(_) | SessionStart::Recover => {
+                    crate::interrupted::require_dead(cfg, &tasks, &identity.tenant, &task_id)?;
                     tasks.claim_checkpoint(&identity.tenant, &task_id)?
                 }
             }
@@ -744,7 +745,11 @@ Discovered skill names: {skills}{memory}{instructions}"#,
             // A resumed conversation runs under the *fresh* system prompt, so a policy,
             // scope or note that changed since the checkpoint is the one it is told.
             Some(cp) if !cp.messages.is_empty() => {
+                let mid_turn = cp.status == "running";
                 let mut saved = cp.messages;
+                if !cfg.mcp_agent_only {
+                    crate::interrupted::close(&mut saved, mid_turn);
+                }
                 if saved[0]["role"] == "system" {
                     saved[0] = system;
                 } else {
@@ -1037,6 +1042,15 @@ Discovered skill names: {skills}{memory}{instructions}"#,
         // cannot retain a dangling tool call or an aborted user prompt.
         let checkpoint = self.messages.clone();
         let mut events = events;
+        let _running = if cfg.mcp_agent_only {
+            None
+        } else {
+            Some(crate::interrupted::lock(
+                cfg,
+                &self.identity.tenant,
+                &self.task_id,
+            )?)
+        };
         let result = self
             .run_turn_inner(cfg, catalog, prompt, announce, &mut events, cancelled)
             .await;
@@ -1430,6 +1444,13 @@ Discovered skill names: {skills}{memory}{instructions}"#,
             self.messages.push(assistant.clone());
             if !calls.is_empty() {
                 carried.clear();
+                // Saved before anything runs, so a process that dies now leaves
+                // a record of what it was about to do.
+                if self.mcp_binding.is_none() {
+                    tasks
+                        .checkpoint(self.durable_checkpoint(cfg, "running", Some(&run_id), None))
+                        .await?;
+                }
             }
             if calls.is_empty() {
                 let whole = format!(
@@ -1832,6 +1853,11 @@ Discovered skill names: {skills}{memory}{instructions}"#,
                         json!({"tool": name, "status": response["status"]}),
                     )
                     .await?;
+                if self.mcp_binding.is_none() {
+                    tasks
+                        .checkpoint(self.durable_checkpoint(cfg, "running", Some(&run_id), None))
+                        .await?;
+                }
             }
             let cp = self.durable_checkpoint(
                 cfg,
@@ -2212,12 +2238,12 @@ impl<'a> Agent<'a> {
         self.session.network.as_str()
     }
 
-    /// Bytes of conversation the model sees, and the most it may be.
     /// Put back the files changed by a turn of this task (default: the latest).
     pub fn undo(&mut self, run: Option<&str>) -> JResult<crate::undo::Report> {
         self.session.undo(self.cfg, run)
     }
 
+    /// Bytes of conversation the model sees, and the most it may be.
     pub fn history_use(&self) -> (usize, usize) {
         (
             message_bytes(&self.session.messages),

@@ -20,6 +20,7 @@ mod goal;
 mod http;
 mod insight;
 mod instructions;
+mod interrupted;
 mod lab;
 mod mcp;
 mod mcp_certification;
@@ -165,6 +166,7 @@ fn run() -> JResult<()> {
         "doctor" => doctor(&cfg, &catalog),
         "run" => {
             let prompt = cfg.prompt.as_ref().ok_or("no prompt supplied")?;
+            mention_interrupted(&cfg);
             let mut agent = agent::Agent::new(&cfg, &catalog)?;
             // With a person at the terminal, an unclassified command is put to them
             // (on stderr) instead of being refused; with none, it is refused.
@@ -179,7 +181,17 @@ fn run() -> JResult<()> {
                 .task_id
                 .clone()
                 .or_else(|| cfg.positional.first().cloned())
-                .ok_or("resume requires a task id (--task or positional)")?;
+                .ok_or_else(|| {
+                    let mut text = "resume requires a task id (--task or positional)".to_string();
+                    let found = interrupted_tasks(&cfg);
+                    if !found.is_empty() {
+                        text.push_str(&format!(
+                            "; interrupted in this worktree: {}",
+                            found.join(", ")
+                        ));
+                    }
+                    text
+                })?;
             let mut agent = agent::Agent::resume(&cfg, &catalog, &task_id)?;
             if consent::TerminalConsent::available() {
                 agent.set_consent(std::sync::Arc::new(consent::TerminalConsent));
@@ -198,7 +210,10 @@ fn run() -> JResult<()> {
             println!("{}", agent.run(prompt)?);
             Ok(())
         }
-        "repl" => repl::run(&cfg, &catalog),
+        "repl" => {
+            mention_interrupted(&cfg);
+            repl::run(&cfg, &catalog)
+        }
         "ui" => ui::command(&cfg, &catalog),
         "sandbox" => match cfg.sub.as_deref() {
             Some("doctor") | None => print_json(&sandbox::doctor()),
@@ -741,6 +756,19 @@ fn exec_command(cfg: &Config) -> JResult<()> {
             }))
         }
         Some(other) => Err(format!("unknown exec subcommand '{other}'")),
+    }
+}
+
+fn interrupted_tasks(cfg: &Config) -> Vec<String> {
+    identity::load(cfg)
+        .map(|identity| interrupted::list(cfg, &identity.tenant))
+        .unwrap_or_default()
+}
+
+/// Say that a task was cut short, so it is not silently left behind.
+fn mention_interrupted(cfg: &Config) {
+    if let Some(task) = interrupted_tasks(cfg).first() {
+        eprintln!("jani: task {task} in this worktree was interrupted; `jani resume --task {task}` continues it");
     }
 }
 

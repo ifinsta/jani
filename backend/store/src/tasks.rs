@@ -1371,6 +1371,24 @@ impl TaskStore {
         Ok(Some(checkpoint))
     }
 
+    /// Tasks of this tenant and worktree whose last checkpoint was taken in the
+    /// middle of a turn, newest first. A live process leaves the same mark, so
+    /// callers check that nothing holds the task before calling it interrupted.
+    pub fn mid_turn(&self, tenant: &str, workspace: &str) -> Result<Vec<String>, String> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT task_id FROM task_sessions
+                 WHERE tenant=?1 AND workspace=?2 AND status='running'
+                 ORDER BY updated_at DESC LIMIT 20",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map(params![tenant, workspace], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     pub fn load(&self, tenant: &str, task_id: &str) -> Result<Option<TaskCheckpoint>, String> {
         Self::load_checkpoint(&self.conn, tenant, task_id)
     }
