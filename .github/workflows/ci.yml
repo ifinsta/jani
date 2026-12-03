@@ -79,7 +79,7 @@ jobs:
           cargo run -p jani-claims -- sync
           git diff -- claims/index.json claims/OPEN.md
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --all-targets
+      - run: cargo test --workspace --all-targets --no-fail-fast
       - name: Exercise cold state backup and restore with Jani
         env:
           JANI_RECOVERY_DRILL_BIN: target/debug/jani${{ runner.os == 'Windows' && '.exe' || '' }}
