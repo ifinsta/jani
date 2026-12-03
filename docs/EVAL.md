@@ -69,12 +69,12 @@ The eval uses `--exec smart` unless you pass another mode. With no sandbox, buil
 | `many-modules` | fix sixteen modules in one long turn |
 | `wide-rename` | rename a function and 24 callers |
 
-Run it the same way, with `--max-steps` raised for the long cases:
+Run it the same way:
 
 ```
 jani eval validate eval/stress
 jani eval run eval/stress --repeat 3 --out results/stress \
-    --exec smart --sandbox auto --max-steps 60 --model MODEL
+    --exec smart --sandbox auto --model MODEL
 ```
 
 ## What this has and has not shown
