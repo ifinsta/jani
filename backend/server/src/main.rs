@@ -15,6 +15,7 @@ mod exec;
 mod execpolicy;
 mod feedback;
 mod gateway;
+mod goal;
 mod http;
 mod insight;
 mod lab;

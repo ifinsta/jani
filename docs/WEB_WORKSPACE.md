@@ -43,7 +43,7 @@ A sidebar (New, Search, Today, Work, Tasks, Approvals, More, recent tasks and yo
 
 ## Following the work
 
-The Work page does not list calls. Each turn is shown as a line of thought: your request, the thoughts the model shared on the way, each finished step with what it found, the step under way, and where it landed.
+The Work page does not list calls. Each turn is shown as a line of thought: your request, the reasoning the provider sends, each finished step with what it found, the step under way, and where it landed. What the model says on the way is shown as ordinary text, and the work before it folds into one line. While work runs, the headline is the plan step under way, with the current action and its own running time below; the tab title says when Jani is working or needs you.
 
 - **What a point says.** A read names the file, its length and what it defines or covers. A listing says how many files and folders and of what kind. A search says how many matches in how many files. A command says whether it passed. A failed step stays on the line, in words, with its reason.
 - **Progress.** The panel lists each request with its state in words. The one under way shows its latest steps, what is happening now and a running timer. Selecting a request scrolls to it and opens it. **Used in this session** lists the files read or changed and the commands run; selecting one opens its point.
@@ -52,6 +52,13 @@ The Work page does not list calls. Each turn is shown as a line of thought: your
 - **Explore.** Spreads one turn out as connected points you can pan, zoom and select. A selected point opens into its parts. Arrow keys move along the line, Escape steps back out. On a narrow screen it runs top to bottom.
 - **Honesty.** Points come only from what this session recorded. Findings are derived by the server (`backend/server/src/insight.rs`) from the step's own result and pass the same output inspection as what the model reads; restricted content is named as withheld. A dashed line means two points share a file or a name, and says which. With **Show technical details** on, an opened point also names the call and its duration.
 - **Limits.** The line of thought belongs to the live session; the durable record is still **Proof**. Text the model shares as reasoning appears only if the provider sends it. A part list holds at most eight entries and an excerpt at most 24 lines.
+
+## Goals: covering the whole project
+
+`/goal TEXT` (web workspace only) is for work that has to cover everything, such as `/goal Review the entire project`. Jani lists the project's files with git, splits the source files into parts of at most 12 files, asks the model to read and report on each part, gives skipped files one more chance, then asks for one consolidated report. The panel shows files read out of files wanted.
+
+- **Measured, not claimed.** Only reads that succeeded count. The closing coverage note lists files not read, files only partly seen (over about 60 KB), files that were protected or over 180 KB, and how many files were left out as not source. A counted read is not proof of a good review.
+- **Cost and limits.** Each part is at least one model turn. One goal runs at most 40 parts. Stop ends it. A goal is not saved: resuming the task does not resume the goal.
 
 ## Deciding, going back and saying what you think
 

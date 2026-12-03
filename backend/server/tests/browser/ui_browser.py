@@ -236,7 +236,7 @@ try:
                 check('Plugins page explains how to add one when none are set up', 'No plugins are set up' in p.inner_text('#view') and 'JANI_PLUGIN_DIR' in p.inner_text('#view'))
                 p.evaluate('location.hash="#work"'); p.wait_for_timeout(500)
                 pill = p.evaluate('(()=>{const e=document.querySelector("#pill");const c=getComputedStyle(e);return {r:parseFloat(c.borderTopLeftRadius),h:e.getBoundingClientRect().height,ph:document.querySelector("#tIn").placeholder,plus:!!document.querySelector("#plusBtn"),mic:!document.querySelector("#micBtn").hidden,send:document.querySelector("#sendBtn").hidden}})()')
-                check('the composer is a rounded pill with a plus, a mic and the commands hint', pill['r'] >= 24 and pill['h'] >= 48 and pill['plus'] and pill['mic'] and pill['send'] and pill['ph'] == 'Type / for commands', str(pill))
+                check('the composer is a rounded box with a plus, a mic and the commands hint', 8 <= pill['r'] <= 16 and pill['h'] >= 48 and pill['plus'] and pill['mic'] and pill['send'] and pill['ph'] == 'Type / for commands', str(pill))
                 p.click('#tIn'); p.keyboard.type('/'); p.wait_for_timeout(200)
                 check('typing / opens the command menu', '/help' in p.inner_text('#slash') and not p.eval_on_selector('#slash', 'e=>e.hidden'))
                 p.keyboard.press('Escape'); p.fill('#tIn', 'hello'); p.wait_for_timeout(100)

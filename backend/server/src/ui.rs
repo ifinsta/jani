@@ -118,6 +118,8 @@ struct Transcript {
     since: u64,
     /// Bytes of conversation the model sees, and its limit. Zero until known.
     memory: (usize, usize),
+    /// The latest goal and its measured coverage.
+    goal: Option<Value>,
 }
 
 struct Shared {
@@ -362,8 +364,14 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
         });
         match job {
             Job::Line(line) => {
-                if line.starts_with('/') && !line.contains('\n') {
+                if let Some(goal) = goal_text(&line) {
+                    run_goal(shared, &mut agent, goal).await;
+                } else if line.starts_with('/') && !line.contains('\n') {
                     shared.push("command", line.clone(), json!({}));
+                    // A goal belongs to the conversation it was set in.
+                    if line.split_whitespace().next() == Some("/new") {
+                        shared.meta(|t| t.goal = None);
+                    }
                     match tokio::task::block_in_place(|| {
                         execute_command(&mut agent, &shared.catalog, &line)
                     }) {
@@ -390,6 +398,7 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
                         resumed.set_consent(shared.gate.clone());
                         shared.set_mode_audit(resumed.mode_audit());
                         agent = resumed;
+                        shared.meta(|t| t.goal = None);
                         shared.push(
                             "note",
                             format!("Resumed task {task_id} from persisted checkpoint."),
@@ -455,17 +464,141 @@ impl Thought {
 
 async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
     shared.push("you", line.clone(), json!({}));
+    run_turn(shared, agent, &line, false).await;
+}
+
+/// `/goal TEXT`: the text, which may be empty. Anything else is not a goal.
+fn goal_text(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("/goal")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+fn stopped(shared: &Shared) -> bool {
+    shared.cancel.load(Ordering::SeqCst) || shared.shutting_down.load(Ordering::SeqCst)
+}
+
+/// Work through every source file in parts, counting the reads that succeed.
+async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
+    if text.is_empty() || text.chars().count() > crate::goal::MAX_GOAL_CHARS {
+        shared.push(
+            "note",
+            format!(
+                "Say what the goal is, in up to {} characters. For example: /goal Review the entire project",
+                crate::goal::MAX_GOAL_CHARS
+            ),
+            json!({}),
+        );
+        return;
+    }
+    shared.push("you", format!("Goal: {text}"), json!({"goalHead": true}));
+    let inventory = match tokio::task::block_in_place(|| crate::goal::inventory(&shared.cfg)) {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            shared.push("error", format!("jani: {error}"), json!({}));
+            return;
+        }
+    };
+    if inventory.files.is_empty() {
+        shared.push(
+            "note",
+            "Jani found no source files it may read, so there is nothing to cover.",
+            json!({}),
+        );
+        return;
+    }
+    let mut parts = crate::goal::parts(&inventory.files);
+    let planned = parts.len();
+    parts.truncate(crate::goal::MAX_PARTS);
+    let total = parts.len();
+    let mut coverage = crate::goal::Coverage::new(&inventory.files);
+    let mut plan = format!(
+        "Jani found {} source files and will read them in {total} parts, then write one report. Each part uses the model, so a large project costs more. Stop ends it at any time.",
+        inventory.files.len()
+    );
+    if planned > total {
+        plan.push_str(&format!(
+            " The project needs {planned} parts; one goal runs {total}, and the rest is listed as not read."
+        ));
+    }
+    shared.push("note", plan, json!({}));
+    let progress = |coverage: &crate::goal::Coverage, part: usize, state: &str| {
+        let (read, files) = coverage.counts();
+        shared.meta(|t| {
+            t.goal = Some(json!({"title": text, "read": read, "total": files,
+                "part": part, "parts": total, "state": state}));
+        });
+    };
+    let mut findings = Vec::new();
+    let mut failures = 0;
+    for (i, files) in parts.iter().enumerate() {
+        if stopped(shared) || failures >= 2 {
+            break;
+        }
+        progress(&coverage, i + 1, "reading");
+        shared.push(
+            "goal",
+            format!(
+                "Part {} of {total}: {} files from {}",
+                i + 1,
+                files.len(),
+                files[0].path
+            ),
+            json!({}),
+        );
+        let mut prompt = crate::goal::part_prompt(text, i + 1, total, files);
+        // One second chance for whatever was skipped.
+        for _ in 0..2 {
+            let outcome = run_turn(shared, agent, &prompt, true).await;
+            let Some((answer, reads)) = outcome else {
+                failures += 1;
+                break;
+            };
+            failures = 0;
+            reads.iter().for_each(|path| coverage.saw(path));
+            findings.push(answer);
+            progress(&coverage, i + 1, "reading");
+            let missed = coverage.unread(files);
+            if missed.is_empty() || stopped(shared) {
+                break;
+            }
+            prompt = crate::goal::retry_prompt(text, i + 1, &missed);
+        }
+    }
+    let mut finished = false;
+    if !stopped(shared) && failures < 2 && !findings.is_empty() {
+        progress(&coverage, total, "writing");
+        shared.push("goal", "Writing the consolidated report", json!({}));
+        let prompt = crate::goal::closing_prompt(text, &findings);
+        finished = run_turn(shared, agent, &prompt, true).await.is_some();
+    }
+    progress(&coverage, total, if finished { "done" } else { "stopped" });
+    let mut report = coverage.report(&inventory);
+    if !finished {
+        report = format!("The goal stopped before its final report.\n{report}");
+    }
+    shared.push("coverage", report, json!({}));
+}
+
+/// Run one model turn into the transcript. On success: the answer, and the paths
+/// of the reads that worked. A failed turn is rolled back, so it reports neither.
+async fn run_turn(
+    shared: &Shared,
+    agent: &mut Agent<'_>,
+    line: &str,
+    in_goal: bool,
+) -> Option<(String, Vec<String>)> {
+    let mut reads = Vec::new();
     // The admission path resets cancellation before queueing, not here. A
     // cancel arriving while the worker starts must not be lost.
     if shared.shutting_down.load(Ordering::SeqCst) {
         shared.cancel.store(true, Ordering::SeqCst);
         shared.gate.cancel();
-        return;
+        return None;
     }
     let mut thought = Thought::default();
     let result = agent
         .run_turn_events_async(
-            &line,
+            line,
             &mut |event| match event {
                 TurnEvent::Step { step, max_steps } => {
                     thought.settle(shared);
@@ -478,7 +611,11 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
                     thought.settle(shared);
                     shared.meta(|t| {
                         t.step = activity.clone();
-                        t.live.push(json!({"name": name, "activity": activity}));
+                        t.live.push(json!({
+                            "name": name,
+                            "activity": activity,
+                            "since": crate::types::now_unix(),
+                        }));
                     });
                 }
                 TurnEvent::ToolFinished {
@@ -493,6 +630,11 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
                             t.live.remove(at);
                         }
                     });
+                    if ok && name == "read" {
+                        if let Some(path) = insight["target"].as_str() {
+                            reads.push(path.to_owned());
+                        }
+                    }
                     shared.push(
                         "tool",
                         activity,
@@ -510,7 +652,8 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
                     dropped,
                 } => {
                     shared.meta(|t| t.memory = (used, limit));
-                    if dropped > 0 {
+                    // A goal keeps its own notes between parts.
+                    if dropped > 0 && !in_goal {
                         shared.push("note", crate::agent::forgot_notice(dropped), json!({}));
                     }
                 }
@@ -527,8 +670,11 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
     thought.said.clear();
     thought.settle(shared);
     shared.meta(|t| t.live.clear());
-    match result {
-        Ok(answer) => shared.push("jani", answer, json!({})),
+    let outcome = match result {
+        Ok(answer) => {
+            shared.push("jani", answer.clone(), json!({}));
+            Some((answer, reads))
+        }
         Err(error) => {
             shared.push("error", format!("jani: {error}"), json!({}));
             shared.push(
@@ -536,8 +682,9 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
                 "Conversation context was restored to the last successful turn. Prior file or external tool effects may remain; inspect the audit journal and worktree.",
                 json!({}),
             );
+            None
         }
-    }
+    };
     for request in tokio::task::block_in_place(|| agent.pending_approvals()) {
         shared.push(
             "note",
@@ -551,6 +698,7 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
             json!({}),
         );
     }
+    outcome
 }
 
 // ------------------------------------------------------------------- http
@@ -1376,6 +1524,30 @@ fn decide(shared: &Shared, request: &Request) -> Reply {
     Ok((200, serde_json::to_value(decided).unwrap_or(Value::Null)))
 }
 
+/// Running steps with their age in seconds, so the page never has to trust that
+/// its clock agrees with this machine's.
+fn live_view(live: &[Value], now: u64) -> Vec<Value> {
+    live.iter()
+        .map(|step| {
+            json!({
+                "name": step["name"],
+                "activity": step["activity"],
+                "secs": now.saturating_sub(step["since"].as_u64().unwrap_or(now)),
+            })
+        })
+        .collect()
+}
+
+/// Time spent waiting for a person is not the step's own time.
+fn restart_step_clocks(shared: &Shared) {
+    let now = crate::types::now_unix();
+    shared.meta(|t| {
+        for step in &mut t.live {
+            step["since"] = json!(now);
+        }
+    });
+}
+
 fn session(shared: &Shared, request: &Request) -> Value {
     let after: i64 = request
         .query
@@ -1399,9 +1571,10 @@ fn session(shared: &Shared, request: &Request) -> Value {
         "model": t.model,
         "taskId": t.task_id,
         "fault": t.fault,
-        "live": t.live,
+        "live": live_view(&t.live, crate::types::now_unix()),
         "musing": t.musing,
         "draft": t.draft,
+        "goal": t.goal,
         "memory": (t.memory.1 > 0).then(|| json!({"used": t.memory.0, "limit": t.memory.1})),
         "elapsed": if t.busy { crate::types::now_unix().saturating_sub(t.since) } else { 0 },
         "question": shared.gate.pending_question().map(|(id, q)| json!({
@@ -1441,6 +1614,7 @@ fn answer_question(shared: &Shared, request: &Request) -> Reply {
         }
     };
     if shared.gate.answer_question(id, text) {
+        restart_step_clocks(shared);
         Ok((200, json!({"ok": true})))
     } else {
         Err((409, "that question is no longer waiting".into()))
@@ -1685,6 +1859,7 @@ fn answer_consent(shared: &Shared, request: &Request) -> Reply {
         _ => return Err((400, "answer must be once, session, always or deny".into())),
     };
     if shared.gate.answer(id, answer) {
+        restart_step_clocks(shared);
         Ok((200, json!({"ok": true})))
     } else {
         Err((409, "that question is no longer waiting".into()))
@@ -1839,5 +2014,17 @@ mod tests {
         assert_eq!(percent_decode("run%5F1+x"), "run_1 x");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz"), "%zz");
+    }
+}
+
+#[cfg(test)]
+mod live_view_tests {
+    use super::*;
+
+    #[test]
+    fn a_running_step_reports_its_age_and_never_a_negative_one() {
+        let live = [json!({"name": "command", "activity": "running x", "since": 100})];
+        assert_eq!(live_view(&live, 142)[0]["secs"], 42);
+        assert_eq!(live_view(&live, 90)[0]["secs"], 0);
     }
 }

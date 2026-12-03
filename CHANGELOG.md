@@ -26,6 +26,13 @@ This page records what changed and what it means for compatibility. It is a deve
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
+## Unreleased: goals and following the work
+
+- **`/goal` in the web workspace.** Lists the project's source files with git, has the model read them in parts, retries skipped files once and writes one report followed by the coverage Jani measured. At most 40 parts; not saved across restarts; not available in the terminal interfaces. Tested with a scripted provider only.
+- **Following the work.** The model's short updates are shown as text between folded work, the headline names the plan step under way with the current action and its time, and the tab title shows Working or Needs you.
+- **Fixed.** After an approval or answer the page no longer keeps saying that nothing happens until you decide. File names keep their underscores. The account menu fits the sidebar.
+- **Design.** The line of thought is no longer a boxed card, control edges meet 3:1, corners are at most 16 px, and there is a skip link.
+
 ## Unreleased: product wording
 
 - The help text, the agent's instructions and the package description no longer name the implementation language. The documentation still does.
