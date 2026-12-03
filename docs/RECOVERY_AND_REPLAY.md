@@ -3,8 +3,8 @@ id: JANI-OPS-001
 title: "Recovery and replay"
 status: implemented-partial
 owner: backend/server/src/agent.rs
-version: 1.0.0
-last-reviewed: 2026-11-28
+version: 1.1.0
+last-reviewed: 2026-12-04
 source:
   - backend/server/src/agent.rs
   - backend/server/src/dispatch.rs
@@ -12,11 +12,13 @@ source:
   - backend/core/src/recovery.rs
   - backend/server/src/deliver/completion.rs
   - backend/server/src/deliver/queued_commit.rs
+  - backend/server/src/interrupted.rs
 tests:
   - backend/core/src/recovery.rs
   - backend/server/tests/cli.rs
   - backend/server/tests/dispatch.rs
   - backend/server/tests/work.rs
+  - backend/server/tests/reliability.rs
 ---
 
 # Recovery and replay
@@ -39,6 +41,17 @@ Stop all old dispatch workers before enabling this version on a shared store. Ea
 
 An interrupted claim and a legacy delivery record require operator reconciliation before further work. Identify the task and delivery from the command diagnostic and check the audit journal and the source system for effects. A crash before the first run event can leave a claim with no matching journal entry. An earlier dry-run marker alone cannot establish the safety of replay. There is no automated claim reset or cross-host reconciliation workflow. [Command-line reference](CLI_REFERENCE.md)
 
+## Resuming a task whose process ended
+
+A turn saves the conversation when the model's reply arrives and after each tool result. If the process dies, `jani resume --task ID` continues it:
+
+- Nothing is run again. The first call without a result is answered as interrupted, with an unknown outcome; later calls in the same reply are answered as not run.
+- The model is told to look at the worktree before repeating anything. The earlier turn's journal run stays unfinished, and `jani recovery status` still lists it.
+- A lock held for the length of a turn tells a dead run from a live one: while another process holds it, resume refuses with `TASK_STILL_RUNNING`. The lock relies on the local filesystem.
+- A turn that failed or was cancelled by a living process still restores the context from before it.
+
+This is for interactive and `run` tasks. Queued `work` tasks keep their [quarantine rules](#phase-10-conservative-lease-recovery), and restricted MCP runs keep their own boundaries.
+
 ## Required recovery protocol
 1. Before any effect, persist a task/step identifier, operation digest, policy revision, identity, resource and optional source-issued idempotency key.
 2. After executing, capture a verified result receipt; if process death falls between effect and result, mark the outcome unknown.
@@ -59,7 +72,7 @@ The interactive terminal uses an atomic cancellation token. Ctrl+C requests canc
 `jani evidence RUN_ID` produces a verified audit-only run receipt without executing models or tools. It records a digest and outcomes as observed in the journal, explicitly distinguishing these from acceptance test results. A matching CLI integration test checks both valid evidence and refusal of corrupted evidence. No autonomous resume or signed attestation is implied.
 
 ## Current gaps
-- No persisted model message cursor, tool-outcome reconciler or external effect transaction exists.
+- There is no tool-outcome reconciler or external effect transaction: after an interrupted call, finding out what happened is up to the model and the operator.
 - Planner checkpoint resume explicitly reports agentExecutionResumed false and externalSideEffectsReplayed false.
 ## Acceptance
 - Inject crashes before and after side effect, expiry during downtime and competing resume; show no duplicate irreversible action.

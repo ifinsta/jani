@@ -1,6 +1,6 @@
 # Jani MCP Governance Contract (JMGC) v1
 
-Status: **implemented first trust-boundary slice in PR #4; compilation/CI pending**. This is not a general-purpose MCP client or proof of regulatory compliance.
+Status: **implemented first trust-boundary slice in PR #4; compilation/CI pending**. This contract is not a general-purpose MCP client or proof of regulatory compliance. Local, ungoverned use of MCP servers the operator configures is a separate path, described in the [command-line reference](CLI_REFERENCE.md#mcp-servers); enterprise and signed MCP runs refuse it.
 
 ## Non-negotiable authorization rules
 

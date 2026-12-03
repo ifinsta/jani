@@ -3,6 +3,7 @@
 **Status:** partially implemented — bubblewrap/Job Object selection and receipts exist; see
 [the implementation review](jani_enterprise_proposals/IMPLEMENTATION_REVIEW.md) for platform limits.
 **Date:** 2026-10-25
+**Update, 2026-12-04:** macOS Seatbelt and Windows AppContainer backends now exist. What is implemented, and its limits, is in [platform support](PLATFORM_SUPPORT.md); the text below is the original proposal and differs from it in places.
 **Scope:** confine commands requested through `command` (and their descendants)
 
 ## Summary

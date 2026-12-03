@@ -3,8 +3,8 @@ id: JANI-OPS-004
 title: "Command-line reference"
 status: implemented-partial
 owner: backend/server
-version: 1.4.0
-last-reviewed: 2026-10-27
+version: 1.5.0
+last-reviewed: 2026-12-04
 source:
   - backend/core/src/config.rs
   - backend/server/src/repl.rs
@@ -12,11 +12,20 @@ source:
   - backend/server/src/agent.rs
   - backend/server/src/dispatch.rs
   - backend/server/src/update.rs
+  - backend/server/src/mcp_client.rs
+  - backend/server/src/fetch.rs
+  - backend/server/src/images.rs
+  - backend/server/src/undo.rs
+  - backend/server/src/instructions.rs
 tests:
   - backend/server/tests/cli.rs
   - backend/server/tests/dispatch.rs
   - backend/server/tests/update_e2e.rs
   - backend/server/tests/e2e.rs
+  - backend/server/tests/web_fetch.rs
+  - backend/server/tests/images.rs
+  - backend/server/tests/mcp_servers.rs
+  - backend/server/tests/sandbox_confinement.rs
 ---
 
 # Command-line reference
@@ -28,7 +37,8 @@ Use this page to find the command family or safety switch you need. It is an ent
 | Command | Purpose |
 | --- | --- |
 | `run` / `--print` | Execute a model-driven task subject to operator scope, policy and budgets |
-| `resume --task TASK_ID` | Resume a checkpointed task (`TaskStore` SQLite state) with fenced epoch increment and idempotent side-effect tracking |
+| `resume --task TASK_ID` | Resume a checkpointed task (`TaskStore` SQLite state) with fenced epoch increment and idempotent side-effect tracking, including one whose process ended mid-turn. Bare `resume` names the interrupted tasks of this worktree. See [recovery](RECOVERY_AND_REPLAY.md#resuming-a-task-whose-process-ended) |
+| `undo [list]` | Put back the files the latest turn changed with `write` or `edit` (`--task`, `--run` choose another); `list` shows what is kept |
 | `verify --contract FILE` | Run model-free `acceptanceChecks` and write-scope checks via `jani-verifier` and optionally sign a `VerificationReceipt` |
 | `dispatch --event FILE --contract FILE` | Claim an incoming webhook or schedule delivery once in the local task store, then launch the bounded task |
 | `dispatch dry-run --event FILE --contract FILE` | Validate the event and work contract and show a redacted preview without claiming the delivery or calling a model |
@@ -37,7 +47,8 @@ Use this page to find the command family or safety switch you need. It is an ent
 | `agent`, `alerts`, `wake` | Operate local attention state and org kill switch (`agent kill-switch enable\|clear\|status`); neither alerts nor wake automatically invokes a model |
 | `ui` | Serve the local web workspace on loopback: run graph, approvals, journal, budgets and an interactive terminal; see [Web workspace](WEB_WORKSPACE.md) |
 | `mirror` | Produce deterministic critique and evidence-linked proposals from recorded runs |
-| `mcp` | Access governed MCP sources under signed contracts and task delegation |
+| `mcp` | Access governed MCP sources under signed contracts and task delegation. `mcp servers` starts the servers in `mcp.json` and lists their tools. See [MCP servers](#mcp-servers) |
+| `sandbox doctor\|check`, `sandbox run --sandbox MODE -- PROGRAM ARGS` | Report sandbox backends, or run one command you typed under a confining backend to see what it allows. `run` refuses to run unconfined |
 | `native TOOL OPERATION` | Run bounded indexing, planning, context, evidence, workspace and simulation operations |
 | `update check\|install\|watch` | Deliver verified release-channel artifacts to this or other local agent binaries |
 | `--version`, `--help` | Print version or help without reading credentials or settings |
@@ -76,7 +87,7 @@ See [Configuration reference](CONFIGURATION_REFERENCE.md) for the schema and [th
 
 - One task ID spans the session; every prompt typed in the session gets its own run ID and journal entry. A prompt argument or `--run` on the command line is rejected because those belong to `run`.
 - Policy, identity, contract, worktree, write scopes, executable programs, sandbox profile and network policy are loaded once. Slash commands cannot widen them; restart Jani to change authority.
-- History is retained and trimmed at user-turn boundaries when it exceeds 256 KiB, always keeping the system prompt and the newest turn. Tool output is clipped at 64,000 bytes.
+- History is kept within `--context-tokens` (default 65,536; `JANI_CONTEXT_TOKENS`). When it is full, Jani first clears the output of older tool calls and the file text they sent, then lets go of whole earlier requests, always keeping the system prompt and the newest turn, and says what it did. Tool output is clipped at 64,000 bytes.
 - A failed turn restores **model conversation context** to the checkpoint before that prompt; a failed turn and partial model tool results do not enter the next prompt context. This does **not** undo file changes, commands or external side effects already performed. The interface directs the operator to inspect the journal and worktree before retrying. History itself is process-local and is not persisted across restarts.
 - With redirected or piped stdin, `jani repl` warns that stdin is not a terminal and reads commands until EOF. Answers go to stdout; the banner and `jani> ` prompt go to stderr.
 
@@ -129,10 +140,49 @@ Slash commands are read-only with respect to authority:
 | `/budget` | Show the persisted task budget |
 | `/approvals` | List approval requests |
 | `/approval ID` | Attach an approval a verified approver already decided |
+| `/undo [RUN_ID]` | Put back the files the latest turn changed |
+| `/image [FILE\|clear]` | Attach a picture to your next prompt, list what is waiting, or drop it |
+| `/mode [MODE]` | Show or switch the permission mode |
 | `/new` | Clear conversation history; the task and budget continue |
 | `/exit`, `/quit` | End the session |
 
 Approvals stay external. A denied or approval-gated tool call reports the request ID, but the session never decides it. After a separate approver acts, `/approval ID` reloads the approval store and attaches it only if the request belongs to this tenant and task, is approved, has not expired, and was decided by someone other than the session principal. Unknown, pending, expired or foreign requests are refused.
+
+## Reading, searching and changing files
+
+- `read` returns a file a page at a time (`offset`, `limit`) and says how many lines there are. `list` and `search` say when there is more and how to get it, and `list` says when `.gitignore` entries were left out.
+- `search` finds a regular expression in the worktree's text files, skipping protected and ignored files and files over 1 MB.
+- `edit` replaces exact text. `write` creates a file, or replaces one only if the conversation has been shown all of its current contents.
+- Before `write` or `edit` changes a file, the earlier contents are kept under `<state-dir>/undo/` (at most 400 changes and 64 MB per task). `jani undo` leaves alone any file that changed since. Effects of commands, plugins, native tools and MCP servers are not covered.
+- A reply cut off by the output limit is continued, up to three times; a tool call cut in half is refused, not run.
+
+## Project instructions
+
+`AGENTS.md` at the worktree root, or `CLAUDE.md` when there is none, is shown to the model (at most 16 KB, secrets scrubbed, journaled by digest as `agent.instructions`). Anyone who can change the repository can change it, so it is advisory: it cannot grant authority. A hostile file can still try to steer the model within the authority you gave; use `--no-project-instructions` for repositories you do not trust.
+
+## MCP servers
+
+Jani can use tools from MCP servers you configure, local programs (standard input and output) or streamable HTTP endpoints. The list is `mcp.json` beside your user settings, or `--mcp-config FILE` (`JANI_MCP_CONFIG`); `--no-mcp-servers` starts none. It must lie outside the worktree (or under `.jani`), so that neither a cloned repository nor the agent can name a program to run. See the [example](schemas/mcp.example.json) and [fields](CONFIGURATION_REFERENCE.md#mcp-servers).
+
+- **A local server is a program running with your own authority.** Jani does not sandbox it. It starts beside the configuration file unless `runInWorktree` is set, gets a minimal environment plus what you list, and never receives the model credential. A server whose arguments load files from the worktree runs code the agent can change.
+- Tools appear to the model as `mcp__SERVER__TOOL`. Every call goes through the broker: contract, mode, permission rules (`Mcp(server)`, `Mcp(server__tool*)`), policy, consent, budget, journal (`mcp.SERVER.TOOL`) and output inspection. Descriptions and results from a server are untrusted.
+- Without a signed policy, a call asks you first unless the tool is listed in `allow` or `readOnly`, you chose to allow it for the session, or you are in Bypass. Only `readOnly` tools run in Plan mode; the server's own claim to be read-only is not believed. Auto mode does not ask, and where nobody can answer there is nobody to ask: in both cases the call is refused.
+- Enterprise and signed MCP runs refuse this list; they use the [signed MCP gateway](MCP_GOVERNANCE.md). A run under a signed policy, identity or contract reads no default `mcp.json`, only one named explicitly, and the policy must permit each action.
+- Only tools are supported: no resources, prompts, sampling or OAuth sign-in. An HTTP server can take a bearer token from an environment variable.
+
+## Web fetch
+
+`--allow-fetch HOST` (repeatable; `JANI_ALLOW_FETCH`) adds a `fetch` tool that reads one page. Without it the tool does not exist, and settings files cannot add hosts. `HOST` is a name (`docs.rs`), a wildcard for names below it (`*.example.com`), optionally with a port, or the local machine (`localhost:3000`).
+
+- HTTPS on port 443 unless the entry names another port. Plain HTTP is allowed only to a listed local host.
+- Jani resolves the name, refuses it if any address is private or reserved, and connects only to those addresses. No HTTP proxy is used, so fetch does not work where a proxy is the only way out.
+- Each redirect (at most five) passes the same checks, and one that leaves the original page must be permitted outright by the contract and policy.
+- Text types only, at most 2 MB and 30 seconds; HTML is turned into text; long pages come in pieces. No cookies or credentials are sent. The result is marked untrusted. The action is `web.fetch`, and the journal records it.
+- A URL that looks like it contains a secret is refused. **This is not a guarantee.** What the agent has read can be encoded into a URL, so list only hosts you would trust with it.
+
+## Images
+
+`--image FILE` (repeatable, with `run` or `repl`) and `/image FILE` send a PNG, JPEG, GIF or WEBP, up to 4 MB, with your next prompt. A `view_image` tool lets the agent open images in the worktree under the same read rules as `read`; it is offered once you have attached an image, or with `--vision`. `--no-vision` sends none. `JANI_VISION=on|off` is the environment form. Only a model that accepts images can use this; others refuse the request. The newest eight images are sent with each request; their bytes are kept in `<state-dir>/images/`. Enterprise and signed runs refuse images, because data governance cannot inspect a picture. The web workspace has no image upload.
 
 ## Permission modes
 
@@ -163,7 +213,7 @@ A mode decides how often Jani asks before it acts. It never grants authority the
 - `--verifier-key KEY`, `--signing-key FILE`, `--key-id ID`, `--out PATH`, and `--event FILE` configure model-free contract verification (`jani verify`), `evidence` receipt verification (`jani evidence`), and event intake (`jani dispatch`).
 - `--allow-insecure-local-update` permits plain HTTP only for explicit loopback update sources.
 - `--approve` in native planner verification is permitted only for a verified human identity.
-- `--sandbox-mode` and network restrictions must not be used to weaken required confinement. `jani sandbox doctor` reports support, not certification.
+- `--sandbox MODE` chooses `bwrap` (Linux), `seatbelt` (macOS), `appcontainer` or `windows-job` (Windows), `auto` or `off`; see [platform support](PLATFORM_SUPPORT.md). Sandbox and network restrictions must not be used to weaken required confinement. `jani sandbox doctor` reports support, not certification.
 - `--update-key ID:HEX` (or bare `HEX`) supplies an explicit trusted Ed25519 release signer and may repeat. `JANI_UPDATE_KEYS` is the comma-separated environment equivalent. Neither worktree settings nor the release origin can add a trust root.
 
 ## Self-update delivery

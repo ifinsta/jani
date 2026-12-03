@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "mcpServers": {
+    "tracker": {
+      "command": "tracker-mcp",
+      "args": ["--stdio"],
+      "inheritEnv": ["TRACKER_TOKEN"],
+      "readOnly": ["search_issues", "get_issue"],
+      "timeoutSeconds": 60
+    },
+    "docs": {
+      "url": "https://mcp.example.com/mcp",
+      "bearerTokenEnv": "DOCS_MCP_TOKEN",
+      "tools": ["lookup"]
+    }
+  }
+}

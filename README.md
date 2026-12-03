@@ -6,7 +6,7 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 
 **Start safely:** follow the [read-only quick start](#quick-start), inspect active authority with `jani doctor`, and use the interactive terminal to explore your repository before granting any write or command rights.
 
-**Current status: supervised prototype — not enterprise certified or production-validated.** Windows Job Objects are not filesystem/network confinement, macOS has no sandbox backend, only signed sidecar plugins can execute (and that path is untested in CI), a model request interrupted mid-way is not resumed, and no live-provider engineering session is recorded. See [validation evidence](VALIDATION.md) and [security boundaries](SECURITY.md) before allowing untrusted command execution.
+**Current status: supervised prototype — not enterprise certified or production-validated.** Windows Job Objects are not filesystem/network confinement, the macOS (Seatbelt) and Windows (AppContainer) sandbox backends are new and have had no escape audit, only signed sidecar plugins can execute (and that path is untested in CI), resuming an ended process runs nothing again, and no live-provider engineering session is recorded. See [validation evidence](VALIDATION.md) and [security boundaries](SECURITY.md) before allowing untrusted command execution.
 
 **Read-only run diagnostics:** `jani recovery status` identifies unfinished runs; `jani evidence RUN_ID` exports an audit-only receipt. Neither command resumes work or independently verifies the requested engineering outcome.
 
@@ -70,7 +70,7 @@ Jani is **not** a production hosted control plane (`cloud/` is a one-container p
 
 - **Identity:** enterprise mode verifies signed identity assertions (issuer, tenant, principal, expiry, nonce replay protection), and the `cloud/` prototype signs people in through ifinsta-auth against ifinsta accounts. There is no qualified production identity provider integration and no external entitlement (Authority) service.
 - **Coordination:** state is local SQLite. There is no distributed coordinator and no cross-host lease or fencing.
-- **Checkpoints:** a task's conversation is saved in a checkpoint, with secrets scrubbed, and a later run with the same task id resumes it. A model request interrupted mid-way is not resumed, and a task whose worker died mid-way is quarantined, not replayed.
+- **Checkpoints:** a task's conversation is saved during each turn, with secrets scrubbed, and `jani resume --task ID` continues it, including after the process died. Nothing is run again, and a call without a result is reported as having an unknown outcome. A queued `work` task whose worker died mid-way is quarantined, not replayed.
 - **Plugins:** only signed sidecar plugins can run, brokered through bubblewrap on Linux. WASM and builtin plugin types are declared but not executable. The end-to-end test of the sidecar path is skipped in CI because it needs a bubblewrap host. Plugins can be installed from a signed catalog (`--plugin-catalog`), switched on or off per person and team, and add declarative commands and panels to the workspace; see [Plugin runtime](docs/integrations/PLUGIN_RUNTIME.md).
 - **Unattended work:** `jani work run --watch` keeps polling the queue and runs tasks inside their granted authority with nobody present. It is a local worker, not a managed service.
 
@@ -133,7 +133,17 @@ export JANI_MODEL=YOUR_TOOL_CAPABLE_MODEL
 
 Run `jani` with no arguments from a terminal to open a full-screen interactive session: scrollable conversation transcript, multi-line input box, frozen-authority meta line, key hints and a status bar. While a turn runs, the meta line shows the current step and tool activity, finished tools appear as transcript entries, the answer previews as rendered Markdown, and each block of model reasoning stays folded behind `▸ think` until you click it or press `Ctrl+T`. The view follows the newest line; `PgUp`/`PgDn`, the mouse wheel, and `Home`/`End` with an empty input scroll the transcript and a scrollbar shows where you are. Type a task and press Enter, or type `/` on an empty input to open a command palette that filters as you type and runs the highlighted command with Enter (`Tab` fills the name, `Esc` closes). `/model` opens a picker for the settings profiles, or switches to a raw model ID typed into the filter; Enter applies the choice to the running session and the journal records the switch. `jani repl` opens the same session explicitly. When stdin is not a terminal, bare `jani` prints help instead, so scripts and pipes keep their previous behavior; with redirected stdin or stdout the session falls back to a line-mode prompt.
 
-The session keeps history across turns under one task ID and one run ID per turn. Authority is fixed when the session opens, so restart Jani to change write, command or policy scopes; the model is runtime state and can be switched with `/model` without restarting. Slash commands such as `/status`, `/model`, `/budget`, `/inspect`, `/new` and `/exit` are listed by `/help`. Approvals remain external: a gated tool call reports the request ID, a verified approver decides it outside the session, and `/approval ID` attaches the decision. See the [command-line reference](docs/CLI_REFERENCE.md#interactive-terminal).
+The session keeps history across turns under one task ID and one run ID per turn. Authority is fixed when the session opens, so restart Jani to change write, command or policy scopes; the model is runtime state and can be switched with `/model` without restarting. Slash commands such as `/status`, `/model`, `/undo`, `/image`, `/budget`, `/inspect`, `/new` and `/exit` are listed by `/help`. Approvals remain external: a gated tool call reports the request ID, a verified approver decides it outside the session, and `/approval ID` attaches the decision. See the [command-line reference](docs/CLI_REFERENCE.md#interactive-terminal).
+
+**Reach further only when you ask**
+
+```bash
+./target/release/jani --allow-fetch docs.rs --image screenshot.png --print "Why does this layout break?"
+./target/release/jani resume --task TASK_ID   # continue a task whose process ended
+./target/release/jani undo                    # put back the files the latest turn changed
+```
+
+Web fetch reaches only the hosts you name. Images need a model that accepts them. MCP servers come from `mcp.json` beside your user settings. See [web fetch](docs/CLI_REFERENCE.md#web-fetch), [images](docs/CLI_REFERENCE.md#images) and [MCP servers](docs/CLI_REFERENCE.md#mcp-servers).
 
 **Enable scoped work only when intended**
 
@@ -215,13 +225,14 @@ Defaults are deny. Children run with argv only, no shell, bounded time and outpu
 
 | Area | What exists | Boundaries |
 | --- | --- | --- |
-| Agent runtime | Bounded turn loop, OpenAI-compatible tool calling, on-demand `SKILL.md` discovery, typed read/write/command tools | Skills are advisory; Rust boundaries still enforce scope |
+| Agent runtime | Bounded turn loop, OpenAI-compatible and Anthropic tool calling, `SKILL.md` and `AGENTS.md` guidance, paged read and search, exact-text edit, guarded write, commands, resume and undo | Guidance is advisory; undo covers `write` and `edit` only |
+| Reach beyond the worktree | MCP servers you configure (local or streamable HTTP), web fetch from hosts you name, images from you or the worktree | Local MCP servers run unsandboxed; enterprise runs refuse configured servers and images |
 | Governance | Default-deny PDP/PEP, signed tenant-bound policy and identity, narrowing work contracts, single-use approvals with exact binding | No IdP, policy admin API, role claims or key rotation |
 | Data protection | Classification, secret/PII detection and redaction, per-request envelopes, fail-closed provider/region/purpose egress matrix | No tenant-partitioned or encrypted local state |
 | Audit and budgets | Hash-chained journal (`jani audit verify`, `jani inspect RUN_ID`), persisted tool/time/token/USD ledgers | Provider billing remains authoritative; spend is not reconciled |
-| Sandboxing | bubblewrap filesystem/network confinement on supported Linux; Windows Job Object for the process tree | Windows/macOS cannot meet enterprise isolation profiles |
+| Sandboxing | bubblewrap on supported Linux, Seatbelt on macOS, AppContainer on Windows (explicit); Windows Job Object for the process tree | Not escape-audited; no destination-level network allowlist; [platform differences](docs/PLATFORM_SUPPORT.md) |
 | Lifecycle and alerts | Local `agent`, `alerts` and `wake` commands with durable attention state | Alerts never launch tools; wake is not durable model resume |
-| Extensions | Mirror retrospective critique, signed MCP delegation gateway, 12 governed native tools, verified plugin manifests | Plugins are not executable; MCP supports only authorized `tools/call` |
+| Extensions | Mirror retrospective critique, signed MCP delegation gateway, 12 governed native tools, verified plugin manifests | Only signed sidecar plugins run; the signed gateway supports only authorized `tools/call`, and configured servers offer tools only |
 
 Detailed contracts: [ARCHITECTURE](docs/ARCHITECTURE.md), [AUTHORIZATION MATRIX](docs/AUTHORIZATION_MATRIX.md), [TOOL EXECUTION CONTRACT](docs/TOOL_EXECUTION_CONTRACT.md), [AGENT LIFECYCLE](docs/AGENT_LIFECYCLE.md), [ATTENTION PROTOCOL](docs/ATTENTION_PROTOCOL.md), [MCP GOVERNANCE](docs/MCP_GOVERNANCE.md), [MIRROR](docs/MIRROR.md), [NATIVE TOOLS](docs/NATIVE_TOOLS.md), [PLUGIN RUNTIME](docs/integrations/PLUGIN_RUNTIME.md).
 
@@ -230,19 +241,20 @@ Detailed contracts: [ARCHITECTURE](docs/ARCHITECTURE.md), [AUTHORIZATION MATRIX]
 **Mirror** deterministically reviews Jani's recorded runs, compares timelines and saves evidence-linked proposals only when explicitly asked. It never executes or self-applies a recommendation. The `jani-mirror` package has no model-client or coordination dependency.
 <!-- jani-claim: {"id":"README-MIRROR-ENGINE","kind":"source_contains","path":"backend/mirror/src/lib.rs","needle":"pub fn run_report("} -->
 
-**MCP governance** is a signed, fail-closed delegation gateway: the initiator's verified identity and task roles must match an approved server contract, remote results need signed authorization and classification receipts, and agent invocations of user-only commit tools are always blocked. Only the explicitly authorized `tools/call` transport is available.
+**MCP governance** is a signed, fail-closed delegation gateway: the initiator's verified identity and task roles must match an approved server contract, remote results need signed authorization and classification receipts, and agent invocations of user-only commit tools are always blocked. Only the explicitly authorized `tools/call` transport is available. Outside enterprise and signed MCP runs you can instead [configure ordinary MCP servers](docs/CLI_REFERENCE.md#mcp-servers); their calls go through the same broker.
 <!-- jani-claim: {"id":"README-MCP-COMMIT-GUARD","kind":"source_contains","path":"backend/mcp/src/lib.rs","needle":"USER_COMMIT_REQUIRED"} -->
 
 ## Deliberate limits
 
-- **Platform confinement is incomplete.** bubblewrap provides real filesystem and network confinement only on Linux hosts that support it. The Windows Job Object bounds a process tree but is not an OS sandbox. macOS has no backend. Do not describe Jani as sandboxed on Windows or macOS.
+- **Platform confinement differs.** bubblewrap confines files, network and processes on Linux hosts that support it. Seatbelt on macOS has no process-tree guarantee and relies on the deprecated `sandbox-exec`. AppContainer on Windows is used only when you ask for it, and tools installed for one user need a grant. The Windows Job Object, which `auto` uses there, bounds a process tree but is not an OS sandbox. One confinement test is not an escape audit.
+- **Local MCP servers are not sandboxed.** A server you configure runs with your own authority.
 - **Plugins execute only as signed Linux sidecars.** Manifests are signed and verified; only the sidecar runtime runs, and only with bubblewrap. There is no WASM or MCP plugin runtime, and no plugin has been run in CI.
 - **No managed identity or policy control plane.** There is no IdP/SCIM, policy administration, key rotation/revocation, signed execution receipt or nonce replay cache; approval roles are caller-asserted.
 - **Local state is plaintext.** Journal, approvals and budget ledgers are JSON in `--state-dir`, with no encryption, tenant partitioning, retention/erasure or external anchoring.
 - **Signatures are not RFC 8785/JCS.** They cover this binary's `serde_json` field order, and no issuer CLI ships.
 - **Allowlisted test commands are still code execution.** `cargo test`, `pytest`, `go test` or `npm test` can run malicious build scripts or test code. Use a container with restricted secrets and a disposable checkout.
 - **Path checks can lose a race.** A hostile process replacing files concurrently needs OS ACLs or a sandbox, not path checks alone.
-- **Context is single-run.** There is no automatic conversation checkpoint replay, and alert leases are not process-ownership leases.
+- **Resume is not replay.** A task whose process ended continues only when you ask, and nothing is run again. Alert leases are not process-ownership leases.
 - **Budgets are ceilings, not billing.** `--max-steps` and persisted budgets bound what Jani attempts; the provider invoice remains authoritative.
 
 ## Repository map

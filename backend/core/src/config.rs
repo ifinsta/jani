@@ -358,6 +358,7 @@ USAGE:
   jani eval compare A_RESULTS.json B_RESULTS.json
   jani repl [OPTIONS]
   jani sandbox doctor|check [OPTIONS]
+  jani sandbox run --sandbox MODE [--write-path DIR] -- PROGRAM ARGS...
   jani plugins list|inspect|verify [ID] [OPTIONS]
   jani policy check|explain [OPTIONS]
   jani audit verify [--run RUN_ID] [OPTIONS]

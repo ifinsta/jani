@@ -3,8 +3,8 @@ id: JANI-WORK-001
 title: "Durable work: queue, workers, saved conversations, project memory"
 status: implemented-partial
 owner: backend/server
-version: 1.0.0
-last-reviewed: 2026-11-28
+version: 1.1.0
+last-reviewed: 2026-12-04
 source:
   - backend/server/src/work.rs
   - backend/server/src/work/records.rs
@@ -93,6 +93,7 @@ Why this is safe enough to ship: a note can say how the project builds; it canno
 ## Limits
 
 - Resuming restores the *conversation*, not the world: files changed by the interrupted turn are in the worktree, and the agent is told to check.
-- History is still trimmed to ~256 KB, so a very long task forgets its earliest turns even when resumed.
+- History is still kept within `--context-tokens`, so a very long task forgets older tool output and then its earliest turns, even when resumed.
+- A task whose process died during `run`, `resume` or a session can be [resumed](RECOVERY_AND_REPLAY.md#resuming-a-task-whose-process-ended). Queued tasks are not resumed this way.
 - There is no priority, scheduling, or concurrency limit beyond "one task per worker".
 - Questions from the agent that block a task (`blocked`, `jani work answer`) are described in [ASK.md](ASK.md).

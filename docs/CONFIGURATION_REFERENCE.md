@@ -3,12 +3,18 @@ id: JANI-OPS-002
 title: "Configuration reference"
 status: implemented-partial
 owner: backend/core/src/config.rs
-version: 1.3.0
-last-reviewed: 2026-10-27
+version: 1.4.0
+last-reviewed: 2026-12-04
 source:
   - backend/core/src/config.rs
   - backend/core/src/settings.rs
-tests: []
+  - backend/core/src/mcp_servers.rs
+  - backend/core/src/web.rs
+  - backend/core/src/permissions.rs
+tests:
+  - backend/server/tests/web_fetch.rs
+  - backend/server/tests/images.rs
+  - backend/server/tests/mcp_servers.rs
 ---
 
 # Configuration reference
@@ -86,9 +92,9 @@ The file is optional, capped at 128 KiB, and strict. Unknown fields fail closed.
 
 Select a profile with `--model-profile NAME`. Without it, a top-level `model` naming a profile applies, then `defaultModel`. A top-level `model` that does not name a profile is used as a raw model ID. Settings can change the model, API base, credential source, transport and step limit, add narrowing permission rules and choose the mode a session starts in; they cannot grant write or command authority. Order for the starting mode: `--permission-mode`, then `JANI_PERMISSION_MODE`, then `permissions.defaultMode`, then the surface default (`acceptEdits` for `run` and `--print`, `manual` for `repl`, the full-screen terminal and `ui`).
 
-Permission rules use `Read(./path)`, `Write(./path)` and `Bash(command *)`. Evaluation is deny > plan read-only > ask > per-category allowlist; a `deny` on a directory covers its subtree. An `ask` match adds an external approval of class `settings-permission`; it cannot waive a policy approval. If any `allow` rule exists for a category, unmatched calls in that category are denied. Path rules reject absolute paths and `..`. Unsupported tools and malformed rules fail closed.
+Permission rules use `Read(./path)`, `Write(./path)`, `Bash(command *)` and `Mcp(server)`. Evaluation is deny > plan read-only > ask > per-category allowlist; a `deny` on a directory covers its subtree. An `ask` match adds an external approval of class `settings-permission`; it cannot waive a policy approval. If any `allow` rule exists for a category, unmatched calls in that category are denied. Path rules reject absolute paths and `..`. Unsupported tools and malformed rules fail closed.
 
-Rules map to the model-facing tools: `Read` covers `read` and `list` (directory), `Write` covers `write`, and `Bash` covers `command`. Native capabilities are separate `native.read` / `native.control` actions governed by the work contract and signed policy; their repository index excludes `.git`, `.jani`, `.env`, `target`, `claims`, generated directories and protected path components, but a project `Read` deny rule is not applied as an index filter.
+Rules map to the model-facing tools: `Read` covers `read`, `view_image`, `list` and `search` (directory), `Write` covers `write` and `edit`, `Bash` covers `command`, and `Mcp(server)` or `Mcp(server__tool*)` covers [MCP server](#mcp-servers) tools. No rule grants a fetch host. Native capabilities are separate `native.read` / `native.control` actions governed by the work contract and signed policy; their repository index excludes `.git`, `.jani`, `.env`, `target`, `claims`, generated directories and protected path components, but a project `Read` deny rule is not applied as an index filter.
 
 The full example is [settings.example.json](schemas/settings.example.json) and the JSON Schema is [settings.schema.json](schemas/settings.schema.json); field notes and signing formats are in [schema notes](schemas/README.md). The worktree `.jani/settings.json` is unignored so a project can commit non-secret settings; journals, approvals and ledgers remain untracked, and the user-wide file lives outside the repository.
 
@@ -110,13 +116,50 @@ The full example is [settings.example.json](schemas/settings.example.json) and t
 - `JANI_WRITE_PATHS`, `JANI_EXEC_PROGRAMS` and `JANI_SKILL_DIRS` provide environment equivalents where supported.
 - `JANI_UPDATE_SOURCE` supplies the release origin for `jani update`; `--source` overrides it. It selects where artifacts are fetched from and grants no workspace, model or authority settings. `JANI_UPDATE_KEYS` supplies comma-separated trusted Ed25519 release signers (`ID:HEX` or bare `HEX`); repeatable `--update-key` appends CLI trust roots. Update trust roots are never read from worktree settings. `JANI_UPDATE_RETRY_BASE_MS` tunes the exponential backoff base for update fetches (default 400; the cap is 8 seconds).
 
+## Model requests and context
+
+| Setting | Meaning |
+| --- | --- |
+| `--max-output-tokens N`, `JANI_MAX_OUTPUT_TOKENS`, settings `maxOutputTokens` | Output ceiling per reply. Anthropic requests default to 16,384. An OpenAI-compatible provider is sent a limit only when you set one |
+| `--context-tokens N`, `JANI_CONTEXT_TOKENS` | Conversation kept before older tool output is cleared, 8,000 to 2,000,000 (default 65,536). Set it to what your model really accepts |
+| `JANI_PROMPT_CACHE` | `off` stops marking Anthropic requests for prompt caching, which is otherwise on |
+| `--no-project-instructions` | Do not show `AGENTS.md` or `CLAUDE.md` to the model |
+
+## Reach beyond the worktree
+
+These are operator inputs only. No worktree or settings file can add to them. The behaviour is described in the [command-line reference](CLI_REFERENCE.md#mcp-servers).
+
+| Setting | Meaning |
+| --- | --- |
+| `--mcp-config FILE`, `JANI_MCP_CONFIG` | MCP server list; default `mcp.json` beside the user settings. `--no-mcp-servers` starts none |
+| `--allow-fetch HOST`, `JANI_ALLOW_FETCH` (comma separated) | Hosts the `fetch` tool may read; both add up. At most 64 |
+| `--image FILE` | Images for the first prompt of `run` or `repl`; at most 8 |
+| `--vision`, `--no-vision`, `JANI_VISION=on\|off` | Whether the model takes images |
+
+### MCP servers
+
+The file is strict JSON, at most 64 KB: `{"version": 1, "mcpServers": {NAME: {...}}}`, with at most 16 servers and names of 1 to 24 letters, digits or hyphens.
+
+| Field | Meaning |
+| --- | --- |
+| `command`, `args` | A local server. Give either `command` or `url` |
+| `env`, `inheritEnv` | Variables to set, and names to pass through, beyond a minimal base. Model credential names are refused |
+| `runInWorktree` | Start in the worktree instead of beside this file |
+| `url`, `bearerTokenEnv` | A streamable HTTP server: HTTPS, or HTTP to this machine; the token is read from the named variable |
+| `tools` | Offer only these tools |
+| `allow` | Tools that run without asking |
+| `readOnly` | Tools you vouch only read: they run without asking, also in Plan mode |
+| `timeoutSeconds` | Per request, default 60, at most 600 |
+| `disabled` | Keep the entry without using it |
+
 ## Enterprise inputs
 
 - Enterprise runs require a signed `--policy` with `--policy-key` trust roots, a signed `--identity` with `--identity-key` trust roots (separate from `--policy-key`), and a restricting `--contract`.
 - `--revoked-key KEY_ID` rejects a signer across the configured policy, identity, plugin and verification-receipt trust lists. Known revoked IDs also deny the same public key under its other configured names. `--revoked-key sha256:HEX` pins the SHA-256 of the raw 32-byte Ed25519 public key and still works after an old ID is removed. Use distinct IDs for rotation overlap. [Key and issuer management](security/KEY_MANAGEMENT.md)
 - `--audit-anchor PATH` appends hash-chained journal digests to an external append-only anchor sink, and `--verifier-key` checks signed `VerificationReceipt` files in `jani evidence`.
 - `JANI_UPDATE_SOURCE` supports `--allow-insecure-local-update` only for explicit loopback plain-HTTP test origins.
-- A work contract and enterprise policy narrow operator scope; neither can widen it.
+- A work contract and enterprise policy narrow operator scope; neither can widen it. New actions, such as `repo.search`, `web.fetch` and `mcp.SERVER.TOOL`, are refused by a signed policy until a rule permits them.
+- Enterprise and signed runs refuse images; enterprise and signed MCP runs refuse `--mcp-config`; `--mcp-agent-only` also refuses `--allow-fetch`.
 - `--sandbox-mode` and network restrictions must not be used to weaken required confinement. `jani sandbox doctor` reports support, not certification.
 
 ## Operational rules

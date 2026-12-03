@@ -198,7 +198,9 @@ diagnostics and should be replaced with `apiKeyEnv` in shared checkouts.
 `permissions` accepts `defaultMode` (`default` or `manual`, `acceptEdits`,
 `plan`, `auto`; never `bypassPermissions`, which exists only as a command-line
 flag), plus `allow`, `ask` and `deny` lists of `Read(./path)`,
-`Write(./path)` and `Bash(command *)` rules. Rules narrow the operator's CLI
+`Write(./path)`, `Bash(command *)` and `Mcp(server)` or `Mcp(server__tool*)`
+rules. MCP servers themselves are listed in `mcp.json`, not in settings; see
+[mcp.example.json](mcp.example.json). Rules narrow the operator's CLI
 grants, work contract and signed policy; they never widen them. Unknown fields
 fail closed. CLI flags override environment variables, which override settings.
 

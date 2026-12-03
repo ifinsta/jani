@@ -3,8 +3,8 @@ id: JANI-GOV-002
 title: "Changelog"
 status: implemented-partial
 owner: project
-version: 1.4.0
-last-reviewed: 2026-11-25
+version: 1.5.0
+last-reviewed: 2026-12-04
 source:
   - README.md
   - backend/server/src/update.rs
@@ -27,6 +27,39 @@ Commit IDs in the documentation are the ones on `main` since its history was rew
 - **No Git tags exist.** The workspace version in `Cargo.toml` is `0.1.2`.
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `da7fb07` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `da7fb07` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
+
+## Unreleased: agent reliability and reach
+
+Tested with scripted providers and local test servers. No real-model evaluation was run.
+
+**Reliability**
+
+- **Files.** `read`, `list` and `search` are paged and say what they left out. New `search` and exact-text `edit` tools. `write` replaces a file only if the conversation has been shown all of it.
+- **Long turns.** A turn is trimmed to fit the context (`--context-tokens`). A reply cut off by the output limit is continued up to three times, and a tool call cut in half is not run. The default output limit is 16384 tokens; OpenAI-compatible requests carry a limit only when one is set.
+- **Cost.** Anthropic prompt caching is used (`JANI_PROMPT_CACHE`).
+- **Project instructions.** `AGENTS.md`, or `CLAUDE.md` without it, is shown to the model; `--no-project-instructions` turns this off.
+- **Undo.** `jani undo` and `/undo` put back files changed by `write` and `edit`, leaving files that changed since. Command and MCP effects are not covered.
+- **Resume.** `jani resume --task ID` continues a task whose process ended. Nothing is run again. A live task is refused with `TASK_STILL_RUNNING`.
+- **Evaluation.** A stress suite covers large files, wide trees and long turns (`eval/stress`).
+
+**Sandboxing**
+
+- New `--sandbox seatbelt` (macOS, also chosen by `auto`) and `--sandbox appcontainer` (Windows, only when asked for). Per-user toolchains on Windows need a grant to `ALL APPLICATION PACKAGES`; credential files are set apart for the length of a command. `jani sandbox run` tries one command under a backend. See [platform support](docs/PLATFORM_SUPPORT.md).
+
+**Reach**
+
+- **MCP servers** from `mcp.json`, local or streamable HTTP, with tools only. Every call goes through the broker; unlisted changes ask, and Auto mode refuses them. Local servers are not sandboxed.
+- **Web fetch** from hosts named with `--allow-fetch`.
+- **Images** from the operator (`--image`, `/image`) and the worktree (`view_image`). The web workspace has no image upload.
+
+**Compatibility**
+
+- Signed policies deny the new actions `repo.search`, `web.fetch` and `mcp.SERVER.TOOL` until a rule permits them.
+- Settings permission rules accept `Mcp(...)`.
+
+**CI**
+
+- A `sandbox-hosts` job runs a confinement test on Linux, macOS and Windows runners. The test step uses `--no-fail-fast`.
 
 ## Unreleased: goals and following the work
 

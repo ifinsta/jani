@@ -219,6 +219,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_documented_example_loads() {
+        let servers = parse(include_str!("../../../docs/schemas/mcp.example.json")).unwrap();
+        assert_eq!(servers.len(), 2);
+    }
+
+    #[test]
     fn both_transports_parse_and_disabled_servers_are_dropped() {
         let servers = parse(
             r#"{"version":1,"mcpServers":{
