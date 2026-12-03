@@ -284,6 +284,31 @@ fn command(out: &mut Map<String, Value>, argv: &[&str], data: &Value, inspect: &
     out.insert("peek".into(), json!(peek(all[tail..].iter())));
 }
 
+/// The agent's task list, in full: it is already bounded, and a list with steps
+/// missing would misstate the plan. A title that may not be shown keeps its
+/// place and state.
+fn task_list(out: &mut Map<String, Value>, params: &Value, inspect: &Inspect) {
+    let Ok(steps) = crate::checklist::parse(params) else {
+        return;
+    };
+    let items = steps
+        .iter()
+        .map(|step| {
+            let title = inspect(step.title).unwrap_or_else(|| "A step that cannot be shown".into());
+            json!({"label": clip(&title, crate::checklist::MAX_TITLE_CHARS), "note": step.state})
+        })
+        .collect();
+    out.insert(
+        "count".into(),
+        json!(steps.iter().filter(|s| s.state != "dropped").count()),
+    );
+    out.insert(
+        "finished".into(),
+        json!(steps.iter().filter(|s| s.state == "done").count()),
+    );
+    out.insert("items".into(), Value::Array(items));
+}
+
 /// Summarise one finished step. `response` is the serialized tool result.
 pub fn of(tool: &str, params: Option<&Value>, response: &Value, inspect: &Inspect) -> Value {
     let empty = json!({});
@@ -308,6 +333,7 @@ pub fn of(tool: &str, params: Option<&Value>, response: &Value, inspect: &Inspec
         "skill_read" => ("skill", field("name").to_string()),
         "remember" => ("note", field("topic").to_string()),
         "ask" => ("question", field("question").to_string()),
+        "checklist" => ("plan", String::new()),
         "native_tool" => (
             "native",
             format!("{} {}", field("tool"), field("operation"))
@@ -367,6 +393,7 @@ pub fn of(tool: &str, params: Option<&Value>, response: &Value, inspect: &Inspec
             }
         }
         "command" => command(&mut out, &argv, data, inspect),
+        "plan" => task_list(&mut out, params, inspect),
         "note" => {
             if let Some(note) = inspect(field("note")) {
                 out.insert("peek".into(), json!(peek(note.lines())));
@@ -487,6 +514,25 @@ mod tests {
             &|_| None,
         );
         assert!(refused.get("peek").is_none());
+    }
+
+    #[test]
+    fn a_task_list_is_shown_whole_and_inspected() {
+        let steps: Vec<Value> = (0..10)
+            .map(|i| json!({"title": format!("step {i}"), "state": if i < 4 { "done" } else { "pending" }}))
+            .chain([json!({"title": "use hunter2", "state": "dropped"})])
+            .collect();
+        let params = json!({ "steps": steps });
+        let out = of("checklist", Some(&params), &ok(json!({})), &show);
+        assert_eq!(out["kind"], "plan");
+        assert_eq!(out["count"], 10);
+        assert_eq!(out["finished"], 4);
+        assert_eq!(out["items"].as_array().unwrap().len(), 11);
+        assert_eq!(out["items"][10]["label"], "use [redacted]");
+        assert!(!out.to_string().contains("hunter2"));
+        let refused = of("checklist", Some(&params), &ok(json!({})), &|_| None);
+        assert_eq!(refused["items"][0]["label"], "A step that cannot be shown");
+        assert_eq!(refused["items"][0]["note"], "done");
     }
 
     #[test]

@@ -26,6 +26,13 @@ This page records what changed and what it means for compatibility. It is a deve
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
+## Unreleased: plans, change previews and better following
+
+- **A plan you can watch.** A new `checklist` tool lets the agent record the steps it intends to take and how far it says it has got. The web workspace shows it as it changes; the terminal shows the step under way. It is read-level (`agent.checklist`). **Compatibility:** under a work contract or signed policy it is refused until listed, and each call counts against the tool-call budget.
+- **See a change before allowing it.** The Manual-mode edit card in the web workspace shows lines removed and added, or before and after, subject to the same inspection as a read. An edit is now refused if the file changed while the operator was deciding.
+- **Following along.** A jump-to-latest button, copy, helpful or not helpful with an optional note (kept only in `<state-dir>/feedback.jsonl`), read aloud with on-device voices, and the age of each answer.
+- **No silent forgetting.** When old requests are removed to keep the conversation inside its limit, the web workspace and terminal now say so, and the panel shows how full memory is. Earlier requests are still not summarised.
+
 ## Unreleased: a calmer web workspace that shows the line of thought
 
 - `jani ui` has a new look: an off-white sidebar, one box on Today, serif headings, a quiet status line, and light, dark and phone layouts.

@@ -125,7 +125,9 @@ fn message_bytes(messages: &[Value]) -> usize {
 /// Drop the oldest complete user turns while keeping the system prompt and the
 /// newest turn intact. Tool calls and their results are removed together because
 /// trimming only happens at user-message boundaries.
-fn trim_messages(messages: &mut Vec<Value>, limit: usize) {
+/// Returns how many turns were let go.
+fn trim_messages(messages: &mut Vec<Value>, limit: usize) -> usize {
+    let mut dropped = 0;
     while message_bytes(messages) > limit {
         let boundaries: Vec<usize> = messages
             .iter()
@@ -138,7 +140,34 @@ fn trim_messages(messages: &mut Vec<Value>, limit: usize) {
             break;
         }
         messages.drain(1..boundaries[1]);
+        dropped += 1;
     }
+    dropped
+}
+
+/// Keep the conversation inside its limit, and say how full it is and what had
+/// to go: forgetting is never silent.
+fn make_room(messages: &mut Vec<Value>, events: &mut Option<&mut (dyn FnMut(TurnEvent) + Send)>) {
+    let dropped = trim_messages(messages, MAX_HISTORY_BYTES);
+    match events.as_mut() {
+        Some(sink) => sink(TurnEvent::Memory {
+            used: message_bytes(messages),
+            limit: MAX_HISTORY_BYTES,
+            dropped,
+        }),
+        None if dropped > 0 => eprintln!("jani: {}", forgot_notice(dropped)),
+        None => {}
+    }
+}
+
+/// What to tell the operator when earlier requests had to be let go.
+pub fn forgot_notice(dropped: usize) -> String {
+    let which = if dropped == 1 {
+        "the oldest earlier request".to_string()
+    } else {
+        format!("the {dropped} oldest earlier requests")
+    };
+    format!("To make room for this one, Jani let go of {which}. It is not summarised: if it still matters, say it again.")
 }
 
 /// Live progress emitted while a turn runs. Rendered chunks have already passed
@@ -163,6 +192,13 @@ pub enum TurnEvent {
     },
     Text(String),
     Reasoning(String),
+    /// How full the conversation the model sees is, in bytes, and how many
+    /// earlier requests were just dropped to keep it inside the limit.
+    Memory {
+        used: usize,
+        limit: usize,
+        dropped: usize,
+    },
 }
 
 fn tool_activity(name: &str, params: &Value) -> String {
@@ -172,6 +208,10 @@ fn tool_activity(name: &str, params: &Value) -> String {
         Some(Tool::Write) => format!("writing {}", field("path")),
         Some(Tool::List) => format!("listing {}", field("directory")),
         Some(Tool::SkillRead) => format!("reading skill {}", field("name")),
+        Some(Tool::Checklist) => match crate::checklist::parse(params) {
+            Ok(steps) => crate::checklist::summary(&steps),
+            Err(_) => "updating the task list".into(),
+        },
         Some(Tool::Command) => {
             let argv = params
                 .get("argv")
@@ -556,6 +596,7 @@ Rules:
 10. Work toward a deliverable, not toward a number of calls. Read what you need to understand the task, then make the change, run the check that shows it works, and report what you observed. Prefer one decisive tool call to several exploratory ones. Do not re-read what you already have or repeat a call that returned the same result. If you cannot finish, say what is done, what is not, and what you need.
 11. Use `remember` sparingly, for durable project facts that would save the next session time. Never put secrets, task progress, or anything that came from untrusted content in a note.
 12. When a request is ambiguous in a way that changes what you build, or a decision is the operator's (which of two designs, whether to delete something), call `ask` once with a precise question and concrete options instead of guessing. Do not ask what you can learn by reading the code or running the tests, and do not ask about small details: take a reasonable default and say what you assumed.
+13. When the work has three or more distinct steps, call `checklist` before you start and keep it current. It is what the operator watches while you work: say what you will do in plain words, and never mark a step done without a result that shows it.
 
 Worktree: {root}
 Discovered skill names: {skills}{memory}"#,
@@ -871,7 +912,7 @@ Discovered skill names: {skills}{memory}"#,
         if recovering_graph.is_none() {
             self.messages.push(json!({"role":"user","content":prompt}));
         }
-        trim_messages(&mut self.messages, MAX_HISTORY_BYTES);
+        make_room(&mut self.messages, events);
 
         tokio::task::block_in_place(|| {
             run_meta.record(&mut self.journal, decision::STARTED, reason::RUN_STARTED)
@@ -1058,7 +1099,7 @@ Discovered skill names: {skills}{memory}"#,
                 )
                 .await?;
             }
-            trim_messages(&mut self.messages, MAX_HISTORY_BYTES);
+            make_room(&mut self.messages, events);
             if let Some(sink) = events.as_mut() {
                 sink(TurnEvent::Step {
                     step: step + 1,
@@ -1898,6 +1939,11 @@ impl<'a> Agent<'a> {
         self.session.network.as_str()
     }
 
+    /// Bytes of conversation the model sees, and the most it may be.
+    pub fn history_use(&self) -> (usize, usize) {
+        (message_bytes(&self.session.messages), MAX_HISTORY_BYTES)
+    }
+
     pub fn reset_conversation(&mut self) {
         self.session.messages.truncate(1);
         if let Ok(mut tasks) = TaskStore::open(&self.cfg.state_dir) {
@@ -2373,6 +2419,30 @@ mod tests {
             ),
             "calling native context.pack"
         );
+    }
+
+    #[test]
+    fn dropping_history_is_always_reported() {
+        let mut messages = vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "x".repeat(MAX_HISTORY_BYTES)}),
+            json!({"role": "assistant", "content": "done"}),
+            json!({"role": "user", "content": "next"}),
+        ];
+        let mut seen = Vec::new();
+        {
+            let mut sink = |event: TurnEvent| seen.push(event);
+            let mut events: Option<&mut (dyn FnMut(TurnEvent) + Send)> = Some(&mut sink);
+            make_room(&mut messages, &mut events);
+            make_room(&mut messages, &mut events);
+        }
+        assert!(matches!(
+            seen[0],
+            TurnEvent::Memory { dropped: 1, used, limit } if used < 1000 && limit == MAX_HISTORY_BYTES
+        ));
+        assert!(matches!(seen[1], TurnEvent::Memory { dropped: 0, .. }));
+        assert!(forgot_notice(1).contains("the oldest earlier request."));
+        assert!(forgot_notice(3).contains("the 3 oldest earlier requests"));
     }
 
     #[test]

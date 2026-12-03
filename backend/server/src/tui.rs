@@ -1070,6 +1070,11 @@ impl State {
             TurnEvent::Step { step, max_steps } => {
                 live.activity = format!("step {step}/{max_steps}");
             }
+            TurnEvent::Memory { dropped, .. } => {
+                if dropped > 0 {
+                    self.push(Entry::new(Kind::Note, crate::agent::forgot_notice(dropped)));
+                }
+            }
             TurnEvent::ToolStarted { activity, .. } => live.activity = activity,
             TurnEvent::ToolFinished {
                 name,

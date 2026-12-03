@@ -129,6 +129,8 @@ const MAX_QUESTION_CHARS: usize = 500;
 const MAX_OPTIONS: usize = 6;
 const MAX_OPTION_CHARS: usize = 100;
 
+const MAX_FINGERPRINT_BYTES: u64 = 4 * 1024 * 1024;
+
 fn question_from(args: &Value) -> Result<Question, String> {
     let text = get_str(args, "question")?.trim().to_string();
     if text.is_empty() || text.chars().count() > MAX_QUESTION_CHARS {
@@ -261,6 +263,17 @@ impl<'a> Broker<'a> {
                     resource: "question".into(),
                 })
             }
+            Tool::Checklist => {
+                crate::checklist::parse(args)?;
+                Ok(Call {
+                    action: action::AGENT_CHECKLIST.into(),
+                    // Showing a list changes nothing, so it needs no write or exec grant.
+                    // A contract or signed policy still has to permit it.
+                    effect: Effect::Read,
+                    risk: RiskTier::R0,
+                    resource: "checklist".into(),
+                })
+            }
             Tool::Remember => {
                 get_str(args, "topic")?;
                 get_str(args, "note")?;
@@ -370,8 +383,9 @@ impl<'a> Broker<'a> {
                     })
                     .transpose()?)
             }
-            // Notes and questions touch no path or command: nothing for settings permissions to match.
-            Tool::Plugin | Tool::Remember | Tool::Ask => Ok(None),
+            // Notes, questions and task lists touch no path or command: nothing for
+            // settings permissions to match.
+            Tool::Plugin | Tool::Remember | Tool::Ask | Tool::Checklist => Ok(None),
         }
     }
 
@@ -579,6 +593,84 @@ impl<'a> Broker<'a> {
         }
     }
 
+    /// A fingerprint of what is at `path` now. Only an ordinary file of modest
+    /// size is read; anything else is told apart by its kind, size and time.
+    fn edit_target(&self, path: &str) -> Option<String> {
+        let target = self.cfg.root.join(path);
+        let meta = std::fs::symlink_metadata(&target).ok()?;
+        if meta.is_file() && meta.len() <= MAX_FINGERPRINT_BYTES {
+            return std::fs::read(target).ok().map(|bytes| sha256_hex(&bytes));
+        }
+        Some(format!(
+            "{:?}:{}:{:?}",
+            meta.file_type(),
+            meta.len(),
+            meta.modified().ok()
+        ))
+    }
+
+    /// What the edit would change, and the fingerprint of the file it was
+    /// compared with. Showing the current file is a read: the same protected
+    /// paths, read rules and contract apply as when the agent reads it.
+    fn edit_preview(&self, path: &str, args: &Value) -> (crate::preview::Preview, Option<String>) {
+        use crate::preview::Preview;
+        let seen = self.edit_target(path);
+        let after = args.get("content").and_then(Value::as_str).unwrap_or("");
+        let before = if self.cfg.root.join(path).exists() {
+            let resource = format!("repo:{path}");
+            let ruled_out = self.cfg.permissions.as_ref().is_some_and(|policy| {
+                let request = PermissionRequest::Read {
+                    path,
+                    directory: false,
+                };
+                matches!(
+                    policy.check(Some(&request), Effect::Read),
+                    PermissionVerdict::Deny { .. } | PermissionVerdict::Ask { .. }
+                )
+            });
+            if ruled_out || !contract_allows_action(self.contract, action::REPO_READ, &resource) {
+                return (
+                    Preview::unavailable(
+                        "Reading this file is restricted, so the change is not shown here.",
+                    ),
+                    seen,
+                );
+            }
+            match (Workspace { cfg: self.cfg }).read(path) {
+                Ok(text) => Some(text),
+                Err(_) => {
+                    return (
+                        Preview::unavailable(
+                            "The current file cannot be shown (protected, too large or not text).",
+                        ),
+                        seen,
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        // As strict as showing the result of a read: restricted content, and
+        // anything above the contract's ceiling, is withheld.
+        let resource = format!("repo:{path}");
+        let ceiling = self
+            .contract
+            .and_then(|contract| contract.spec.data_classification);
+        let preview = crate::preview::of(before.as_deref(), after, &|text| {
+            let found = self
+                .governance
+                .classify_tool_output("tool-output", &resource, text)
+                .effective;
+            if found >= Classification::Restricted || ceiling.is_some_and(|max| found > max) {
+                return None;
+            }
+            self.governance
+                .inspect_model_output(text, "edit-preview")
+                .ok()
+        });
+        (preview, seen)
+    }
+
     /// Manual mode: put an edit to the operator and act on the answer. "Session"
     /// switches the live mode to Edit automatically, so the next edit does not ask.
     fn edit_consent(
@@ -624,16 +716,26 @@ impl<'a> Broker<'a> {
         } else {
             "create"
         };
-        let answer = consent.ask(&ConsentRequest::edit(
-            path.clone(),
-            format!("{verb} {path} ({bytes} bytes)"),
-        ));
+        let mut request =
+            ConsentRequest::edit(path.clone(), format!("{verb} {path} ({bytes} bytes)"));
+        let (preview, seen) = self.edit_preview(&path, args);
+        request.preview = Some(preview);
+        let answer = consent.ask(&request);
         if let Err(expired) = self
             .policy
             .authority_window(Some(self.identity))
             .require_current()
         {
             return Err(refuse(self, expired.reason(), expired.to_string()));
+        }
+        // The approval was for a change from what the operator saw. If the file
+        // moved while they were deciding, ask again rather than overwrite it.
+        if answer != ConsentAnswer::Deny && self.edit_target(&path) != seen {
+            return Err(refuse(
+                self,
+                "edit_target_changed",
+                format!("`{path}` changed while the operator was deciding, so nothing was written. Read it again before editing"),
+            ));
         }
         match answer {
             ConsentAnswer::Deny => {
@@ -1578,6 +1680,14 @@ impl<'a> Broker<'a> {
                     self.cfg.permissions.as_ref(),
                 )?;
                 Ok((data, None, None))
+            }
+            Tool::Checklist => {
+                let steps = crate::checklist::parse(args)?;
+                Ok((
+                    json!({"steps": steps.len(), "note": "The operator can see this list."}),
+                    None,
+                    None,
+                ))
             }
             Tool::Ask => {
                 let question = question_from(args)?;
@@ -2791,6 +2901,103 @@ mod tests {
             assert!(error.contains("--permission-mode acceptEdits"), "{error}");
         }
         assert!(!env.dir.join("src/new.txt").exists());
+        cleanup(env);
+    }
+
+    /// Answers an edit only after looking at what it was shown, and may change
+    /// the file while "deciding".
+    struct Reviewer {
+        seen: Arc<Mutex<Vec<crate::preview::Preview>>>,
+        meanwhile: Option<(PathBuf, &'static str)>,
+    }
+
+    impl crate::consent::Consent for Reviewer {
+        fn ask(&self, request: &crate::consent::ConsentRequest) -> ConsentAnswer {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(request.preview.clone().expect("an edit carries a preview"));
+            if let Some((path, text)) = &self.meanwhile {
+                fs::write(path, text).unwrap();
+            }
+            ConsentAnswer::Once
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_is_shown_as_a_change_before_anything_is_written() {
+        use crate::permissions::Mode;
+        let (mut env, _) = mode_env(Mode::Manual, &[]);
+        fs::write(env.dir.join("src/a.txt"), "one\ntwo\n").unwrap();
+        let seen: Arc<Mutex<Vec<crate::preview::Preview>>> = Default::default();
+        env.consent = Some(Box::new(Reviewer {
+            seen: seen.clone(),
+            meanwhile: None,
+        }));
+        {
+            let mut broker = env.broker();
+            let result = broker.invoke(
+                "inv-1",
+                "write",
+                &json!({"path": "src/a.txt", "content": "one\n2\n"}),
+            );
+            assert_eq!(result.status, "ok", "{:?}", result.error);
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen[0].added, seen[0].removed), (1, 1));
+        assert!(!seen[0].new_file);
+        assert!(seen[0].lines.iter().any(|l| l.text == "two"));
+        drop(seen);
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restricted_file_is_not_echoed_into_the_approval() {
+        use crate::permissions::Mode;
+        let (mut env, _) = mode_env(Mode::Manual, &[]);
+        fs::write(env.dir.join("src/a.txt"), "card 4111 1111 1111 1111\n").unwrap();
+        let seen: Arc<Mutex<Vec<crate::preview::Preview>>> = Default::default();
+        env.consent = Some(Box::new(Reviewer {
+            seen: seen.clone(),
+            meanwhile: None,
+        }));
+        {
+            let mut broker = env.broker();
+            write_file(&mut broker, "inv-1", "src/a.txt");
+        }
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].lines.is_empty());
+        assert!(seen[0].note.as_deref().unwrap().contains("restricted"));
+        drop(seen);
+        cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_changes_while_the_operator_decides_is_not_overwritten() {
+        use crate::permissions::Mode;
+        let (mut env, _) = mode_env(Mode::Manual, &[]);
+        let target = env.dir.join("src/a.txt");
+        fs::write(&target, "one\n").unwrap();
+        env.consent = Some(Box::new(Reviewer {
+            seen: Default::default(),
+            meanwhile: Some((target.clone(), "someone else's work\n")),
+        }));
+        {
+            let mut broker = env.broker();
+            let result = write_file(&mut broker, "inv-1", "src/a.txt");
+            assert_eq!(result.status, "denied");
+            assert!(result
+                .error
+                .unwrap()
+                .contains("changed while the operator was deciding"));
+        }
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "someone else's work\n"
+        );
         cleanup(env);
     }
 

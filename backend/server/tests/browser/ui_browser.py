@@ -13,10 +13,16 @@ env = dict(os.environ, JANI_API_KEY='test-key', GIT_AUTHOR_NAME='t', GIT_AUTHOR_
 subprocess.run('git init -q && echo "# demo" > README.md && git add -A && git commit -qm init', shell=True, cwd=repo, env=env, check=True)
 fp = subprocess.Popen([sys.executable, FAKE, '18941'])
 time.sleep(1)
+def plan(first, second, third):
+    return {'tool': 'checklist', 'args': {'steps': [{'title': 'Agree where to start', 'state': first}, {'title': 'Build the project', 'state': second}, {'title': 'Write down the notes', 'state': third}]}}
 req = urllib.request.Request('http://127.0.0.1:18941/__script', method='POST', data=json.dumps({'turns': [[
+    plan('active', 'pending', 'pending'),
     {'tool': 'ask', 'args': {'question': 'Which folder should I start with?', 'options': ['The backend', 'The frontend']}},
+    plan('done', 'active', 'pending'),
     {'tool': 'command', 'args': {'argv': ['make', 'deploy'], 'timeout_secs': 20}},
-    {'tool': 'write', 'args': {'path': 'out/notes.txt', 'content': 'hi'}},
+    plan('done', 'done', 'active'),
+    {'tool': 'write', 'args': {'path': 'out/notes.txt', 'content': 'hi\nfirst draft\n'}},
+    {'tool': 'write', 'args': {'path': 'out/notes.txt', 'content': 'hi\nfinal wording\n'}},
     {'final': 'Done. I asked which folder, ran the build, and wrote `out/notes.txt`.'}]]}).encode())
 urllib.request.urlopen(req)
 ui = subprocess.Popen([JANI, 'ui', '--port', '18942', '--api-base', 'http://127.0.0.1:18941/v1', '--model', 'scripted', '--state-dir', os.path.join(work, 'state'), '--allow-write', '--write-path', 'out', '--exec', 'smart'], cwd=repo, env=env, stdout=subprocess.PIPE, text=True)
@@ -45,10 +51,26 @@ try:
                 p.wait_for_selector('[data-consent]', timeout=20000); check('command consent card appears before anything runs', not os.path.exists(os.path.join(repo, 'out/notes.txt')))
                 p.wait_for_selector('.jr.live .gn-g', timeout=10000)
                 check('while it waits, the line of thought says so and shows nothing as running', 'Waiting for you' in p.inner_text('.jr.live .jr-h') and p.query_selector('.jr.live .gn-w') is None, p.inner_text('.jr.live'))
+                shown = p.inner_text('#rs .jr.live') + p.inner_text('#rctx')
+                check('the plan shows what is done and what is under way while Jani waits', all(t in shown for t in ['Agree where to start', 'Build the project', 'Write down the notes']) and '1 of 3 done' in shown and p.query_selector('#rctx .checks li.active') is not None and 'Build the project' in p.inner_text('#rctx .checks li.active'), shown)
                 p.click('[data-consent="once"]')
                 # Manual mode (the workspace default) also asks before the edit, with its own card and words.
-                p.wait_for_function("()=>[...document.querySelectorAll('.card.gate .what')].some(e=>/change a file/.test(e.textContent))", timeout=20000)
+                p.wait_for_function("()=>[...document.querySelectorAll('.card.gate .what')].some(e=>/create a file/.test(e.textContent))", timeout=20000)
                 check('an edit asks first in Manual mode, naming the file, and nothing is written yet', 'out/notes.txt' in p.inner_text('.card.gate') and not os.path.exists(os.path.join(repo, 'out/notes.txt')) and p.query_selector('[data-consent="always"]') is None, p.inner_text('.card.gate'))
+                new = p.inner_text('.card.gate .chg')
+                check('a new file is shown in full before it is created', 'New file, 2 lines' in new and 'first draft' in new and len(p.query_selector_all('.card.gate .chg-l li.add')) == 2, new)
+                p.click('[data-consent="once"]')
+                p.wait_for_function("()=>[...document.querySelectorAll('.card.gate .what')].some(e=>/change a file/.test(e.textContent))", timeout=20000)
+                card = p.inner_text('.card.gate .chg')
+                check('an edit shows what would be removed and added, and the file is still as it was', '1 line added, 1 line removed' in card and 'first draft' in p.inner_text('.chg-l li.del') and 'final wording' in p.inner_text('.chg-l li.add') and 'first draft' in open(os.path.join(repo, 'out/notes.txt')).read(), card)
+                p.click('.card.gate [data-chg="before"]'); p.wait_for_timeout(150); was = p.inner_text('.chg-l')
+                p.click('.card.gate [data-chg="after"]'); p.wait_for_timeout(150); will = p.inner_text('.chg-l')
+                check('before and after can each be read on their own', 'first draft' in was and 'final wording' not in was and 'final wording' in will and 'first draft' not in will and p.get_attribute('.card.gate [data-chg="after"]', 'aria-pressed') == 'true', was + ' | ' + will)
+                p.evaluate('document.querySelector("#rb").scrollTop=0'); p.wait_for_selector('#jump:not([hidden])', timeout=5000)
+                check('after scrolling up, a way back appears and says Jani needs you', 'Needs you' in p.inner_text('#jump') and 'Jani needs you' in p.get_attribute('#jump', 'aria-label'), p.inner_text('#jump'))
+                p.click('#jump'); p.wait_for_selector('#jump', state='hidden', timeout=5000)
+                p.wait_for_function('()=>{const e=document.querySelector("#rb");return e.scrollHeight-e.scrollTop-e.clientHeight<80}', timeout=5000)
+                check('jumping lands back on the newest work', p.query_selector('#jump:not([hidden])') is None)
                 p.click('[data-consent="once"]')
                 for _ in range(60):
                     if p.query_selector('.k-jani .t-txt'): break
@@ -129,6 +151,38 @@ try:
 
                 # Permission modes: the picker, Plan hand-off, and no Bypass unless it was asked for at startup.
                 p.evaluate('location.hash="#work"'); p.wait_for_timeout(500)
+                last = '.ev.k-jani:last-of-type'
+                answers = p.locator('#rs .k-jani'); newest = answers.nth(answers.count() - 1)
+                newest.locator('[data-reply="copy"]').click(); p.wait_for_timeout(200)
+                check('a whole answer can be copied as written', p.evaluate('navigator.clipboard.readText()').startswith('## Findings'))
+                check('every answer says when it was given', newest.locator('.age').inner_text() in ('just now', '1 minute ago'))
+                newest.locator('[data-reply="up"]').click(); p.wait_for_timeout(300)
+                check('an answer can be marked helpful', newest.locator('[data-reply="up"]').get_attribute('aria-pressed') == 'true')
+                newest.locator('[data-reply="down"]').click(); p.wait_for_selector('.fbk textarea', timeout=5000)
+                check('marking it not helpful replaces that and offers an optional note, saying where it goes', newest.locator('[data-reply="up"]').get_attribute('aria-pressed') == 'false' and 'nothing is sent anywhere' in p.inner_text('.fbk'))
+                p.fill('.fbk textarea', 'It skipped the second file.'); p.click('.fbk button[type=submit]'); p.wait_for_selector('.fbk', state='detached', timeout=5000)
+                saved = [json.loads(l) for l in open(os.path.join(work, 'state', 'feedback.jsonl'))]
+                check('the opinion and note are kept on this computer', saved[-1]['rating'] == 'down' and saved[-1]['reason'] == 'It skipped the second file.', str(saved))
+                refused = p.evaluate('async t=>{const r=await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({n:1,rating:"up"})});const s=await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json","X-Jani-Token":t},body:JSON.stringify({n:1,rating:"up"})});return [r.status,s.status]}', url.split('token=')[1])
+                check('feedback needs the token and applies only to an answer', refused == [401, 404] or refused == [403, 404], str(refused))
+                errs[:] = [e for e in errs if not re.search(r'status of 40[134]', e)]
+                check('the panel says how full conversation memory is', re.search(r'Conversation memory\s+\d+% full', p.inner_text('#rctx')) is not None, p.inner_text('#rctx'))
+                p.evaluate('document.querySelector("#rb").scrollTop=0'); p.wait_for_selector('#jump:not([hidden])', timeout=5000)
+                check('while idle the way back is a plain arrow', p.inner_text('#jump').strip() == '' and p.get_attribute('#jump', 'aria-label') == 'Jump to the latest')
+                p.click('#jump'); p.wait_for_selector('#jump', state='hidden', timeout=5000)
+                sp = b.new_context(viewport={'width': 1200, 'height': 800}).new_page()
+                sp.on('pageerror', lambda e: errs.append(str(e)))
+                sp.add_init_script("""window.__said=[];const v=[{name:'Far',lang:'en-US',localService:false},{name:'Here',lang:'en-US',localService:true}];
+                  Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>v,speak:u=>window.__said.push([u.voice&&u.voice.name,u.text]),cancel:()=>{}}});
+                  window.SpeechSynthesisUtterance=function(t){this.text=t};
+                  Object.defineProperty(SpeechSynthesisUtterance.prototype,'voice',{writable:true,value:null});""")
+                sp.goto(url); sp.wait_for_timeout(900); sp.evaluate('location.hash="#work"'); sp.wait_for_selector('#rs .k-jani [data-reply="say"]', timeout=10000)
+                again = sp.locator('#rs .k-jani'); again = again.nth(again.count() - 1)
+                check('the opinion is still shown when the page is opened again', again.locator('[data-reply="down"]').get_attribute('aria-pressed') == 'true')
+                again.locator('[data-reply="say"]').click(); sp.wait_for_timeout(200)
+                said = sp.evaluate('window.__said')
+                check('reading aloud uses a voice on this computer and skips code', len(said) == 1 and said[0][0] == 'Here' and 'Findings' in said[0][1] and 'println' not in said[0][1] and again.locator('[data-reply="say"]').get_attribute('aria-pressed') == 'true', str(said)[:300])
+                sp.context.close()
                 check('the composer shows the current mode and no Bypass banner', p.inner_text('#modeBtn').strip().startswith('Manual') and p.eval_on_selector('#modebar', 'e=>e.hidden'))
                 p.click('#modeBtn'); p.wait_for_timeout(200)
                 labels = p.eval_on_selector_all('#modeMenu [role=menuitemradio] b', 'e=>e.map(x=>x.textContent)')

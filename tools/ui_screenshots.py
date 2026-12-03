@@ -47,6 +47,12 @@ edition = "2021"
 """
 
 # One scripted model turn per message a person sends.
+def plan(first: str, second: str, third: str) -> dict:
+    titles = ("Find how the token is checked", "Make the check safe against timing", "Run the tests")
+    steps = [{"title": title, "state": state} for title, state in zip(titles, (first, second, third))]
+    return {"tool": "checklist", "args": {"steps": steps}}
+
+
 TURNS = [
     # 1. Map this project
     [
@@ -69,11 +75,15 @@ TURNS = [
     ],
     # 3. Fix it and run the tests: the command stops for a person's decision.
     [
+        plan("active", "pending", "pending"),
         {"tool": "list", "args": {"directory": "."}},
         {"tool": "read", "args": {"path": "src/auth.rs"}},
         {"tool": "command", "args": {"argv": ["grep", "-rn", "verify", "src", "tests"], "timeout_secs": 30}},
+        plan("done", "active", "pending"),
         {"tool": "write", "args": {"path": "src/auth.rs", "content": AUTH_FIXED}},
+        plan("done", "done", "active"),
         {"tool": "command", "args": {"argv": ["cargo", "test"], "timeout_secs": 60}},
+        plan("done", "done", "done"),
         {"final": "I replaced the comparison in `src/auth.rs` with a constant-time check and ran the tests."},
     ],
     # 4. A follow-up in the same task, so the Work screens show a longer answer with a code block.
@@ -214,7 +224,10 @@ def main() -> int:
             pg = page(url, 1440, 900, "light")
             ask(pg, PROMPTS[2])
             # Manual mode asks about the edit first; allow it so the picture shows the command decision.
-            pg.wait_for_selector("[data-consent]", timeout=30000)
+            pg.wait_for_selector(".card.gate .chg", timeout=30000)
+            pg.wait_for_timeout(900)
+            pg.screenshot(path=str(out / "ui-change.png"))
+            print("wrote", out / "ui-change.png")
             pg.click('[data-consent="once"]')
             pg.locator(".card.gate .what", has_text="run this command").wait_for(timeout=30000)
             pg.wait_for_timeout(600)

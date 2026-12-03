@@ -116,6 +116,8 @@ struct Transcript {
     draft: String,
     /// When the work now running was asked for, in Unix seconds.
     since: u64,
+    /// Bytes of conversation the model sees, and its limit. Zero until known.
+    memory: (usize, usize),
 }
 
 struct Shared {
@@ -298,6 +300,7 @@ impl Shared {
         };
         let mut entry = Map::new();
         entry.insert("n".into(), json!(t.next));
+        entry.insert("at".into(), json!(crate::types::now_unix()));
         entry.insert("kind".into(), json!(kind));
         entry.insert("text".into(), json!(text.into()));
         if let Value::Object(map) = extra {
@@ -347,6 +350,7 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
         t.model = agent.model().to_string();
         t.task_id = agent.task_id().to_string();
         t.turns = agent.turns();
+        t.memory = agent.history_use();
     });
     while let Some(job) = rx.recv().await {
         if shared.shutting_down.load(Ordering::SeqCst) {
@@ -411,6 +415,7 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
             t.model = agent.model().to_string();
             t.task_id = agent.task_id().to_string();
             t.turns = agent.turns();
+            t.memory = agent.history_use();
         });
     }
 }
@@ -498,6 +503,16 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
                     thought.reasoning.push_str(&text);
                     let musing = tail(&thought.reasoning, MUSING_CHARS);
                     shared.meta(|t| t.musing = musing);
+                }
+                TurnEvent::Memory {
+                    used,
+                    limit,
+                    dropped,
+                } => {
+                    shared.meta(|t| t.memory = (used, limit));
+                    if dropped > 0 {
+                        shared.push("note", crate::agent::forgot_notice(dropped), json!({}));
+                    }
                 }
                 TurnEvent::Text(text) => {
                     thought.said.push_str(&text);
@@ -955,6 +970,7 @@ fn route(shared: &Shared, request: &Request) -> Reply {
         ("GET", "/api/mode") => Ok((200, mode_view(cfg))),
         ("POST", "/api/mode") => set_mode(shared, request),
         ("POST", "/api/consent") => answer_consent(shared, request),
+        ("POST", "/api/feedback") => give_feedback(shared, request),
         ("POST", "/api/answer") => answer_question(shared, request),
         ("POST", "/api/session/cancel") => {
             // Serialize cancellation with admission/rearming.
@@ -1386,6 +1402,7 @@ fn session(shared: &Shared, request: &Request) -> Value {
         "live": t.live,
         "musing": t.musing,
         "draft": t.draft,
+        "memory": (t.memory.1 > 0).then(|| json!({"used": t.memory.0, "limit": t.memory.1})),
         "elapsed": if t.busy { crate::types::now_unix().saturating_sub(t.since) } else { 0 },
         "question": shared.gate.pending_question().map(|(id, q)| json!({
             "id": id,
@@ -1400,6 +1417,7 @@ fn session(shared: &Shared, request: &Request) -> Value {
             "command": q.argv.join(" "),
             "reason": q.reason,
             "suggest": q.suggest.join(" "),
+            "preview": q.preview.as_ref().map(crate::preview::Preview::to_json),
         })),
     })
 }
@@ -1603,6 +1621,53 @@ fn set_mode(shared: &Shared, request: &Request) -> Reply {
         shared.push("note", crate::agent::mode_notice(applied), json!({}));
     }
     Ok((200, mode_view(&shared.cfg)))
+}
+
+/// The operator's opinion of one answer, saved on this machine and nowhere else.
+fn give_feedback(shared: &Shared, request: &Request) -> Reply {
+    let body: Value = serde_json::from_slice(&request.body)
+        .map_err(|_| (400, "body must be JSON".to_string()))?;
+    let n = body["n"]
+        .as_u64()
+        .ok_or((400, "n is required".to_string()))?;
+    let rating = body["rating"]
+        .as_str()
+        .filter(|r| matches!(*r, "up" | "down" | "cleared"))
+        .ok_or((400, "rating must be up, down or cleared".to_string()))?;
+    let reason = body["reason"].as_str().unwrap_or("");
+    if reason.chars().count() > crate::feedback::MAX_REASON_CHARS {
+        return Err((400, "the reason is too long".into()));
+    }
+    let mut t = shared
+        .transcript
+        .lock()
+        .map_err(|_| server_error("session state unavailable".into()))?;
+    let (task, model) = (t.task_id.clone(), t.model.clone());
+    let entry = t
+        .entries
+        .iter_mut()
+        .find(|e| e["n"] == n && e["kind"] == "jani")
+        .ok_or((404, "that answer is no longer here".to_string()))?;
+    crate::feedback::record(
+        &shared.cfg.state_dir,
+        &crate::feedback::Feedback {
+            task: &task,
+            entry: n,
+            rating,
+            reason,
+            answer: entry["text"].as_str().unwrap_or(""),
+            model: &model,
+        },
+    )
+    .map_err(server_error)?;
+    if let Value::Object(map) = entry {
+        if rating == "cleared" {
+            map.remove("rating");
+        } else {
+            map.insert("rating".into(), json!(rating));
+        }
+    }
+    Ok((200, json!({"ok": true})))
 }
 
 /// The operator's answer to a "may I run this?" card.

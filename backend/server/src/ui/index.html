@@ -345,6 +345,58 @@ pre.rawpre{margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);background
 .tline ul{margin-top:8px;display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--text-3)}
 .tline ul li{overflow-wrap:anywhere}
 .tline ul li.now{color:var(--text);font-weight:500} .tline ul li.wait{color:var(--warn)} .tline ul li.bad{color:var(--bad)}
+.plan{margin-top:8px}
+.jr>.plan{margin:0;padding:10px 16px 12px;border-top:1px solid var(--line)}
+.work2[data-panel="open"] .jr>.plan{display:none}
+.plan-h{display:flex;justify-content:space-between;gap:12px;margin:0 0 6px;font-size:12px;color:var(--text-3)}
+.plan-h b{font-weight:600;color:var(--text-2)}
+.plan-f{margin:6px 0 0;font-size:12px;color:var(--text-3)}
+.tline ul.checks,.checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.tline .checks li,.checks li{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.45;color:var(--text-2);min-width:0}
+.checks li span:not(.sr){min-width:0;overflow-wrap:anywhere}
+.checks i{flex:none;position:relative;width:13px;height:13px;margin-top:3px;border-radius:50%;border:1.5px solid var(--line-strong)}
+.checks li.done i{border-color:var(--ok);background:var(--ok)}
+.checks li.done i::after{content:"";position:absolute;left:3.5px;top:1px;width:3px;height:6px;border:solid var(--surface);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.checks li.done span{color:var(--text-3)}
+.checks li.active{color:var(--text);font-weight:550}
+.checks li.active i{border-color:var(--brand)}
+.checks li.active i::after{content:"";position:absolute;inset:2.5px;border-radius:50%;background:var(--brand);animation:breathe 1.5s ease-in-out infinite}
+.checks li.active.left{color:var(--text-2);font-weight:400}
+.checks li.active.left i::after{animation:none}
+.checks li.dropped span{text-decoration:line-through;color:var(--text-3)}
+.checks li.dropped i{border-style:dashed}
+.chg{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;margin:10px 0}
+.chg-h{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--line);font-size:13px}
+.chg-h b{font-weight:550}
+.chg-h .seg button{padding:2px 10px;font-size:12px}
+.chg-note{margin:0;padding:8px 10px;font-size:12.5px;color:var(--text-2);background:var(--warn-tint)}
+.chg>.chg-note:only-child{border:0}
+.chg-l{list-style:none;margin:0;padding:4px 0;max-height:min(46vh,420px);overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55;background:var(--surface)}
+.chg-l li{display:flex;align-items:flex-start;gap:6px;padding:0 10px 0 4px;min-width:0}
+.chg-l .no{flex:none;width:4ch;text-align:right;color:var(--text-3);user-select:none;font-variant-numeric:tabular-nums}
+.chg-l .sign{flex:none;width:1.2ch;font-weight:700;user-select:none}
+.chg-l code{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;background:none;padding:0;font:inherit}
+.chg-l li.add{background:var(--ok-tint)} .chg-l li.add .sign{color:var(--ok)}
+.chg-l li.del{background:var(--bad-tint)} .chg-l li.del .sign{color:var(--bad)}
+.chg-l li.gap{justify-content:center;padding:2px 10px;color:var(--text-3);font-family:var(--font);font-size:12px;border-block:1px dashed var(--line)}
+.chg>p.chg-note+.chg-l{border-top:1px solid var(--line)}
+.racts{display:flex;align-items:center;gap:2px;margin-top:6px;flex-wrap:wrap}
+.racts .ibtn{color:var(--text-3)}
+.racts .ibtn:hover{color:var(--text)}
+.racts .ibtn[aria-pressed="true"]{background:var(--surface-3);color:var(--text)}
+.racts .age{margin-left:8px;font-size:12px;color:var(--text-3)}
+.fbk{display:flex;flex-direction:column;gap:8px;max-width:520px;margin-top:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--surface)}
+.fbk label{font-size:13px;font-weight:550}
+.fbk textarea{width:100%;resize:vertical;border:1px solid var(--line-strong);border-radius:var(--r);background:var(--bg);color:var(--text);font:inherit;padding:8px 10px}
+.fbk .row{display:flex;gap:8px}
+.fbk p{margin:0;font-size:12px}
+.jump{position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);z-index:5;display:flex;align-items:center;justify-content:center;gap:8px;min-width:38px;height:38px;padding:0 11px;border:1px solid var(--line-strong);border-radius:19px;background:var(--surface);color:var(--text);box-shadow:var(--shadow-pop);font-size:13px;cursor:pointer;white-space:nowrap}
+.jump[hidden]{display:none}
+.jump:hover{background:var(--surface-3)}
+.jump .dots{display:flex;gap:3px}
+.jump .dots i{width:5px;height:5px;border-radius:50%;background:var(--brand);animation:breathe 1.2s ease-in-out infinite}
+.jump .dots i:nth-child(2){animation-delay:.2s}
+.jump .dots i:nth-child(3){animation-delay:.4s}
 .used button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:5px 0;text-align:left;cursor:pointer;min-width:0}
 .used button i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--kc)}
 .used button span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -384,7 +436,7 @@ div.gn-b{cursor:default}
 .gn-more{margin:2px 0 8px;padding-left:calc(var(--in,0px) + 34px);display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .peek{width:100%;margin:0;padding:10px 14px;border-radius:var(--r-m);background:var(--surface-2);font:12px/1.6 var(--mono);white-space:pre;overflow:auto;max-height:240px}
 .link-note{font-size:12px;color:var(--text-3)}
-.k-read{--kc:var(--k-read)} .k-list{--kc:var(--k-list)} .k-search{--kc:var(--k-search)} .k-command{--kc:var(--k-command)} .k-write{--kc:var(--k-write)} .k-other{--kc:var(--k-other)}
+.k-read{--kc:var(--k-read)} .k-list{--kc:var(--k-list)} .k-search{--kc:var(--k-search)} .k-command{--kc:var(--k-command)} .k-write{--kc:var(--k-write)} .k-plan{--kc:var(--brand)} .k-other{--kc:var(--k-other)}
 
 /* ---------- the constellation: the whole line of thought, to wander through ---------- */
 .xp{position:fixed;inset:0;z-index:65;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto minmax(0,1fr);background:var(--bg)}
@@ -658,6 +710,11 @@ svg.edges path.flow{stroke-dasharray:4 7;animation:travel 1.6s linear infinite}
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
     <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="7" cy="6" r="2"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="9" r="2"/><path d="M7 8v8M17 11c0 4-6 3-10 5"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 004 0"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 5.5V5a1.5 1.5 0 00-1.5-1.5H6A1.5 1.5 0 004.5 5v8A1.5 1.5 0 006 14.5h.5"/></symbol>
+    <symbol id="i-good" viewBox="0 0 24 24"><path d="M8 10.5V20H4.5v-9.5zM8 11l4-7c1.5 0 2.5 1 2.3 2.6L13.8 10H18a2 2 0 012 2.4l-1.3 6A2 2 0 0116.7 20H8"/></symbol>
+    <symbol id="i-poor" viewBox="0 0 24 24"><path d="M8 13.5V4H4.5v9.5zM8 13l4 7c1.5 0 2.5-1 2.3-2.6L13.8 14H18a2 2 0 002-2.4l-1.3-6A2 2 0 0016.7 4H8"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4.5 9.5h3L12 6v12l-4.5-3.5h-3z"/><path d="M15.5 9.5a3.5 3.5 0 010 5M18 7a7 7 0 010 10"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M7 14l5-5 5 5"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5v4.5M15 3.5v4.5"/><path d="M6 8h12v3.2a6 6 0 01-12 0z"/><path d="M12 17.2v3.3"/></symbol>
@@ -850,7 +907,7 @@ function renderRail(){
   $$('[data-recent]',$('#rail')).forEach(function(b){b.onclick=function(){document.documentElement.removeAttribute('data-nav');$('#scrim').hidden=true;resumeTask(b.getAttribute('data-recent'))}});
   $$('.sb .nav[href]',$('#rail')).forEach(function(a){a.addEventListener('click',function(){document.documentElement.removeAttribute('data-nav');$('#scrim').hidden=true})});
 }
-function newTask(){if(T.busy){toast('Jani is working. Stop it first to start something new.',true);return}T.jopen={};T.exploded={};api('/api/session/send',{text:'/new'}).then(function(){T.entries=[];T.cleared=true;sessionPoll()}).catch(function(e){toast(e.message,true)});if(S.page!=='work')location.hash='#work';else{T.entries=[];paintWork(true)}setTimeout(function(){var t=$('#tIn');if(t)t.focus()},80)}
+function newTask(){if(T.busy){toast('Jani is working. Stop it first to start something new.',true);return}T.jopen={};T.exploded={};T.fbOpen=null;T.saying=null;if(window.speechSynthesis)speechSynthesis.cancel();api('/api/session/send',{text:'/new'}).then(function(){T.entries=[];T.cleared=true;sessionPoll()}).catch(function(e){toast(e.message,true)});if(S.page!=='work')location.hash='#work';else{T.entries=[];paintWork(true)}setTimeout(function(){var t=$('#tIn');if(t)t.focus()},80)}
 function themePref(){var t=store('jani.theme');return t==='dark'||t==='light'?t:'system'}
 function setThemePref(t){if(t==='system'){document.documentElement.removeAttribute('data-theme');store('jani.theme','system')}else{document.documentElement.setAttribute('data-theme',t);store('jani.theme',t)}}
 function theme(){var t=document.documentElement.getAttribute('data-theme');if(t)return t;return window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}
@@ -1053,7 +1110,7 @@ function sessionPoll(){
   return api('/api/session?after='+T.last).then(function(s){
     var wasBusy=T.busy,added=s.entries&&s.entries.length,prevC=T.consent&&T.consent.id,prevQ=T.question&&T.question.id;
     (s.entries||[]).forEach(function(e){T.entries.push(e);T.last=Math.max(T.last,e.n)});
-    var liveWas=JSON.stringify([T.live,!!T.draft]),draftWas=T.draft;T.live=s.live||[];T.elapsed=s.elapsed||0;T.elapsedAt=Date.now();T.musing=s.musing||'';T.draft=s.draft||'';T.busy=s.busy;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
+    var liveWas=JSON.stringify([T.live,!!T.draft]),draftWas=T.draft;T.live=s.live||[];T.elapsed=s.elapsed||0;T.elapsedAt=Date.now();T.musing=s.musing||'';T.draft=s.draft||'';T.busy=s.busy;T.memory=s.memory||null;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
     var pm=T.mode&&T.mode.id;T.mode=s.mode||T.mode;if((T.mode&&T.mode.id)!==pm){renderModeBar();if(S.page==='work')paintWork();renderStatus()}
     var ch=added||JSON.stringify([T.live,!!T.draft])!==liveWas||T.draft!==draftWas||s.busy!==wasBusy||(T.consent&&T.consent.id)!==prevC||(T.question&&T.question.id)!==prevQ;
     if(ch){renderRail();if(S.page==='work')paintWork();else if(S.page==='home'){var nd=$('#needs');if(nd&&setHtml(nd,needsHtml()))bindList(nd)}}
@@ -1079,10 +1136,68 @@ function goalText(){var e=T.entries.filter(function(x){return x.kind==='you'&&x.
 function bubble(e){
   var cls='ev k-'+e.kind;
   if(e.kind==='you')return '<div class="'+cls+' me"><div class="b"><div class="bubble me t-txt">'+rich(e.text)+'</div></div></div>';
-  if(e.kind==='jani')return '<div class="'+cls+'"><div class="b"><div class="bubble t-txt md">'+(e._md||(e._md=md(e.text,{id:e.n})))+'</div></div></div>';
+  if(e.kind==='jani')return '<div class="'+cls+'"><div class="b"><div class="bubble t-txt md">'+(e._md||(e._md=md(e.text,{id:e.n})))+'</div>'+replyActs(e)+'</div></div>';
   if(e.kind==='error')return '<div class="'+cls+'"><div class="b"><div class="note bad">'+ico('alert')+' '+esc(e.text)+'</div></div></div>';
   if(e.kind==='command')return '<div class="'+cls+'"><div class="b"><div class="note">'+ico('info')+' <code>'+esc(e.text)+'</code></div></div></div>';
   return '<div class="'+cls+'"><div class="b"><div class="note">'+esc(e.text)+'</div></div></div>';
+}
+/* What can be done with an answer. Opinions are saved on this computer and go nowhere else. */
+function replyActs(e){
+  function b(attr,icon,label,on){return '<button type="button" class="ibtn" '+attr+' data-n="'+e.n+'"'+(on===undefined?'':' aria-pressed="'+on+'"')+' aria-label="'+label+'" title="'+label+'">'+ico(icon)+'</button>'}
+  var h='<div class="racts" role="group" aria-label="About this answer">'+b('data-reply="copy"','copy','Copy the answer')+
+    b('data-reply="up"','good','Helpful',e.rating==='up')+b('data-reply="down"','poor','Not helpful',e.rating==='down')+
+    (localVoice()?b('data-reply="say"','sound',T.saying===e.n?'Stop reading':'Read aloud',T.saying===e.n):'')+
+    (e.at?'<time class="age" data-age="'+e.at+'"></time>':'')+'</div>';
+  if(T.fbOpen===e.n)h+='<form class="fbk" data-fbk="'+e.n+'"><label for="fbk'+e.n+'">What was wrong with it? <span class="faint">Optional</span></label><textarea id="fbk'+e.n+'" rows="2" maxlength="1000"></textarea><div class="row"><button class="btn sm primary" type="submit">Save note</button><button class="btn sm quiet" type="button" data-reply="close" data-n="'+e.n+'">Close</button></div><p class="faint">Marked as not helpful. This is saved on this computer only: nothing is sent anywhere, and Jani does not read it.</p></form>';
+  return h;
+}
+function entryAt(n){return T.entries.filter(function(e){return e.n===n})[0]}
+function rate(e,rating,reason){
+  return api('/api/feedback',{n:e.n,rating:rating,reason:reason||''}).then(function(){if(rating==='cleared')delete e.rating;else e.rating=rating;paintWork();return true}).catch(function(err){toast('Not saved: '+err.message,true);return false});
+}
+function onReply(t){
+  var n=+t.getAttribute('data-n'),what=t.getAttribute('data-reply'),e=entryAt(n);if(!e)return;
+  function refocus(){var el=$('#rs [data-reply="'+what+'"][data-n="'+n+'"]');if(el)el.focus({preventScroll:true})}
+  if(what==='copy'){copyText(e.text).then(function(){toast('Answer copied.')}).catch(function(){toast('Could not copy.',true)})}
+  else if(what==='up'){T.fbOpen=null;var up=e.rating==='up';rate(e,up?'cleared':'up').then(function(ok){refocus();if(ok&&!up)toast('Marked as helpful. Saved on this computer only.')})}
+  else if(what==='down'){var down=e.rating==='down';T.fbOpen=down?null:n;rate(e,down?'cleared':'down').then(function(ok){if(!ok){T.fbOpen=null;paintWork()}var box=$('#fbk'+n);if(box)box.focus();else refocus()})}
+  else if(what==='close'){T.fbOpen=null;paintWork();what='down';refocus()}
+  else if(what==='say'){say(e);refocus()}
+}
+function onFeedbackNote(ev){
+  var f=ev.target.closest('[data-fbk]');if(!f)return;ev.preventDefault();
+  var e=entryAt(+f.getAttribute('data-fbk')),text=f.querySelector('textarea').value.trim();if(!e)return;
+  if(!text){T.fbOpen=null;paintWork();return}
+  rate(e,'down',text).then(function(ok){if(!ok)return;T.fbOpen=null;paintWork();toast('Note saved on this computer.')});
+}
+/* Reading aloud uses only voices that run on this machine, so an answer is never sent away to be spoken. */
+function localVoice(){
+  if(!window.speechSynthesis||!window.SpeechSynthesisUtterance)return null;
+  var all=speechSynthesis.getVoices().filter(function(v){return v.localService}),lang=String(navigator.language||'en').slice(0,2);
+  return all.filter(function(v){return String(v.lang).slice(0,2)===lang})[0]||all[0]||null;
+}
+function say(e){
+  var was=T.saying;speechSynthesis.cancel();T.saying=null;
+  if(was!==e.n){
+    var box=document.createElement('div');box.innerHTML=e._md||md(e.text,{id:e.n});$$('.mdcode',box).forEach(function(c){c.textContent=' A block of code. '});
+    $$('p,li,h1,h2,h3,h4,tr',box).forEach(function(x){x.appendChild(document.createTextNode('. '))});
+    var u=new SpeechSynthesisUtterance(box.textContent.slice(0,6000));u.voice=localVoice();
+    u.onend=u.onerror=function(){if(T.saying===e.n){T.saying=null;paintWork()}};
+    T.saying=e.n;speechSynthesis.speak(u);
+  }
+  paintWork();
+}
+function age(at){var s=Math.max(0,Math.floor(Date.now()/1000-at));return s<60?'just now':s<3600?plural(Math.floor(s/60),'minute')+' ago':s<86400?plural(Math.floor(s/3600),'hour')+' ago':new Date(at*1000).toLocaleDateString()}
+function paintAges(){$$('[data-age]').forEach(function(el){var at=+el.getAttribute('data-age'),t=age(at);if(el.textContent!==t){el.textContent=t;el.title=new Date(at*1000).toLocaleString()}})}
+/* A way back to the newest work after scrolling up. It says whether Jani is still going or waiting on you. */
+function paintJump(){
+  var b=$('#jump'),rb=$('#rb');if(!b||!rb)return;
+  var away=!T.follow&&rb.scrollHeight-rb.scrollTop-rb.clientHeight>160,state=!away?'':(T.consent||T.question)?'wait':T.busy?'busy':'idle';
+  if(b._s===state)return;
+  if(!state&&document.activeElement===b)rb.focus({preventScroll:true});
+  b._s=state;b.hidden=!state;if(!state)return;
+  b.setAttribute('aria-label',(state==='wait'?'Jani needs you. ':state==='busy'?'Jani is still working. ':'')+'Jump to the latest');b.title='Jump to the latest';
+  b.innerHTML=(state==='busy'?'<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>':'')+ico('down')+(state==='wait'?'<span>Needs you</span>':'');
 }
 function copyText(t){
   if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(t);
@@ -1096,7 +1211,24 @@ function consentCard(c){
   return '<div class="ev"><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">Jani wants to run this command.</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div><div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has run yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow once</button><button class="btn" data-consent="session" title="Commands starting with “'+esc(c.suggest)+'” run until you close this session">Allow for this session</button><button class="btn" data-consent="always" title="Saves a rule: commands starting with “'+esc(c.suggest)+'” run without asking">Always allow “'+esc(pre)+'”</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Approving allows exactly what is shown. Anything different asks again, and your choice is recorded in Proof.</div></div></div></div></div>';
 }
 function editCard(c){
-  return '<div class="ev"><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">Jani wants to change a file.</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div><div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has changed yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow this edit</button><button class="btn" data-consent="session" title="Switches to Edit automatically: edits inside the allowed paths stop asking until you change the mode">Edit automatically</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Approving allows exactly this edit. Any other file or change asks again, and your choice is recorded in Proof.</div></div></div></div></div>';
+  var p=c.preview,made=p&&p.newFile,what=made?'Jani wants to create a file.':'Jani wants to change a file.';
+  return '<div class="ev"><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">'+what+'</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div>'+changeHtml(c)+'<div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has changed yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow this edit</button><button class="btn" data-consent="session" title="Switches to Edit automatically: edits inside the allowed paths stop asking until you change the mode">Edit automatically</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Approving allows exactly this edit. If the file changes before you decide, nothing is written. Your choice is recorded in Proof.</div></div></div></div></div>';
+}
+/* Before and after, from the comparison the server made. Colour is never the only signal: every changed line
+   carries a sign and a spoken word. */
+function changeHtml(c){
+  var p=c.preview;if(!p)return '';
+  var note=p.note?'<p class="chg-note">'+ico('info')+' '+esc(p.note)+'</p>':'';
+  if(!p.lines.length)return note;
+  var view=(T.chg&&T.chg.id===c.id&&T.chg.view)||'both',keep=view==='before'?'-':view==='after'?'+':'';
+  var sum=p.newFile?'New file, '+plural(p.added,'line'):[p.added?plural(p.added,'line')+' added':'',p.removed?plural(p.removed,'line')+' removed':''].filter(Boolean).join(', ')||'No lines added or removed';
+  var seg=p.newFile?'':'<div class="seg" role="group" aria-label="How to show the change">'+[['both','Changes'],['before','Before'],['after','After']].map(function(v){return '<button type="button" data-chg="'+v[0]+'" aria-pressed="'+(view===v[0])+'">'+v[1]+'</button>'}).join('')+'</div>';
+  var rows=p.lines.filter(function(l){return !keep||l[0]===' '||l[0]==='~'||l[0]===keep}).map(function(l){
+    if(l[0]==='~')return '<li class="gap">'+esc(l[3])+'</li>';
+    var cls=l[0]==='+'?'add':l[0]==='-'?'del':'',n=view==='before'?l[1]:view==='after'?l[2]:(l[2]!=null?l[2]:l[1]);
+    return '<li class="'+cls+'"><span class="no" aria-hidden="true">'+(n!=null?n:'')+'</span><span class="sign" aria-hidden="true">'+(cls==='add'?'+':cls==='del'?'−':'')+'</span>'+(cls?'<span class="sr">'+(cls==='add'?'Added: ':'Removed: ')+'</span>':'')+'<code>'+(esc(l[3])||' ')+'</code></li>';
+  }).join('');
+  return '<div class="chg"><div class="chg-h"><b>'+esc(sum)+'</b>'+seg+'</div>'+note+'<ol class="chg-l" tabindex="0" aria-label="'+(view==='before'?'The file before':view==='after'?'The file after':'What would change')+'">'+rows+'</ol>'+(p.cut?'<p class="chg-note">'+ico('alert')+' This is only part of the change. Long files and long lines are shortened here.</p>':'')+'</div>';
 }
 function questionCard(q){
   return '<div class="ev"><div class="b"><div class="card askc" role="group" aria-label="Question from Jani"><div class="h">'+ico('info')+'Jani has a question</div><div class="bd"><div class="what">'+esc(q.text)+'</div>'+((q.options&&q.options.length)?'<div class="opts">'+q.options.map(function(o,i){return '<button class="btn '+(i===0?'primary':'')+'" data-qa="'+i+'">'+esc(o)+'</button>'}).join('')+'</div>':'')+'<div class="own"><input type="text" id="qIn" maxlength="4000" autocomplete="off" placeholder="'+((q.options&&q.options.length)?'Or answer in your own words':'Your answer')+'" aria-label="Your answer"><button class="btn" id="qSend">Send</button><button class="btn quiet" id="qLater" title="Leave it. The question stays until you answer.">Leave for later</button></div></div></div></div></div>';
@@ -1118,16 +1250,25 @@ function ctxHtml(){
    '<div class="perm"><span class="st '+ex[0]+'">'+ex[1]+'</span><span>Run commands'+(!by&&!pl&&a.execMode==='smart'?': safe ones go ahead':'')+'</span></div>'+
    '<div class="perm"><span class="st '+(netOpen(a)?'warn':'ok')+'">'+(netOpen(a)?'Open':'Blocked')+'</span><span>Reach the internet</span></div></section>';
   var l=b&&b.ledger;
-  h+='<section><h3>Limits</h3>'+(l?[['Steps',l.toolCalls,l.maxToolCalls,''],['Spend',l.usdSpent,l.maxUsd,'$']].filter(function(r){return r[2]}).map(function(r){var p=Math.min(100,Math.round((r[1]||0)/r[2]*100));return '<div style="margin-bottom:10px"><div class="row" style="gap:6px"><span>'+r[0]+'</span><span class="sp faint num">'+(r[3]==='$'?'$'+(r[1]||0).toFixed(2)+' of $'+r[2]:(r[1]||0)+' of '+r[2])+'</span></div><div class="meter'+(p>80?' warn':'')+'" role="progressbar" aria-label="'+r[0]+'" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div></div>'}).join('')||'<div class="faint">No limit set for this task.</div>':'<div class="faint">A limit appears when a task starts.</div>')+'</section>';
+  h+='<section><h3>Limits</h3>'+(l?[['Steps',l.toolCalls,l.maxToolCalls,''],['Spend',l.usdSpent,l.maxUsd,'$']].filter(function(r){return r[2]}).map(function(r){var p=Math.min(100,Math.round((r[1]||0)/r[2]*100));return '<div style="margin-bottom:10px"><div class="row" style="gap:6px"><span>'+r[0]+'</span><span class="sp faint num">'+(r[3]==='$'?'$'+(r[1]||0).toFixed(2)+' of $'+r[2]:(r[1]||0)+' of '+r[2])+'</span></div><div class="meter'+(p>80?' warn':'')+'" role="progressbar" aria-label="'+r[0]+'" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div></div>'}).join('')||'<div class="faint">No limit set for this task.</div>':'<div class="faint">A limit appears when a task starts.</div>')+memoryHtml()+'</section>';
   h+='<section><h3>Working with</h3><div class="src">'+ico('db')+'<span style="flex:1;min-width:0"><b>Model</b> '+esc(o.model.name)+'</span></div>'+(S.tech?'<div class="faint mono">'+esc(o.model.endpointHost||'')+'</div>':'')+(o.skills.length?'<div class="faint" style="margin-top:6px">Knows '+plural(o.skills.length,'skill')+': '+esc(o.skills.slice(0,4).map(function(s){return s.name}).join(', '))+(o.skills.length>4?'…':'')+'</div>':'')+'</section>';
   return h;
 }
+/* How full the conversation the model can see is. There is no summarising step, so none is pretended. */
+function memoryHtml(){
+  var m=T.memory;if(!m||!m.limit||!T.entries.length)return '';
+  var p=Math.min(100,Math.max(1,Math.round(m.used/m.limit*100)));
+  return '<div class="mem" style="margin-top:10px"><div class="row" style="gap:6px"><span>Conversation memory</span><span class="sp faint num">'+p+'% full</span></div><div class="meter'+(p>=75?' warn':'')+'" role="progressbar" aria-label="Conversation memory" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div>'+(p>=75?'<div class="faint">When it fills, the oldest requests are let go and you are told. For a new topic, start something new.</div>':'')+'</div>';
+}
 function renderWork(){
   view.classList.add('fill');
-  view.innerHTML='<div class="work2" data-panel="'+(panelOpen()?'open':'closed')+'"><section class="run"><div class="run-body" id="rb"><div class="col"><div id="rstart"></div><div class="stream" id="rs" role="log" aria-live="off" aria-label="Activity"></div></div></div><form class="composer" id="comp"><div class="col"><div class="slash" id="slash" role="listbox" aria-label="Commands" hidden></div><div class="pmenu" id="plusMenu" role="menu" hidden></div><div class="pmenu mmenu" id="modeMenu" role="menu" aria-label="Permission mode" hidden></div><div class="pmenu pask" id="voiceAsk" role="dialog" aria-label="Voice input" hidden></div><div class="pill" id="pill"><button type="button" class="pbtn" id="plusBtn" aria-label="Add" aria-haspopup="true" aria-expanded="false" title="Add">'+ico('plus')+'</button><textarea id="tIn" rows="1" maxlength="60000" autocomplete="off" aria-label="Tell Jani what to do" placeholder="Type / for commands"></textarea><button type="button" class="pbtn" id="micBtn" aria-label="Voice input" title="Voice input">'+ico('mic')+'</button><button class="send" id="sendBtn" type="submit" aria-label="Send" title="Send (Enter)" hidden>'+ico('send')+'</button></div><div class="runbar" id="rh"></div></div></form></section><aside class="ctx" id="rctx" aria-label="Details"></aside></div>';
+  view.innerHTML='<div class="work2" data-panel="'+(panelOpen()?'open':'closed')+'"><section class="run"><div class="run-body" id="rb" tabindex="-1"><div class="col"><div id="rstart"></div><div class="stream" id="rs" role="log" aria-live="off" aria-label="Activity"></div></div></div><form class="composer" id="comp"><div class="col"><button type="button" class="jump" id="jump" hidden></button><div class="slash" id="slash" role="listbox" aria-label="Commands" hidden></div><div class="pmenu" id="plusMenu" role="menu" hidden></div><div class="pmenu mmenu" id="modeMenu" role="menu" aria-label="Permission mode" hidden></div><div class="pmenu pask" id="voiceAsk" role="dialog" aria-label="Voice input" hidden></div><div class="pill" id="pill"><button type="button" class="pbtn" id="plusBtn" aria-label="Add" aria-haspopup="true" aria-expanded="false" title="Add">'+ico('plus')+'</button><textarea id="tIn" rows="1" maxlength="60000" autocomplete="off" aria-label="Tell Jani what to do" placeholder="Type / for commands"></textarea><button type="button" class="pbtn" id="micBtn" aria-label="Voice input" title="Voice input">'+ico('mic')+'</button><button class="send" id="sendBtn" type="submit" aria-label="Send" title="Send (Enter)" hidden>'+ico('send')+'</button></div><div class="runbar" id="rh"></div></div></form></section><aside class="ctx" id="rctx" aria-label="Details"></aside></div>';
   view._h=null;view._p='work';
   var rb=$('#rb'),ti=$('#tIn');
-  rb.addEventListener('scroll',function(){T.follow=rb.scrollHeight-rb.scrollTop-rb.clientHeight<80});
+  /* Following stops only when you scroll up, so the page's own smooth scrolling never switches it off. */
+  rb._top=0;rb.addEventListener('scroll',function(){var top=rb.scrollTop;if(rb.scrollHeight-top-rb.clientHeight<80)T.follow=true;else if(top<rb._top-1)T.follow=false;rb._top=top;paintJump()});
+  rb.addEventListener('submit',onFeedbackNote);
+  $('#jump').onclick=function(){T.follow=true;rb.scrollTop=rb.scrollHeight;paintJump()};
   rb.addEventListener('click',onWorkClick);
   function grow(){ti.style.height='auto';ti.style.height=Math.min(ti.scrollHeight,160)+'px'}
   S.growTi=grow;
@@ -1288,6 +1429,8 @@ function onWorkClick(e){
   if(t=e.target.closest('[data-qa]')){answerQ(T.question.options[+t.getAttribute('data-qa')]);return}
   if(e.target.closest('#qSend')){var v=$('#qIn').value.trim();if(v)answerQ(v);return}
   if(e.target.closest('#qLater')){answerQ(null);return}
+  if(t=e.target.closest('[data-reply]')){onReply(t);return}
+  if(t=e.target.closest('[data-chg]')){if(T.consent){T.chg={id:T.consent.id,view:t.getAttribute('data-chg')};paintWork();var on=$('#rs [data-chg="'+T.chg.view+'"]');if(on)on.focus({preventScroll:true})}return}
   if(t=e.target.closest('[data-copy]')){var code=t.closest('.mdcode').querySelector('code').textContent;copyText(code).then(function(){t.textContent='Copied';setTimeout(function(){t.textContent='Copy'},1400)}).catch(function(){toast('Could not copy. Select the text and copy it yourself.',true)});return}
   if(t=e.target.closest('[data-fn]')){var fn=document.getElementById(t.getAttribute('data-fn'));if(fn){fn.scrollIntoView({block:'nearest'});fn.classList.add('flash');setTimeout(function(){fn.classList.remove('flash')},1200)}return}
   if(t=e.target.closest('[data-ask]')){var an=findNode(t.getAttribute('data-j'),t.getAttribute('data-ask'));if(an)askAbout(an);return}
@@ -1362,8 +1505,9 @@ function paintWork(full){
   setHtml(st,(!T.entries.length&&!T.busy)?'<div class="start"><h2>Ready when you are.</h2><p class="muted">Describe the job. Jani reads what it needs, shows you what it finds, and stops to ask before it changes or runs anything. You can stop it at any time.</p><div class="ask-row" style="justify-content:center">'+STARTERS.map(function(s,i){return '<button class="chip" data-starter="'+i+'">'+esc(s[0])+'</button>'}).join('')+'</div></div>':'');
   var w2=$('.work2'),want=panelOpen()?'open':'closed';if(w2&&w2.getAttribute('data-panel')!==want){w2.setAttribute('data-panel',want);renderTop();setTimeout(drawJourneys,0)}
   setHtml($('#rctx'),'<div class="ctxhead"><span>This session</span><button class="ibtn" id="ctxClose" aria-label="Hide progress" title="Hide progress (Ctrl+J)">'+ico('x')+'</button></div>'+progressHtml()+ctxHtml());
-  paintTimer();
-  if(near||full)rb.scrollTop=rb.scrollHeight;
+  paintTimer();paintAges();
+  if(near||full){T.follow=true;rb.scrollTop=rb.scrollHeight}
+  paintJump();
 }
 
 /* ---------- progress: where this session has got to, from the same recorded steps ---------- */
@@ -1379,7 +1523,8 @@ function turns(){
 function panelOpen(){return P.panelSet?P.panel:(window.innerWidth>=1200&&turns().length>0)}
 function span(sec){sec=Math.max(0,Math.floor(sec));return sec<60?sec+'s':Math.floor(sec/60)+'m '+(sec%60)+'s'}
 function paintTimer(){if(!T.busy)return;var t=span(T.elapsed+(Date.now()-T.elapsedAt)/1000);$$('[data-timer]').forEach(function(el){if(el.textContent!==t)el.textContent=t})}
-setInterval(paintTimer,1000);
+setInterval(function(){paintTimer();paintAges()},1000);
+if(window.speechSynthesis)speechSynthesis.onvoiceschanged=function(){if(S.page==='work')paintWork()};
 function progressHtml(){
   var all=turns(),waiting=T.consent||T.question,h='<section class="prog" aria-label="Progress"><h3>Progress</h3>';
   if(!all.length)return h+'<p class="faint">Steps appear here as Jani works.</p></section>';
@@ -1387,9 +1532,11 @@ function progressHtml(){
   all.forEach(function(t,i){
     var now=i===all.length-1&&(T.busy||waiting),cls=now?(waiting?'wait':'now'):(t.end==='bad'?'bad':(t.end?'done':'open'));
     var word=now?(waiting?'Waiting for you':'Working'):(t.end==='bad'?'Stopped':(t.end?'Done':'Not finished'));
-    h+='<li class="'+cls+'"><button type="button" data-goto="'+t.n+'"><b>'+esc(clip(t.text,64))+'</b><small>'+word+(t.steps.length?' · '+plural(t.steps.length,'step'):'')+(now?' · <span data-timer></span>':'')+'</small></button>';
+    var plan=planOf(t.steps),done=t.steps.filter(function(e){return !(e.insight&&e.insight.kind==='plan')}),latest=i===all.length-1;
+    h+='<li class="'+cls+'"><button type="button" data-goto="'+t.n+'"><b>'+esc(clip(t.text,64))+'</b><small>'+word+(plan&&!latest?' · plan '+(plan.finished||0)+' of '+(plan.count||0):'')+(done.length?' · '+plural(done.length,'step'):'')+(now?' · <span data-timer></span>':'')+'</small></button>';
+    if(latest)h+=checksHtml(plan,!now);
     if(now){
-      var rows=t.steps.slice(-5).map(function(e){var s=story(e);return '<li class="'+(s.bad?'bad':'done')+'">'+esc(((s.verb?s.verb+' ':'')+s.obj))+'</li>'});
+      var rows=done.slice(plan?-3:-5).map(function(e){var s=story(e);return '<li class="'+(s.bad?'bad':'done')+'">'+esc(((s.verb?s.verb+' ':'')+s.obj))+'</li>'});
       if(waiting)rows.push('<li class="wait">'+esc(waitingFor())+'</li>');
       else if((T.live||[]).length)T.live.forEach(function(l){rows.push('<li class="now">'+esc(livePhrase(l.activity))+'</li>')});
       else rows.push('<li class="now">'+(T.draft?'Writing the answer':'Thinking')+'</li>');
@@ -1429,27 +1576,43 @@ function smoothly(key,change){
    shared, something it said on the way, or a finished step with what that step found. */
 function base(p){p=String(p||'').replace(/[\\/]+$/,'');var i=Math.max(p.lastIndexOf('/'),p.lastIndexOf('\\'));return i<0?p:p.slice(i+1)}
 function nameList(items,n){return (items||[]).slice(0,n||3).map(function(x){return x.label}).join(', ')}
-var CAT_WORD={read:'Reading',list:'Survey',search:'Search',command:'Check',write:'Change',other:'Consulted'};
+var CAT_WORD={plan:'Plan',read:'Reading',list:'Survey',search:'Search',command:'Check',write:'Change',other:'Consulted'};
 function plainError(t){
   t=String(t||'').replace(/`/g,'');
   if(!t)return 'That step did not work.';
   if(/^invalid tool arguments/i.test(t))return 'The request was incomplete, so nothing ran.';
   return t.replace(/\btool(s?)\b/gi,'step$1');
 }
+var STEP_WORD={pending:'Not started',active:'In progress',done:'Done',dropped:'Dropped'};
+/* The latest task list among these steps, as the agent last wrote it. */
+function planOf(steps){for(var i=steps.length-1;i>=0;i--){var e=steps[i],p=e.insight;if(e.kind==='tool'&&p&&p.kind==='plan'&&e.ok!==false&&p.items)return p}return null}
+/* The list is the agent's own account, so an unfinished step stays unfinished: nothing is ticked off for it. */
+function checksHtml(p,ended){
+  if(!p)return '';var all=p.count||0,fin=p.finished||0;
+  return '<div class="plan"><p class="plan-h"><b>Plan</b><span class="num">'+fin+' of '+all+' done</span></p><ol class="checks">'+p.items.map(function(i){var st=STEP_WORD[i.note]?i.note:'pending';return '<li class="'+st+(st==='active'&&ended?' left':'')+'"><i aria-hidden="true"></i><span>'+esc(i.label)+'</span><small class="sr">'+(st==='active'&&ended?'Not finished':STEP_WORD[st])+'</small></li>'}).join('')+'</ol>'+
+    (ended&&fin<all?'<p class="plan-f">Ended with '+plural(all-fin,'step')+' not marked done.</p>':'')+'</div>';
+}
 /* One finished step in plain words: what was looked at and what came back. */
 function story(e){
-  var s=e.insight||{},k=s.kind||({read:'read',list:'list',write:'write',command:'command',skill_read:'skill',remember:'note',ask:'question',native_tool:'native'}[e.name])||'connector';
-  var t=s.target||'',r={cat:{read:'read',skill:'read',list:'list',search:'search',command:'command',write:'write'}[k]||'other',verb:'Looked at',obj:base(t),code:true,finding:'',bad:false,parts:s.items||[],more:s.more||0,peek:s.peek||'',target:t};
+  var s=e.insight||{},k=s.kind||({read:'read',list:'list',write:'write',command:'command',skill_read:'skill',remember:'note',ask:'question',checklist:'plan',native_tool:'native'}[e.name])||'connector';
+  var t=s.target||'',r={cat:{read:'read',skill:'read',list:'list',search:'search',command:'command',write:'write',plan:'plan'}[k]||'other',verb:'Looked at',obj:base(t),code:true,finding:'',bad:false,parts:s.items||[],more:s.more||0,peek:s.peek||'',target:t};
   if(e.ok===false||(s.status&&s.status!=='ok')){
     var held=s.status==='approval_required';
     r.verb=held?'Waiting to':'Couldn’t';
-    r.verb+=' '+({read:'read',skill:'open',list:'look through',write:'change',command:'run',search:'search',note:'save a note on',question:'ask',native:'use',connector:'reach'}[k]||'use');
-    r.obj=k==='command'?clip(t,60):(base(t)||clip(e.text,60));
+    r.verb+=' '+({read:'read',skill:'open',list:'look through',write:'change',command:'run',search:'search',note:'save a note on',question:'ask',plan:'update',native:'use',connector:'reach'}[k]||'use');
+    r.obj=k==='command'?clip(t,60):k==='plan'?'the plan':(base(t)||clip(e.text,60));if(k==='plan')r.code=false;
     r.finding=held?'Needs a decision first. Nothing happened yet.':plainError(s.error);r.bad=!held;r.parts=[];r.peek='';return r;
   }
   if(!s.kind){r.verb='';r.obj=clip(e.text,90);r.obj=r.obj.charAt(0).toUpperCase()+r.obj.slice(1);r.code=false;return r}
   if(s.withheld){r.verb='Looked at';r.finding='Content is restricted, so it is not shown here.';return r}
-  if(k==='read'||k==='skill'){
+  if(k==='plan'){
+    var doing=r.parts.filter(function(p){return p.note==='active'})[0],all=s.count||0,fin=s.finished||0;
+    r.code=false;r.finding=fin+' of '+plural(all,'step')+' done';
+    if(doing){r.verb='On to';r.obj=clip(doing.label,80)}
+    else if(all&&fin===all){r.verb='Finished';r.obj=all===1?'the step':'all '+all+' steps'}
+    else{r.verb=fin?'Revised':'Made';r.obj='a plan'}
+    r.parts=r.parts.map(function(p){return {label:p.label,note:STEP_WORD[p.note]||''}});
+  }else if(k==='read'||k==='skill'){
     r.verb=k==='skill'?'Studied the guide':'Read';
     r.finding=(s.lines!=null?plural(s.lines,'line'):'')+(r.parts.length?' · '+(s.found==='sections'?'covers ':'defines ')+nameList(r.parts)+(s.count>3?' and '+(s.count-3)+' more':''):'');
   }else if(k==='list'){
@@ -1477,6 +1640,7 @@ function livePhrase(a){
   if((m=/^running (rg|grep|git grep) (.*)/.exec(a))){var q=m[2].split(/\s+/).filter(function(x){return x.charAt(0)!=='-'})[0];return q?'Searching for '+clip(q,40):'Searching the project'}
   if((m=/^running (.*)/.exec(a)))return m[1]==='a command'?'Running a check':'Running '+clip(m[1],60);
   if((m=/^calling (?:native|connector) (.*)/.exec(a)))return 'Consulting '+m[1].replace(/[._/]/g,' ');
+  if(/^(task list \(|updating the task list|calling checklist)/.test(a))return 'Updating the plan';
   if(/^calling ask/.test(a))return 'Putting a question to you';
   if(/^calling remember/.test(a))return 'Making a note';
   return 'Working on it';
@@ -1517,10 +1681,10 @@ function turnGraph(g){
   var seen={},found=[];
   nodes.forEach(function(n){
     if(n.kind==='d'){
-      if(n.target&&n.cat!=='command'&&n.cat!=='list'){if(seen[n.target])links.push({a:seen[n.target],b:n.id,why:'the same file, '+base(n.target)});seen[n.target]=n.id}
+      if(n.target&&n.cat!=='command'&&n.cat!=='list'&&n.cat!=='plan'){if(seen[n.target])links.push({a:seen[n.target],b:n.id,why:'the same file, '+base(n.target)});seen[n.target]=n.id}
       if(n.cat==='search')(n.parts||[]).forEach(function(p){if(seen[p.label])links.push({a:seen[p.label],b:n.id,why:base(p.label)+' matched the search'})});
       var words=[];if(n.target&&n.cat!=='command')words.push(base(n.target));(n.parts||[]).forEach(function(p){var w=String(p.label).split(' ').pop();if(w.length>4)words.push(w)});
-      found.push({id:n.id,words:words});
+      if(n.cat!=='plan')found.push({id:n.id,words:words});
     }else if(n.kind==='t'){
       var low=n.text.toLowerCase(),c=0;
       for(var i=found.length-1;i>=0&&c<2;i--){var hit=found[i].words.filter(function(w){return w.length>3&&low.indexOf(w.toLowerCase())>-1})[0];if(hit){links.push({a:found[i].id,b:n.id,why:'builds on '+hit});c++}}
@@ -1534,9 +1698,10 @@ function headline(g,graph){
     var w=graph.nodes.filter(function(n){return n.kind==='w'});
     return w.length>1?'Following '+w.length+' leads at once':(w.length?w[0].title:'Working on it');
   }
-  var c={read:{},list:0,search:0,command:0,write:{},other:0},bad=0;
+  var c={read:{},list:0,search:0,command:0,write:{},plan:0,other:0},bad=0;
   graph.nodes.forEach(function(n){if(n.kind!=='d')return;if(n.bad)bad++;if(n.cat==='read'||n.cat==='write')c[n.cat][n.target||n.id]=1;else c[n.cat]++});
   var out=[],r=Object.keys(c.read).length,wr=Object.keys(c.write).length;
+  if(c.plan)out.push('kept a plan');
   if(c.list)out.push('surveyed the project');
   if(r)out.push('read '+plural(r,'file'));
   if(c.search)out.push('ran '+plural(c.search,'search','searches'));
@@ -1554,10 +1719,12 @@ function nodeText(n){
 function journeyOpen(g){return T.jopen[g.key]!==undefined?T.jopen[g.key]:(g.live||g.latest)}
 function journeyHtml(g){
   var graph=turnGraph(g),open=journeyOpen(g);S.graphs[g.key]={g:g,graph:graph};
-  var newest=null;if(g.live)graph.nodes.forEach(function(n){if(n.kind==='d')newest=n.id});
+  var newest=null;if(g.live)graph.nodes.forEach(function(n){if(n.kind==='d'&&n.cat!=='plan')newest=n.id});
+  var plan=(g.live||g.latest)?planOf(g.items):null;
   var h='<div class="ev k-tools"><div class="b"><section class="jr'+(g.live?' live':'')+'" data-jr="'+g.key+'" aria-label="How Jani worked on this">'+
     '<div class="jr-h"><svg class="jr-glyph" viewBox="0 0 22 22" aria-hidden="true"><path d="M4 16L11 5l7 9z"/><circle cx="4" cy="16" r="2.6"/><circle cx="11" cy="5" r="2.6"/><circle cx="18" cy="14" r="2.6"/></svg><div class="jr-t"><b>'+esc(headline(g,graph))+'</b><small data-muse></small></div>'+(g.live?'<span class="jr-time" data-timer></span>':'')+
     '<div class="jr-act"><button type="button" class="btn sm quiet" data-explore="'+g.key+'">'+ico('map')+' Explore</button><button type="button" class="ibtn jr-fold" data-jfold="'+g.key+'" aria-expanded="'+open+'" aria-label="'+(open?'Fold away':'Show')+' the line of thought">'+ico('chev')+'</button></div></div>';
+  h+=checksHtml(plan,!g.live);
   if(open){
     h+='<div class="jr-body"><svg class="jr-edges" aria-hidden="true"></svg><ul class="nodes2">';
     graph.nodes.forEach(function(n){
@@ -1609,7 +1776,7 @@ function paintMuse(){
 }
 function askAbout(n){
   var what=n.target?'`'+n.target+'`':n.title;
-  var q=n.cat==='command'?'Explain what running '+what+' showed, and what it means for this task.':'Tell me more about what you found in '+what+'.';
+  var q=n.cat==='plan'?'Tell me more about this part of the plan: '+n.title+'.':n.cat==='command'?'Explain what running '+what+' showed, and what it means for this task.':'Tell me more about what you found in '+what+'.';
   closeExplorer();
   if(S.page!=='work'){S.pendingDraft=q;location.hash='#work';return}
   var ti=$('#tIn');if(ti){ti.value=q;if(S.growTi)S.growTi();paintRight();ti.focus()}

@@ -21,6 +21,8 @@ pub mod action {
     pub const MEMORY_WRITE: &str = "memory.write";
     /// The agent asking the operator a question instead of guessing.
     pub const AGENT_ASK: &str = "agent.ask";
+    /// The agent showing the operator the steps it intends to take.
+    pub const AGENT_CHECKLIST: &str = "agent.checklist";
     /// Prefix families and the internal model-call action.
     pub const EXTERNAL_PREFIX: &str = "external.";
     pub const CONNECTOR_PREFIX: &str = "connector.";
@@ -58,6 +60,7 @@ pub enum Tool {
     NativeTool,
     Remember,
     Ask,
+    Checklist,
     Plugin,
 }
 
@@ -71,6 +74,7 @@ impl Tool {
         Self::NativeTool,
         Self::Remember,
         Self::Ask,
+        Self::Checklist,
         Self::Plugin,
     ];
 
@@ -84,6 +88,7 @@ impl Tool {
             Self::NativeTool => "native_tool",
             Self::Remember => "remember",
             Self::Ask => "ask",
+            Self::Checklist => "checklist",
             Self::Plugin => "plugin",
         }
     }

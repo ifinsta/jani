@@ -47,6 +47,8 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 
 **Approvals happen in the conversation.** You allowed one edit inside the folder you named. Running `cargo test` is a separate decision, so Jani stops and asks again. Nothing has run until you choose, and your choice is recorded in Proof.
 
+![Approving an edit: what would be removed and added, before anything is written, with the plan and its progress beside it](docs/images/ui-change.png)
+
 ![Work: Jani asks before running a command; Allow once, Allow for this session, Always allow, Deny](docs/images/ui-approval.png)
 
 | | |

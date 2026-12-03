@@ -27,6 +27,8 @@ pub struct ConsentRequest {
     pub reason: String,
     /// The prefix an "always" answer would remember.
     pub suggest: Vec<String>,
+    /// What an edit would change, already passed through output inspection.
+    pub preview: Option<crate::preview::Preview>,
 }
 
 impl ConsentRequest {
@@ -36,6 +38,7 @@ impl ConsentRequest {
             argv,
             reason,
             suggest,
+            preview: None,
         }
     }
 
@@ -45,6 +48,7 @@ impl ConsentRequest {
             argv: vec![path],
             reason: summary,
             suggest: Vec::new(),
+            preview: None,
         }
     }
 }
@@ -395,6 +399,7 @@ mod tests {
             argv: vec!["npm".into(), "install".into()],
             reason: "installs".into(),
             suggest: vec!["npm".into(), "install".into()],
+            preview: None,
         }
     }
 
