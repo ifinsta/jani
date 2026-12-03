@@ -40,6 +40,7 @@ mod preview;
 mod provider;
 mod repl;
 mod sandbox;
+mod seen;
 mod skills;
 mod tui;
 mod ui;

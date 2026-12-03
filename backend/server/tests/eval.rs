@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 mod support;
-use support::provider::{say, start, write};
+use support::provider::{overwrite, say, start};
 
 fn starter() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/starter")
@@ -153,9 +153,9 @@ fn a_model_that_solves_the_tasks_scores_full_marks_and_one_that_does_nothing_sco
 
     // Oracle: writes the reference solution, says it is done.
     let oracle = start(vec![
-        write(0, "chunks.py", &reference("chunk-last", "chunks.py")),
+        overwrite(0, "chunks.py", &reference("chunk-last", "chunks.py")),
         say("Fixed chunk()."),
-        write(1, "slugify.py", &reference("slugify", "slugify.py")),
+        overwrite(1, "slugify.py", &reference("slugify", "slugify.py")),
         say("Implemented slugify()."),
     ]);
     let out_a = temp("out-oracle").join("r");
@@ -236,7 +236,7 @@ fn passing_the_visible_test_by_special_casing_it_does_not_count_as_solved() {
     let suite = suite_of(&["chunk-last"]);
     // Satisfies the one test the agent can see (and nothing else).
     let overfit = "def chunk(items, n):\n    if items == [1, 2, 3, 4] and n == 2:\n        return [[1, 2], [3, 4]]\n    return []\n";
-    let model = start(vec![write(0, "chunks.py", overfit), say("Fixed.")]);
+    let model = start(vec![overwrite(0, "chunks.py", overfit), say("Fixed.")]);
     let out = temp("out-overfit").join("r");
     let output = eval(
         &[
@@ -270,7 +270,7 @@ fn repeats_measure_variation_and_a_used_output_directory_is_refused() {
     let suite = suite_of(&["slugify"]);
     // Run 1 solves it; run 2 does nothing.
     let model = start(vec![
-        write(0, "slugify.py", &reference("slugify", "slugify.py")),
+        overwrite(0, "slugify.py", &reference("slugify", "slugify.py")),
         say("done"),
         say("done"),
         say("done again"),

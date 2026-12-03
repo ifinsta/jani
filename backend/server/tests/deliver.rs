@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 mod support;
-use support::provider::{say, start, write};
+use support::provider::{overwrite, say, start};
 
 const BUGGY: &str = "def add(a, b):\n    return a - b\n";
 const FIXED: &str = "def add(a, b):\n    return a + b\n";
@@ -108,7 +108,7 @@ fn delivery_preserves_staged_changes_outside_the_write_scope() {
     let dir = fixture();
     std::fs::write(dir.join("operator-note.txt"), "separate work").unwrap();
     run(&dir, "git", &["add", "operator-note.txt"]);
-    let model = start(vec![write(0, "calc.py", FIXED), say("Fixed.")]);
+    let model = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed.")]);
     let output = deliver(&dir, &model.base, &["--no-worktree"], None);
     assert!(
         output.status.success(),
@@ -255,7 +255,7 @@ fn delivery_commits_scoped_paths_from_a_nested_checkout_directory() {
         ],
     );
     let model = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Fixed the nested package."),
     ]);
     let output = deliver(
@@ -292,9 +292,9 @@ fn delivery_commits_scoped_paths_from_a_nested_checkout_directory() {
 fn a_failing_check_is_fed_back_and_the_second_attempt_is_verified_and_committed_on_a_branch() {
     let dir = fixture();
     let model = start(vec![
-        write(0, "calc.py", "def add(a, b):\n    return a * b\n"), // wrong fix
+        overwrite(0, "calc.py", "def add(a, b):\n    return a * b\n"), // wrong fix
         say("Fixed add()."),
-        write(1, "calc.py", FIXED), // the repair
+        overwrite(1, "calc.py", FIXED), // the repair
         say("Now it adds."),
     ]);
     let output = deliver(
@@ -448,7 +448,7 @@ fn negative_control_a_model_that_claims_success_without_fixing_anything_fails() 
 fn without_acceptance_checks_the_outcome_is_unverified_never_verified() {
     let dir = fixture();
     let model = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Changed add() to add."),
     ]);
     let output = deliver(&dir, &model.base, &[], None);
@@ -476,7 +476,7 @@ fn weakening_the_test_passes_the_check_but_is_called_out_for_review() {
     let dir = fixture();
     let cheat = "import unittest\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertTrue(True)\n";
     let model = start(vec![
-        write(0, "test_calc.py", cheat),
+        overwrite(0, "test_calc.py", cheat),
         say("Tests pass now."),
     ]);
     let output = deliver(
@@ -532,7 +532,7 @@ fn only_the_write_scope_is_committed_and_repository_hooks_never_run() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let model = start(vec![write(0, "calc.py", FIXED), say("done")]);
+    let model = start(vec![overwrite(0, "calc.py", FIXED), say("done")]);
     let output = deliver(
         &dir,
         &model.base,
@@ -594,7 +594,7 @@ fn push_and_pull_request_go_where_the_operator_pointed_and_nowhere_else() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let model = start(vec![write(0, "calc.py", FIXED), say("done")]);
+    let model = start(vec![overwrite(0, "calc.py", FIXED), say("done")]);
     let output = deliver(
         &dir,
         &model.base,

@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
-const MAX_TOOL_OUTPUT_BYTES: usize = 64_000;
+pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 64_000;
 /// Model turns before the allowance ends at which the model is told to wrap up.
 const RUNWAY_WARNING_STEPS: usize = 4;
 /// The same tool call with the same arguments, this many times in one turn,
@@ -61,6 +61,8 @@ struct Session {
     consent: Option<crate::consent::SharedConsent>,
     /// Command prefixes the operator allowed "for this session".
     session_exec: Vec<Vec<String>>,
+    /// What the conversation has been shown of each file; guards whole-file writes.
+    seen: crate::seen::SeenFiles,
     /// A question the agent asked that nobody could answer yet; the turn ended on it.
     asked: Option<crate::consent::Question>,
 }
@@ -206,6 +208,8 @@ fn tool_activity(name: &str, params: &Value) -> String {
     match Tool::from_name(name) {
         Some(Tool::Read) => format!("reading {}", field("path")),
         Some(Tool::Write) => format!("writing {}", field("path")),
+        Some(Tool::Edit) => format!("editing {}", field("path")),
+        Some(Tool::Search) => format!("searching for {}", field("pattern")),
         Some(Tool::List) => format!("listing {}", field("directory")),
         Some(Tool::SkillRead) => format!("reading skill {}", field("name")),
         Some(Tool::Checklist) => match crate::checklist::parse(params) {
@@ -706,6 +710,7 @@ Discovered skill names: {skills}{memory}"#,
             last_run_id: None,
             consent: None,
             session_exec: Vec::new(),
+            seen: Default::default(),
             asked: None,
         })
     }
@@ -840,6 +845,7 @@ Discovered skill names: {skills}{memory}"#,
             .await;
         if result.is_err() {
             self.messages = checkpoint;
+            self.seen.forget_all();
             // Do not overwrite a restricted session's last clean durable
             // boundary, or clear its pending/blocked execution marker.
             if cfg.mcp_agent_only {
@@ -1491,6 +1497,7 @@ Discovered skill names: {skills}{memory}"#,
                                     approval_ids: &self.approval_ids,
                                     consent: self.consent.as_deref(),
                                     session_exec: &mut self.session_exec,
+                                    seen: Some(&mut self.seen),
                                     asked: &mut self.asked,
                                     cancelled,
                                 };
@@ -1946,6 +1953,7 @@ impl<'a> Agent<'a> {
 
     pub fn reset_conversation(&mut self) {
         self.session.messages.truncate(1);
+        self.session.seen.forget_all();
         if let Ok(mut tasks) = TaskStore::open(&self.cfg.state_dir) {
             let _ = tasks.checkpoint(
                 &self.session.identity.tenant,

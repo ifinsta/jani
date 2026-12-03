@@ -329,6 +329,8 @@ pub fn of(tool: &str, params: Option<&Value>, response: &Value, inspect: &Inspec
             },
         ),
         "write" => ("write", field("path").to_string()),
+        "edit" => ("write", field("path").to_string()),
+        "search" => ("search", field("pattern").to_string()),
         "command" => ("command", argv.join(" ")),
         "skill_read" => ("skill", field("name").to_string()),
         "remember" => ("note", field("topic").to_string()),
@@ -387,7 +389,12 @@ pub fn of(tool: &str, params: Option<&Value>, response: &Value, inspect: &Inspec
             }
         }
         "write" => {
-            if let Some(body) = inspect(field("content")) {
+            let written = if tool == "edit" {
+                field("new_text")
+            } else {
+                field("content")
+            };
+            if let Some(body) = inspect(written) {
                 out.insert("lines".into(), json!(body.lines().count()));
                 out.insert("peek".into(), json!(peek(body.lines())));
             }

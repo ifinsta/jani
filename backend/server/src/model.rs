@@ -1202,15 +1202,23 @@ fn spec_for(tool: Tool) -> (&'static str, Value) {
             json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}),
         ),
         Tool::List => (
-            "List non-sensitive files in the assigned worktree",
-            json!({"type":"object","properties":{"directory":{"type":"string","description":"relative directory or '.'"}},"required":["directory"],"additionalProperties":false}),
+            "List non-sensitive files in the assigned worktree, leaving out what .gitignore names. Without glob: entries near the directory. With glob (for example *.rs or src/**/*.ts): every matching file below it. When truncated is true, call again with offset=nextOffset",
+            json!({"type":"object","properties":{"directory":{"type":"string","description":"relative directory or '.'"},"glob":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["directory"],"additionalProperties":false}),
         ),
         Tool::Read => (
-            "Read a UTF-8 source file from the assigned worktree",
-            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+            "Read a UTF-8 text file from the assigned worktree, a page at a time. offset is the first line (1-based) and limit the number of lines. The result says totalLines; when nextOffset is present the file goes on and you have not seen the rest",
+            json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}),
+        ),
+        Tool::Search => (
+            "Search the text files of the worktree for a regular expression and get path:line: text matches. Leaves out protected and ignored files. Narrow with directory or glob; when truncated is true, call again with offset=nextOffset",
+            json!({"type":"object","properties":{"pattern":{"type":"string"},"directory":{"type":"string"},"glob":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["pattern"],"additionalProperties":false}),
+        ),
+        Tool::Edit => (
+            "Change part of an existing file within the operator-approved edit scope by replacing exact text. old_text must match the file exactly, including indentation, and name one place unless replace_all is true. Prefer this to write for any existing file",
+            json!({"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"},"idempotency_key":{"type":"string"}},"required":["path","old_text","new_text"],"additionalProperties":false}),
         ),
         Tool::Write => (
-            "Write one source file within the operator-approved edit scope",
+            "Create a file, or replace the whole of one you have read completely, within the operator-approved edit scope. Replacing a file you have not fully read is refused; use edit",
             json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["path","content"],"additionalProperties":false}),
         ),
         Tool::NativeTool => (

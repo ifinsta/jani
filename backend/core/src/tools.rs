@@ -12,6 +12,7 @@ pub mod action {
     pub const SKILL_READ: &str = "skill.read";
     pub const REPO_LIST: &str = "repo.list";
     pub const REPO_READ: &str = "repo.read";
+    pub const REPO_SEARCH: &str = "repo.search";
     pub const REPO_WRITE: &str = "repo.write";
     pub const PLUGIN_WRITE: &str = "plugin.write";
     pub const NATIVE_READ: &str = "native.read";
@@ -55,7 +56,9 @@ pub enum Tool {
     SkillRead,
     List,
     Read,
+    Search,
     Write,
+    Edit,
     Command,
     NativeTool,
     Remember,
@@ -69,7 +72,9 @@ impl Tool {
         Self::SkillRead,
         Self::List,
         Self::Read,
+        Self::Search,
         Self::Write,
+        Self::Edit,
         Self::Command,
         Self::NativeTool,
         Self::Remember,
@@ -83,7 +88,9 @@ impl Tool {
             Self::SkillRead => "skill_read",
             Self::List => "list",
             Self::Read => "read",
+            Self::Search => "search",
             Self::Write => "write",
+            Self::Edit => "edit",
             Self::Command => "command",
             Self::NativeTool => "native_tool",
             Self::Remember => "remember",

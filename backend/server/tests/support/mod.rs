@@ -72,6 +72,19 @@ pub mod provider {
         tool(id, "write", json!({"path": path, "content": content}))
     }
 
+    /// Replace a file that already exists the way a model has to: read it, then
+    /// write it. One reply carries both calls.
+    pub fn overwrite(id: usize, path: &str, content: &str) -> Value {
+        let mut reply = tool(id, "read", json!({"path": path}));
+        let mut second = write(id, path, content)["choices"][0]["message"]["tool_calls"][0].clone();
+        second["id"] = json!(format!("write-{id}"));
+        reply["choices"][0]["message"]["tool_calls"]
+            .as_array_mut()
+            .unwrap()
+            .push(second);
+        reply
+    }
+
     pub fn say(text: &str) -> Value {
         json!({
             "choices": [{"message": {"role": "assistant", "content": text}}],

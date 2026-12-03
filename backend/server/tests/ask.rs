@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 mod support;
-use support::provider::{say, start, tool, write, Scripted};
+use support::provider::{overwrite, say, start, tool, Scripted};
 
 const BUGGY: &str = "def add(a, b):\n    return a - b\n";
 const FIXED: &str = "def add(a, b):\n    return a + b\n";
@@ -236,7 +236,7 @@ fn a_blocked_task_waits_for_the_operator_then_resumes_with_the_answer_and_finish
 
     // The next run resumes the conversation, sees the answer, and finishes the job.
     let finishing = start(vec![
-        write(1, "calc.py", FIXED),
+        overwrite(1, "calc.py", FIXED),
         say("Fixed in place, as you said."),
     ]);
     let out = jani(&dir, Some(&finishing), &["work", "run"])

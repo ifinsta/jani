@@ -8,7 +8,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 mod support;
-use support::provider::{say, start, tool, write, Scripted};
+use support::provider::{overwrite, say, start, tool, Scripted};
 
 const BUGGY: &str = "def add(a, b):\n    return a - b\n";
 const WRONG: &str = "def add(a, b):\n    return a * b\n";
@@ -187,9 +187,9 @@ fn a_queue_with_damaged_records_still_runs_healthy_tasks_in_order() {
     std::fs::write(invalid_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
 
     let provider = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("First complete."),
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Second complete."),
     ]);
     let result = jani(&dir, Some(&provider), &["work", "run"])
@@ -228,7 +228,7 @@ fn a_bad_saved_acceptance_check_does_not_consume_the_once_slot() {
     invalid["accept"] = json!(["\"\""]);
     std::fs::write(path, serde_json::to_vec(&invalid).unwrap()).unwrap();
 
-    let provider = start(vec![write(0, "calc.py", FIXED), say("Fixed.")]);
+    let provider = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed.")]);
     let output = jani(&dir, Some(&provider), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -258,9 +258,9 @@ fn a_completion_write_failure_cannot_stop_later_tasks() {
     let delivery = dir.join(".jani/deliveries").join(format!("dlv-{suffix}"));
     let tree = delivery.join("tree");
     let provider = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("First complete."),
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Second complete."),
     ]);
     let worker = jani(&dir, Some(&provider), &["work", "run"])
@@ -323,9 +323,9 @@ fn a_watch_worker_keeps_polling_after_a_stable_record_fault() {
     )
     .unwrap();
     let provider = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("First complete."),
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Second complete."),
     ]);
     let mut worker = jani(&dir, Some(&provider), &["work", "run", "--watch"])
@@ -354,7 +354,7 @@ fn a_watch_worker_keeps_polling_after_a_stable_record_fault() {
 fn an_expired_worker_recovers_its_commit_and_reports_without_repeating_acceptance() {
     let dir = fixture();
     let id = add(&dir, "make add() correct", &[]);
-    let original = start(vec![write(0, "calc.py", FIXED), say("Fixed add.")]);
+    let original = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed add.")]);
     let output = jani(&dir, Some(&original), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -404,7 +404,7 @@ fn an_expired_worker_recovers_its_commit_and_reports_without_repeating_acceptanc
 fn a_prepared_delivery_advances_once_after_lease_budget_exhaustion() {
     let dir = fixture();
     let id = add(&dir, "make add() correct", &[]);
-    let original = start(vec![write(0, "calc.py", FIXED), say("Fixed add.")]);
+    let original = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed add.")]);
     assert!(jani(&dir, Some(&original), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -489,7 +489,7 @@ fn retry_repairs_failed_report_publication_without_repeating_a_completed_deliver
         .join(format!("dlv-{suffix}"))
         .join("report.md");
     std::fs::create_dir_all(&report).unwrap();
-    let original = start(vec![write(0, "calc.py", FIXED), say("Fixed add.")]);
+    let original = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed add.")]);
     assert!(jani(&dir, Some(&original), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -537,7 +537,7 @@ fn retry_repairs_failed_report_publication_without_repeating_a_completed_deliver
 fn retry_after_cancellation_recovers_an_already_published_commit() {
     let dir = fixture();
     let id = add(&dir, "make add() correct", &[]);
-    let original = start(vec![write(0, "calc.py", FIXED), say("Fixed add.")]);
+    let original = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed add.")]);
     assert!(jani(&dir, Some(&original), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -578,7 +578,7 @@ fn a_worker_does_not_reexecute_a_delivery_with_missing_or_conflicting_evidence()
     for missing in [false, true] {
         let dir = fixture();
         let id = add(&dir, "make add() correct", &[]);
-        let original = start(vec![write(0, "calc.py", FIXED), say("Fixed add.")]);
+        let original = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed add.")]);
         assert!(jani(&dir, Some(&original), &["work", "run", "--once"])
             .args(SCOPE)
             .output()
@@ -647,7 +647,7 @@ fn a_worker_runs_queued_tasks_in_order_and_records_each_outcome() {
     let bad = add(&dir, "make add() correct, again", &["--repair-rounds", "1"]);
     // Task 1 is fixed on the first try. Task 2's model only claims success.
     let model = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Fixed."),
         say("It is fixed, trust me."),
         say("Still fixed."),
@@ -732,7 +732,7 @@ fn an_operator_retry_resumes_the_existing_worktree_and_resets_the_attempt_budget
     let out = jani(&dir, None, &["work", "retry", &id]).output().unwrap();
     assert!(out.status.success());
     assert_eq!(json_out(&out)["attempts"], 0);
-    let retry = start(vec![write(0, "calc.py", FIXED), say("Fixed.")]);
+    let retry = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed.")]);
     let out = jani(&dir, Some(&retry), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -789,7 +789,7 @@ fn a_retry_recovers_a_registered_worktree_without_workspace_metadata() {
         .status
         .success());
     let retry = start(vec![
-        write(0, "calc.py", FIXED),
+        overwrite(0, "calc.py", FIXED),
         say("Fixed in the recovered checkout."),
     ]);
     let out = jani(&dir, Some(&retry), &["work", "run", "--once"])
@@ -854,7 +854,7 @@ fn a_retry_preserves_the_starting_commit_recorded_before_checkout() {
         .unwrap()
         .status
         .success());
-    let retry = start(vec![write(0, "calc.py", FIXED), say("Fixed.")]);
+    let retry = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed.")]);
     let out = jani(&dir, Some(&retry), &["work", "run", "--once"])
         .args(SCOPE)
         .output()
@@ -1008,7 +1008,7 @@ fn cancelling_during_acceptance_stops_later_checks_and_leaves_the_branch_uncommi
     let suffix = id.strip_prefix("wrk-").unwrap();
     let delivery = dir.join(".jani/deliveries").join(format!("dlv-{suffix}"));
     let tree = delivery.join("tree");
-    let model = start(vec![write(0, "calc.py", FIXED), say("Fixed.")]);
+    let model = start(vec![overwrite(0, "calc.py", FIXED), say("Fixed.")]);
     let worker = jani(&dir, Some(&model), &["work", "run", "--once"])
         .args(SCOPE)
         .args(["--sandbox", "off"])
@@ -1049,7 +1049,7 @@ fn a_worker_that_dies_mid_task_is_quarantined_without_model_replay() {
     let id = add(&dir, "make add() correct", &[]);
     // Round 1: a wrong fix, then the host's check fails; round 2's request never gets an answer.
     let dying = start(vec![
-        write(0, "calc.py", WRONG),
+        overwrite(0, "calc.py", WRONG),
         say("Fixed it."),
         Value::Null,
     ]);

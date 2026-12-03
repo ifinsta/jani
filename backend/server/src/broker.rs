@@ -10,6 +10,7 @@ use crate::journal::{decision as journal_decision, reason, EventInput, Journal};
 use crate::permissions::{Mode, Request as PermissionRequest, Verdict as PermissionVerdict};
 use crate::plugins::{self, PluginRegistry};
 use crate::policy::{action_profile, contract_allows_action, contract_allows_write, PolicyEngine};
+use crate::seen::SeenFiles;
 use crate::skills::Catalog;
 use crate::tools::{action, Tool};
 use crate::types::{
@@ -106,6 +107,9 @@ pub struct Broker<'a> {
     pub asked: &'a mut Option<Question>,
     /// Cooperative/preemptive cancellation signal for child processes & gates.
     pub cancelled: Option<&'a AtomicBool>,
+    /// What this conversation has been shown of each file. When present, a whole
+    /// file cannot be replaced unseen. Absent for callers that are not a model.
+    pub seen: Option<&'a mut SeenFiles>,
 }
 
 struct Call {
@@ -157,6 +161,113 @@ fn question_from(args: &Value) -> Result<Question, String> {
         ));
     }
     Ok(Question { text, options })
+}
+
+/// A file change that has been worked out but not made.
+struct Proposed {
+    content: String,
+    /// Set for `edit`.
+    replacements: Option<usize>,
+}
+
+fn canonical_path(path: &str) -> Result<String, String> {
+    let resource = canonical_resource("repo", path)?;
+    Ok(resource
+        .strip_prefix("repo:")
+        .unwrap_or(&resource)
+        .to_string())
+}
+
+fn edit_args(args: &Value) -> Result<(&str, &str, bool), String> {
+    Ok((
+        get_str(args, "old_text")?,
+        get_str(args, "new_text")?,
+        args.get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    ))
+}
+
+fn offset_arg(args: &Value) -> usize {
+    args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize
+}
+
+fn page_data(page: crate::workspace::Page) -> Value {
+    let mut data = json!({
+        "contents": page.contents,
+        "startLine": page.start_line,
+        "endLine": page.end_line,
+        "totalLines": page.total_lines,
+        "truncated": page.next_offset.is_some() || page.cut_line,
+        "sha256": page.digest,
+    });
+    if let Some(next) = page.next_offset {
+        data["nextOffset"] = json!(next);
+        data["note"] = json!(format!(
+            "Only lines {}-{} of {} are shown. Read again with offset={next} for more",
+            page.start_line, page.end_line, page.total_lines
+        ));
+    }
+    if page.cut_line {
+        data["lineCut"] = json!(true);
+        data["note"] = json!(format!(
+            "Line {} is too long to show whole; the rest of that line is missing here",
+            page.start_line
+        ));
+    }
+    data
+}
+
+fn listing_data(listing: crate::workspace::Listing) -> Value {
+    let truncated = listing.next_offset.is_some() || listing.incomplete;
+    let mut notes = Vec::new();
+    if let Some(next) = listing.next_offset {
+        notes.push(format!(
+            "Showing {} of {} entries. Call again with offset={next}, or narrow with directory or glob",
+            listing.entries.len(),
+            listing.total
+        ));
+    }
+    if listing.incomplete {
+        notes.push("Some entries could not be walked, so this is not everything".into());
+    }
+    if listing.ignored > 0 {
+        notes.push(format!(
+            "{} ignored entries (.gitignore) are not shown",
+            listing.ignored
+        ));
+    }
+    let mut data = json!({
+        "files": listing.entries.join("\n"),
+        "total": listing.total,
+        "truncated": truncated,
+    });
+    if let Some(next) = listing.next_offset {
+        data["nextOffset"] = json!(next);
+    }
+    if !notes.is_empty() {
+        data["note"] = json!(notes.join(". "));
+    }
+    data
+}
+
+fn found_data(found: crate::workspace::Found) -> Value {
+    let mut data = json!({
+        "matches": found.matches.join("\n"),
+        "count": found.matches.len(),
+        "truncated": found.next_offset.is_some() || found.incomplete,
+        "filesSearched": found.files_searched,
+        "filesSkipped": found.files_skipped,
+    });
+    if let Some(next) = found.next_offset {
+        data["nextOffset"] = json!(next);
+        data["note"] = json!(format!(
+            "There are more matches. Call again with offset={next}"
+        ));
+    } else if found.incomplete {
+        data["note"] = json!("The search stopped before covering every file; narrow it");
+    }
+    data
 }
 
 fn get_argv(value: &Value) -> Result<Vec<String>, String> {
@@ -212,6 +323,26 @@ impl<'a> Broker<'a> {
                 risk: RiskTier::R0,
                 resource: canonical_resource("repo", get_str(args, "path")?)?,
             }),
+            Tool::Search => {
+                get_str(args, "pattern")?;
+                let directory = args.get("directory").and_then(Value::as_str).unwrap_or(".");
+                Ok(Call {
+                    action: Cow::Borrowed(action::REPO_SEARCH),
+                    effect: Effect::Read,
+                    risk: RiskTier::R0,
+                    resource: canonical_resource("repo", directory)?,
+                })
+            }
+            Tool::Edit => {
+                get_str(args, "old_text")?;
+                get_str(args, "new_text")?;
+                Ok(Call {
+                    action: Cow::Borrowed(action::REPO_WRITE),
+                    effect: Effect::LocalWrite,
+                    risk: RiskTier::R2,
+                    resource: canonical_resource("repo", get_str(args, "path")?)?,
+                })
+            }
             Tool::Write => {
                 get_str(args, "content")?;
                 Ok(Call {
@@ -350,7 +481,11 @@ impl<'a> Broker<'a> {
                 path: args.get("directory").and_then(Value::as_str).unwrap_or("."),
                 directory: true,
             })),
-            Tool::Write => Ok(Some(PermissionRequest::Write {
+            Tool::Search => Ok(Some(PermissionRequest::Read {
+                path: args.get("directory").and_then(Value::as_str).unwrap_or("."),
+                directory: true,
+            })),
+            Tool::Write | Tool::Edit => Ok(Some(PermissionRequest::Write {
                 path: get_str(args, "path")?,
             })),
             Tool::Command => Ok(Some(PermissionRequest::Command {
@@ -612,10 +747,9 @@ impl<'a> Broker<'a> {
     /// What the edit would change, and the fingerprint of the file it was
     /// compared with. Showing the current file is a read: the same protected
     /// paths, read rules and contract apply as when the agent reads it.
-    fn edit_preview(&self, path: &str, args: &Value) -> (crate::preview::Preview, Option<String>) {
+    fn edit_preview(&self, path: &str, after: &str) -> (crate::preview::Preview, Option<String>) {
         use crate::preview::Preview;
         let seen = self.edit_target(path);
-        let after = args.get("content").and_then(Value::as_str).unwrap_or("");
         let before = if self.cfg.root.join(path).exists() {
             let resource = format!("repo:{path}");
             let ruled_out = self.cfg.permissions.as_ref().is_some_and(|policy| {
@@ -677,7 +811,7 @@ impl<'a> Broker<'a> {
         &mut self,
         invocation_id: &str,
         call: &Call,
-        args: &Value,
+        proposed: &Proposed,
         decision: &mut PolicyDecision,
     ) -> Result<(), Box<ToolResult>> {
         let path = call
@@ -707,18 +841,17 @@ impl<'a> Broker<'a> {
                 ),
             ));
         };
-        let bytes = args
-            .get("content")
-            .and_then(Value::as_str)
-            .map_or(0, str::len);
-        let verb = if self.cfg.root.join(&path).exists() {
-            "overwrite"
-        } else {
-            "create"
+        let bytes = proposed.content.len();
+        let summary = match proposed.replacements {
+            Some(1) => format!("change one place in {path}"),
+            Some(n) => format!("change {n} places in {path}"),
+            None if self.cfg.root.join(&path).exists() => {
+                format!("overwrite {path} ({bytes} bytes)")
+            }
+            None => format!("create {path} ({bytes} bytes)"),
         };
-        let mut request =
-            ConsentRequest::edit(path.clone(), format!("{verb} {path} ({bytes} bytes)"));
-        let (preview, seen) = self.edit_preview(&path, args);
+        let mut request = ConsentRequest::edit(path.clone(), summary);
+        let (preview, seen) = self.edit_preview(&path, &proposed.content);
         request.preview = Some(preview);
         let answer = consent.ask(&request);
         if let Err(expired) = self
@@ -1088,6 +1221,25 @@ impl<'a> Broker<'a> {
                 };
             }
         }
+        // Settle what a file change would do before anyone is asked about it. An
+        // edit that matches nothing, or a write that would destroy content the
+        // model has not seen, is refused here.
+        let mut proposed: Option<Proposed> = None;
+        if matches!(tool, Tool::Write | Tool::Edit) && decision.decision != Decision::Deny {
+            match self.proposed_change(tool, &call, args) {
+                Ok(change) => proposed = Some(change),
+                Err((code, why)) => {
+                    let refusal = PolicyDecision {
+                        decision: Decision::Deny,
+                        reason_code: code.into(),
+                        decision_id: decision.decision_id.clone(),
+                        policy_revision: decision.policy_revision.clone(),
+                        constraints: Constraints::default(),
+                    };
+                    return self.deny(invocation_id, &call, &refusal, why);
+                }
+            }
+        }
         // Local edits follow the mode: Manual asks, Auto and Edit automatically
         // allow inside the startup scope, Bypass has no scope. Governed runs
         // (a signed policy is loaded) use signed approvals instead of prompts.
@@ -1097,10 +1249,12 @@ impl<'a> Broker<'a> {
         {
             match live_mode {
                 Mode::Manual => {
-                    if let Err(result) =
-                        self.edit_consent(invocation_id, &call, args, &mut decision)
-                    {
-                        return *result;
+                    if let Some(change) = proposed.as_ref() {
+                        if let Err(result) =
+                            self.edit_consent(invocation_id, &call, change, &mut decision)
+                        {
+                            return *result;
+                        }
                     }
                 }
                 Mode::Auto => decision.reason_code = "edit_auto_mode".into(),
@@ -1437,6 +1591,7 @@ impl<'a> Broker<'a> {
             }
         };
 
+        let original_contents = data["contents"].as_str().map(str::to_owned);
         let raw = crate::data::json_strings(&data);
         let classified = self
             .governance
@@ -1588,7 +1743,7 @@ impl<'a> Broker<'a> {
             };
         }
 
-        ToolResult {
+        let mut result = ToolResult {
             invocation_id: invocation_id.into(),
             status: if error.is_some() {
                 crate::types::tool_status::ERROR.into()
@@ -1612,7 +1767,145 @@ impl<'a> Broker<'a> {
             sandbox: receipt,
             approval_id,
             retryable: false,
+        };
+        if tool == Tool::Read && result.status == crate::types::tool_status::OK {
+            self.note_read(
+                &call,
+                &mut result,
+                original_contents.as_deref(),
+                classified.secrets_found == 0,
+            );
         }
+        result
+    }
+
+    /// Whether the rules that govern `read` would let this file be read.
+    fn readable(&self, path: &str) -> bool {
+        let resource = format!("repo:{path}");
+        if let Some(policy) = self.cfg.permissions.as_ref() {
+            let request = PermissionRequest::Read {
+                path,
+                directory: false,
+            };
+            if matches!(
+                policy.check(Some(&request), Effect::Read),
+                PermissionVerdict::Deny { .. } | PermissionVerdict::Ask { .. }
+            ) {
+                return false;
+            }
+        }
+        if !contract_allows_action(self.contract, action::REPO_READ, &resource) {
+            return false;
+        }
+        if self.policy.effective.bundle.is_none() {
+            return true;
+        }
+        let request = ActionRequest {
+            task_id: self.task_id.clone(),
+            invocation_id: "read-check".into(),
+            tenant_id: self.identity.tenant.clone(),
+            principal_id: self.identity.principal.clone(),
+            action: action::REPO_READ.into(),
+            resource,
+            effect: Effect::Read,
+            risk: RiskTier::R0,
+            arguments_digest: String::new(),
+            idempotency_key: None,
+        };
+        self.policy
+            .evaluate_with_identity(self.cfg, Some(self.identity), &request)
+            .decision
+            == Decision::Permit
+    }
+
+    fn proposed_change(
+        &self,
+        tool: Tool,
+        call: &Call,
+        args: &Value,
+    ) -> Result<Proposed, (&'static str, String)> {
+        let path = call
+            .resource
+            .strip_prefix("repo:")
+            .unwrap_or(&call.resource);
+        let workspace = Workspace { cfg: self.cfg };
+        if tool == Tool::Edit {
+            // Whether old_text matches says something about the file, so an edit
+            // needs the same permission to look as a read.
+            if !self.readable(path) {
+                return Err((
+                    "edit_requires_read",
+                    format!("`{path}` may not be read under the current rules, so it cannot be edited by matching its text"),
+                ));
+            }
+            let (old, new, all) = edit_args(args).map_err(|e| ("edit_invalid", e))?;
+            let plan = workspace
+                .plan_edit(path, old, new, all)
+                .map_err(|e| ("edit_not_applicable", e))?;
+            return Ok(Proposed {
+                content: plan.after,
+                replacements: Some(plan.replacements),
+            });
+        }
+        let content = get_str(args, "content").map_err(|e| ("edit_invalid", e))?;
+        self.check_replace(path)
+            .map_err(|e| ("write_would_lose_content", e))?;
+        Ok(Proposed {
+            content: content.to_string(),
+            replacements: None,
+        })
+    }
+
+    fn check_replace(&self, path: &str) -> Result<(), String> {
+        let Some(seen) = self.seen.as_deref() else {
+            return Ok(());
+        };
+        match (Workspace { cfg: self.cfg }).digest(path) {
+            Ok(current) => seen.may_replace(path, current.as_deref()),
+            // Something is there that cannot be compared, so it is not replaced.
+            Err(error)
+                if std::fs::symlink_metadata(self.cfg.root.join(path))
+                    .is_ok_and(|meta| meta.is_file()) =>
+            {
+                Err(error)
+            }
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Count a page as seen only if it reaches the model exactly as it is on disk.
+    fn note_read(
+        &mut self,
+        call: &Call,
+        result: &mut ToolResult,
+        original: Option<&str>,
+        no_secrets: bool,
+    ) {
+        let fits = serde_json::to_string(result)
+            .is_ok_and(|text| text.len() + 1_000 <= crate::agent::MAX_TOOL_OUTPUT_BYTES);
+        let Some(seen) = self.seen.as_deref_mut() else {
+            return;
+        };
+        let Some(data) = result.data.as_ref() else {
+            return;
+        };
+        let (Some(digest), Some(total)) = (data["sha256"].as_str(), data["totalLines"].as_u64())
+        else {
+            return;
+        };
+        let line = |key: &str| data[key].as_u64().unwrap_or(0) as usize;
+        let faithful =
+            no_secrets && fits && data["lineCut"] != true && data["contents"].as_str() == original;
+        let lines = if fits {
+            (line("startLine"), line("endLine"))
+        } else {
+            (0, 0)
+        };
+        let path = call
+            .resource
+            .strip_prefix("repo:")
+            .unwrap_or(&call.resource);
+        seen.read(path, digest, total as usize, lines, faithful);
     }
 
     fn execute(
@@ -1631,17 +1924,57 @@ impl<'a> Broker<'a> {
             }
             Tool::List => {
                 let directory = args.get("directory").and_then(Value::as_str).unwrap_or(".");
-                Ok((json!({"files": workspace.list(directory)?}), None, None))
+                let glob = args.get("glob").and_then(Value::as_str);
+                let listing = workspace.list(directory, glob, offset_arg(args))?;
+                Ok((listing_data(listing), None, None))
             }
             Tool::Read => {
                 let path = get_str(args, "path")?;
-                Ok((json!({"contents": workspace.read(path)?}), None, None))
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(1);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.min(usize::MAX as u64) as usize);
+                let page = workspace.read_page(path, offset as usize, limit)?;
+                Ok((page_data(page), None, None))
+            }
+            Tool::Search => {
+                let pattern = get_str(args, "pattern")?;
+                let directory = args.get("directory").and_then(Value::as_str).unwrap_or(".");
+                let glob = args.get("glob").and_then(Value::as_str);
+                let found =
+                    workspace.search(pattern, directory, glob, offset_arg(args), &|path| {
+                        self.readable(path)
+                    })?;
+                Ok((found_data(found), None, None))
             }
             Tool::Write => {
-                let path = get_str(args, "path")?;
+                let path = canonical_path(get_str(args, "path")?)?;
                 let content = get_str(args, "content")?;
+                self.check_replace(&path)?;
+                let result = workspace.write(&path, content)?;
+                if let Some(seen) = self.seen.as_deref_mut() {
+                    seen.authored(&path, &sha256_hex(content.as_bytes()));
+                }
+                Ok((json!({"result": result}), None, None))
+            }
+            Tool::Edit => {
+                let path = canonical_path(get_str(args, "path")?)?;
+                let (old, new, all) = edit_args(args)?;
+                let plan = workspace.plan_edit(&path, old, new, all)?;
+                workspace.apply_edit(&path, &plan)?;
+                if let Some(seen) = self.seen.as_deref_mut() {
+                    if seen.knows(&path, &sha256_hex(plan.before.as_bytes())) {
+                        seen.authored(&path, &sha256_hex(plan.after.as_bytes()));
+                    } else {
+                        seen.forget(&path);
+                    }
+                }
                 Ok((
-                    json!({"result": workspace.write(path, content)?}),
+                    json!({"result": format!(
+                        "edited {path}: {} replacement(s); not proof of task completion",
+                        plan.replacements
+                    )}),
                     None,
                     None,
                 ))
@@ -1964,6 +2297,7 @@ mod tests {
                 session_exec: &mut self.session_exec,
                 asked: &mut self.asked,
                 cancelled: None,
+                seen: None,
             }
         }
     }
@@ -2756,6 +3090,7 @@ mod tests {
                 session_exec: &mut env.session_exec,
                 asked: &mut env.asked,
                 cancelled: None,
+                seen: None,
             };
             let first = broker.invoke(
                 "inv-1",
