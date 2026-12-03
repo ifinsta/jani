@@ -29,6 +29,8 @@ pub mod action {
     pub const CONNECTOR_PREFIX: &str = "connector.";
     /// `mcp.SERVER.TOOL`: a call to a configured MCP server.
     pub const MCP_PREFIX: &str = "mcp.";
+    /// One page fetched from a host the operator allowed.
+    pub const WEB_FETCH: &str = "web.fetch";
     pub const MODEL_INVOKE: &str = "model.invoke";
 
     /// Whole-turn lifecycle actions recorded in the journal: produced by the
@@ -73,6 +75,8 @@ pub enum Tool {
     Ask,
     Checklist,
     Plugin,
+    /// Offered only when the operator named hosts with `--allow-fetch`.
+    Fetch,
     /// A tool of a configured MCP server. Its wire names are the server's
     /// (`mcp__SERVER__TOOL`), so it is not part of the fixed list.
     Mcp,
@@ -92,6 +96,7 @@ impl Tool {
         Self::Ask,
         Self::Checklist,
         Self::Plugin,
+        Self::Fetch,
     ];
 
     pub fn name(self) -> &'static str {
@@ -108,6 +113,7 @@ impl Tool {
             Self::Ask => "ask",
             Self::Checklist => "checklist",
             Self::Plugin => "plugin",
+            Self::Fetch => "fetch",
             Self::Mcp => "mcp",
         }
     }

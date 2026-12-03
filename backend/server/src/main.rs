@@ -1,6 +1,7 @@
 pub use jani_core::{
     approvals, budget, config, crypto, data, env, evidence, identity, journal, mcp_servers, net,
     permissions, plugin_access, plugin_catalog, policy, process, recovery, schema, tools, types,
+    web,
 };
 mod agent;
 mod async_store;
@@ -15,6 +16,7 @@ mod eval;
 mod exec;
 mod execpolicy;
 mod feedback;
+mod fetch;
 mod gateway;
 mod goal;
 mod http;
@@ -431,6 +433,18 @@ fn doctor(cfg: &Config, catalog: &Catalog) -> JResult<()> {
         println!("Write scope source: {path:?}: {}", origins.join(", "));
     }
     println!("Execution mode: {}", cfg.exec_mode.as_str());
+    println!(
+        "Web fetch: {}",
+        if cfg.allow_fetch.is_empty() {
+            "off (name hosts with --allow-fetch)".to_string()
+        } else {
+            cfg.allow_fetch
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
     let journal_path = cfg.state_dir.join(journal::JOURNAL_FILE);
     if journal_path.is_file() {
         let verification = journal::verify(&cfg.state_dir)?;

@@ -33,3 +33,4 @@ pub mod schema;
 pub mod settings;
 pub mod tools;
 pub mod types;
+pub mod web;

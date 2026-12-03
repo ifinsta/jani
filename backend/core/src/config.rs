@@ -198,6 +198,9 @@ pub struct Config {
     pub mcp_disabled: bool,
     /// The MCP servers this run may use.
     pub mcp_servers: Vec<crate::mcp_servers::McpServer>,
+    /// `--allow-fetch` and `JANI_ALLOW_FETCH`: the web hosts the agent may fetch
+    /// from. Empty means no fetch tool.
+    pub allow_fetch: Vec<crate::web::AllowedHost>,
     pub root: PathBuf,
     pub allow_write: bool,
     pub allow_exec: bool,
@@ -443,6 +446,9 @@ OPTIONS:
   --mcp-config FILE       MCP servers to use, from a file outside the worktree (default
                           mcp.json beside the user settings; JANI_MCP_CONFIG)
   --no-mcp-servers        Start no MCP server
+  --allow-fetch HOST      Let the agent fetch web pages from HOST (repeatable): docs.rs,
+                          *.example.com or localhost:3000; HTTPS only except the local
+                          machine (JANI_ALLOW_FETCH). Settings files cannot add hosts
   --context-tokens N      Conversation kept before older tool output is cleared,
                           8000..2000000 (default 65536; JANI_CONTEXT_TOKENS)
   --max-steps N           Maximum model turns (default {max_steps}, ceiling {max_steps_ceiling})
@@ -689,6 +695,7 @@ impl Config {
             mcp_config: None,
             mcp_disabled: false,
             mcp_servers: Vec::new(),
+            allow_fetch: Vec::new(),
             root: root.clone(),
             allow_write: false,
             allow_exec: false,
@@ -1170,6 +1177,11 @@ impl Config {
             .unwrap_or_default();
         cfg.identity_path = env_nonempty(crate::env::IDENTITY).map(PathBuf::from);
         cfg.mcp_config = env_nonempty(crate::env::MCP_CONFIG).map(PathBuf::from);
+        if let Some(hosts) = env_nonempty(crate::env::ALLOW_FETCH) {
+            for host in split_list(&hosts) {
+                cfg.allow_fetch.push(crate::web::AllowedHost::parse(&host)?);
+            }
+        }
         cfg.contract_path = env_nonempty(crate::env::CONTRACT).map(PathBuf::from);
         cfg.state_dir = env_nonempty(crate::env::STATE_DIR)
             .map(PathBuf::from)
@@ -1463,6 +1475,10 @@ impl Config {
                     cfg.mcp_config = Some(PathBuf::from(take_value(args, &mut i, a)?))
                 }
                 "--no-mcp-servers" => cfg.mcp_disabled = true,
+                "--allow-fetch" => {
+                    let host = take_value(args, &mut i, a)?;
+                    cfg.allow_fetch.push(crate::web::AllowedHost::parse(&host)?);
+                }
                 "--no-worktree" => cfg.no_worktree = true,
                 "--no-commit" => cfg.no_commit = true,
                 "--push" => cfg.push_remote = Some(take_value(args, &mut i, a)?),
@@ -1753,9 +1769,10 @@ impl Config {
                 || (!federation
                     && (cfg.mcp_contract_path.is_none() || cfg.mcp_delegation_path.is_none()))
                 || cfg.allow_write
-                || cfg.allow_exec)
+                || cfg.allow_exec
+                || !cfg.allow_fetch.is_empty())
         {
-            return Err("MCP_AGENT_ONLY requires run or resume, explicit task, identity, policy, MCP contract and delegation; no local write/exec; enterprise work contract requires explicit digest pin".into());
+            return Err("MCP_AGENT_ONLY requires run or resume, explicit task, identity, policy, MCP contract and delegation; no local write/exec/fetch; enterprise work contract requires explicit digest pin".into());
         }
         for p in &cfg.write_paths {
             validate_relative(p)?;
@@ -1768,6 +1785,13 @@ impl Config {
             ) {
                 return Err(format!("unsupported opt-in test runner {program}"));
             }
+        }
+        cfg.allow_fetch.dedup();
+        if cfg.allow_fetch.len() > crate::web::MAX_ALLOWED_HOSTS {
+            return Err(format!(
+                "at most {} --allow-fetch hosts",
+                crate::web::MAX_ALLOWED_HOSTS
+            ));
         }
         Self::resolve_mcp_servers(cfg, Self::user_settings_path())?;
         Self::resolve_permission_mode(cfg)?;
@@ -2139,6 +2163,31 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.live_mode(), Mode::Plan);
         assert!(cfg.permission_mode.available().contains(&Mode::Bypass));
+    }
+
+    #[test]
+    fn fetch_hosts_come_only_from_the_operator_and_are_checked() {
+        let cfg = parse_args(&["repl"]).unwrap();
+        assert!(cfg.allow_fetch.is_empty(), "no host unless named");
+        let cfg = parse_args(&[
+            "repl",
+            "--allow-fetch",
+            "docs.rs",
+            "--allow-fetch",
+            "docs.rs",
+            "--allow-fetch",
+            "localhost:3000",
+        ])
+        .unwrap();
+        let hosts: Vec<String> = cfg.allow_fetch.iter().map(ToString::to_string).collect();
+        assert_eq!(hosts, ["docs.rs", "localhost:3000"]);
+        for bad in ["*", "https://docs.rs", "192.168.0.1", ""] {
+            assert!(
+                parse_args(&["repl", "--allow-fetch", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parse_args(&["repl", "--allow-fetch"]).is_err());
     }
 
     #[test]

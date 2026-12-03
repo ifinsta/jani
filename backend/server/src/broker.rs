@@ -319,6 +319,31 @@ fn found_data(found: crate::workspace::Found) -> Value {
     data
 }
 
+/// `%41` as `A`, so that encoding does not hide a secret from inspection.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |index: usize| {
+            bytes
+                .get(index)
+                .and_then(|byte| char::from(*byte).to_digit(16))
+        };
+        match (bytes[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn get_argv(value: &Value) -> Result<Vec<String>, String> {
     value
         .get("argv")
@@ -479,6 +504,15 @@ impl<'a> Broker<'a> {
                     resource: format!("command:{program}"),
                 })
             }
+            Tool::Fetch => {
+                let target = crate::fetch::check_url(&self.cfg.allow_fetch, get_str(args, "url")?)?;
+                Ok(Call {
+                    action: Cow::Borrowed(action::WEB_FETCH),
+                    effect: Effect::Read,
+                    risk: RiskTier::R1,
+                    resource: target.resource(),
+                })
+            }
             Tool::Mcp => {
                 let tool = self.mcp_tool(args)?;
                 let part = tool
@@ -525,6 +559,63 @@ impl<'a> Broker<'a> {
                     resource: format!("connector:{plugin_id}:{cap_name}"),
                 })
             }
+        }
+    }
+
+    /// Why a fetch is turned away before anything else is considered. The URL
+    /// leaves this machine, so one carrying a recognisable secret does not.
+    fn refused_fetch(&self, args: &Value) -> Result<(), (&'static str, String)> {
+        let refused = |why: String| (reason::FETCH_REFUSED, why);
+        if self.cfg.allow_fetch.is_empty() {
+            return Err(refused(
+                "web fetch is not enabled; the operator starts Jani with --allow-fetch HOST".into(),
+            ));
+        }
+        let url = get_str(args, "url").map_err(refused)?;
+        for text in [url.to_string(), percent_decoded(url)] {
+            let seen = self
+                .governance
+                .classify_tool_output("web-url", "web:url", &text);
+            if seen.secrets_found > 0 {
+                return Err((
+                    reason::FETCH_URL_SECRET,
+                    "the URL looks like it contains a secret, so it was not sent".into(),
+                ));
+            }
+        }
+        crate::fetch::check_url(&self.cfg.allow_fetch, url).map_err(refused)?;
+        Ok(())
+    }
+
+    /// A redirect keeps the permission the original request got only if it stays
+    /// on the same resource. Anywhere else has to be permitted outright.
+    fn may_follow(&self, from: &str, next: &crate::fetch::Target) -> Result<(), String> {
+        let resource = next.resource();
+        if resource == from {
+            return Ok(());
+        }
+        if !contract_allows_action(self.contract, action::WEB_FETCH, &resource) {
+            return Err("the work contract does not grant it".into());
+        }
+        let request = ActionRequest {
+            task_id: self.task_id.clone(),
+            invocation_id: new_id("inv"),
+            tenant_id: self.identity.tenant.clone(),
+            principal_id: self.identity.principal.clone(),
+            action: action::WEB_FETCH.into(),
+            resource,
+            effect: Effect::Read,
+            risk: RiskTier::R1,
+            arguments_digest: sha256_hex(next.url().as_bytes()),
+            idempotency_key: None,
+        };
+        let decision = self
+            .policy
+            .evaluate_with_identity(self.cfg, Some(self.identity), &request);
+        if decision.decision == Decision::Permit {
+            Ok(())
+        } else {
+            Err("policy does not permit it outright; fetch that address itself".into())
         }
     }
 
@@ -588,7 +679,8 @@ impl<'a> Broker<'a> {
             }
             // Notes, questions and task lists touch no path or command: nothing for
             // settings permissions to match.
-            Tool::Plugin | Tool::Remember | Tool::Ask | Tool::Checklist => Ok(None),
+            // Fetch hosts are the operator's `--allow-fetch` list alone.
+            Tool::Plugin | Tool::Remember | Tool::Ask | Tool::Checklist | Tool::Fetch => Ok(None),
             Tool::Mcp => {
                 let tool = self.mcp_tool(args)?;
                 Ok(Some(PermissionRequest::Mcp {
@@ -1232,6 +1324,17 @@ impl<'a> Broker<'a> {
                     format!("tool:{}", tool.name()),
                     reason::INVALID_TOOL_ARGUMENTS,
                     format!("invalid tool arguments: {error}"),
+                );
+            }
+        }
+        if tool == Tool::Fetch {
+            if let Err((code, why)) = self.refused_fetch(args) {
+                return self.reject(
+                    invocation_id,
+                    action::WEB_FETCH,
+                    "web:refused".into(),
+                    code,
+                    why,
                 );
             }
         }
@@ -2122,6 +2225,18 @@ impl<'a> Broker<'a> {
     ) -> Result<(Value, Option<crate::types::SandboxReceipt>, Option<String>), String> {
         let workspace = Workspace { cfg: self.cfg };
         match tool {
+            Tool::Fetch => {
+                let target = crate::fetch::check_url(&self.cfg.allow_fetch, get_str(args, "url")?)?;
+                let from = target.resource();
+                let value = crate::fetch::fetch(
+                    &self.cfg.allow_fetch,
+                    target,
+                    offset_arg(args),
+                    &|next| self.may_follow(&from, next),
+                    self.cancelled,
+                )?;
+                Ok((value, None, None))
+            }
             Tool::Mcp => {
                 let name = get_str(args, "name")?;
                 let cancelled = self.cancelled;

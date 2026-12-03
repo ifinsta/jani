@@ -272,6 +272,7 @@ fn tool_activity(name: &str, params: &Value) -> String {
         Some(Tool::Write) => format!("writing {}", field("path")),
         Some(Tool::Edit) => format!("editing {}", field("path")),
         Some(Tool::Search) => format!("searching for {}", field("pattern")),
+        Some(Tool::Fetch) => format!("fetching {}", field("url")),
         Some(Tool::List) => format!("listing {}", field("directory")),
         Some(Tool::SkillRead) => format!("reading skill {}", field("name")),
         Some(Tool::Checklist) => match crate::checklist::parse(params) {
@@ -488,6 +489,34 @@ pub fn mode_notice(mode: Mode) -> String {
 }
 
 /// What the model is told about the current permission mode.
+fn fetch_hosts(cfg: &Config) -> Option<String> {
+    (!cfg.allow_fetch.is_empty()).then(|| {
+        cfg.allow_fetch
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
+/// The built-in tools this run offers: `fetch` only when the operator named
+/// hosts, and then saying which.
+fn offered(cfg: &Config, mut specs: Vec<Value>) -> Vec<Value> {
+    let hosts = fetch_hosts(cfg);
+    specs.retain_mut(|spec| {
+        if spec["function"]["name"] != Tool::Fetch.name() {
+            return true;
+        }
+        let Some(hosts) = hosts.as_ref() else {
+            return false;
+        };
+        let description = spec["function"]["description"].as_str().unwrap_or_default();
+        spec["function"]["description"] = json!(format!("{description}. Allowed hosts: {hosts}"));
+        true
+    });
+    specs
+}
+
 fn mode_guidance(mode: Mode) -> &'static str {
     match mode {
         Mode::Manual => "Manual: the operator is asked before every edit and before commands that are not safe inspections or confined builds; a declined request is final",
@@ -1332,7 +1361,7 @@ Discovered skill names: {skills}{memory}{instructions}"#,
         }
         let tool_defs = catalogue.as_ref().map_or_else(
             || {
-                let mut all = specs();
+                let mut all = offered(cfg, specs());
                 all.extend(self.mcp.specs());
                 all
             },
@@ -2423,7 +2452,7 @@ impl<'a> Agent<'a> {
                 .join(", ")
         };
         format!(
-            "Jani v{}\nTask: {}\nWorktree: {}\nMode: {} (tenant {}, principal {})\nPermission mode: {}\nModel: {}{}\nModel API: {} {}\nProject permissions: {}\nTurns: {}; history messages: {}\nLast run: {}\nMax steps per turn: {}\nWrites: {}; paths: {}\nCommands: {}\nSandbox: {}; network: {}\nApprovals: {} attached; {} pending\nProject instructions: {}\nMCP servers: {}",
+            "Jani v{}\nTask: {}\nWorktree: {}\nMode: {} (tenant {}, principal {})\nPermission mode: {}\nModel: {}{}\nModel API: {} {}\nProject permissions: {}\nTurns: {}; history messages: {}\nLast run: {}\nMax steps per turn: {}\nWrites: {}; paths: {}\nCommands: {}\nSandbox: {}; network: {}\nApprovals: {} attached; {} pending\nProject instructions: {}\nMCP servers: {}\nWeb fetch: {}",
             env!("CARGO_PKG_VERSION"),
             self.session.task_id,
             self.cfg.root.display(),
@@ -2459,7 +2488,8 @@ impl<'a> Agent<'a> {
             match self.cfg.mcp_servers.len() {
                 0 => "none".to_string(),
                 n => format!("{n} configured")
-            }
+            },
+            fetch_hosts(self.cfg).unwrap_or_else(|| "off".into()),
         )
     }
 

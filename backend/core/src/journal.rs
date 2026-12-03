@@ -59,6 +59,10 @@ pub mod reason {
     pub const MODEL_SWITCHED: &str = "model_switched";
     pub const PROJECT_INSTRUCTIONS_LOADED: &str = "project_instructions_loaded";
     pub const PROJECT_INSTRUCTIONS_REFUSED: &str = "project_instructions_refused";
+    /// A fetch of a host the operator did not allow, or with fetch off.
+    pub const FETCH_REFUSED: &str = "fetch_refused";
+    /// A URL that would have carried a secret out.
+    pub const FETCH_URL_SECRET: &str = "fetch_url_contains_secret";
     pub const MCP_SERVER_STARTED: &str = "mcp_server_started";
     pub const MCP_SERVER_UNAVAILABLE: &str = "mcp_server_unavailable";
     pub const OPERATOR_UNDO: &str = "operator_undo";

@@ -14,6 +14,8 @@ pub const MAX_OUTPUT_TOKENS: &str = "JANI_MAX_OUTPUT_TOKENS";
 pub const CONTEXT_TOKENS: &str = "JANI_CONTEXT_TOKENS";
 /// The file naming MCP servers; it must lie outside the worktree.
 pub const MCP_CONFIG: &str = "JANI_MCP_CONFIG";
+/// Comma-separated hosts the agent may fetch from (see `web.rs`).
+pub const ALLOW_FETCH: &str = "JANI_ALLOW_FETCH";
 /// Set to `off` to send Anthropic requests without prompt-cache breakpoints.
 pub const PROMPT_CACHE: &str = "JANI_PROMPT_CACHE";
 pub const MODE: &str = "JANI_MODE";
