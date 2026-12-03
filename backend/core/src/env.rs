@@ -11,6 +11,9 @@ pub const OPENAI_MODEL: &str = "OPENAI_MODEL";
 pub const API_BASE: &str = "JANI_API_BASE";
 pub const PROTOCOL: &str = "JANI_PROTOCOL";
 pub const MAX_OUTPUT_TOKENS: &str = "JANI_MAX_OUTPUT_TOKENS";
+pub const CONTEXT_TOKENS: &str = "JANI_CONTEXT_TOKENS";
+/// Set to `off` to send Anthropic requests without prompt-cache breakpoints.
+pub const PROMPT_CACHE: &str = "JANI_PROMPT_CACHE";
 pub const MODE: &str = "JANI_MODE";
 pub const TENANT: &str = "JANI_TENANT";
 pub const PRINCIPAL: &str = "JANI_PRINCIPAL";

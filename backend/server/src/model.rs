@@ -140,9 +140,89 @@ fn read_bounded_text_with_limit<R: Read>(
     String::from_utf8(bytes).map_err(|_| "model response is not UTF-8".into())
 }
 
+/// Why the provider stopped writing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stop {
+    /// The reply is whole: an answer, or complete tool calls.
+    #[default]
+    Complete,
+    /// An output or context limit cut the reply off.
+    Length,
+    /// The provider's content filter withheld the rest.
+    Filtered,
+}
+
+impl Stop {
+    /// Reads both vocabularies: OpenAI `finish_reason` and Anthropic `stop_reason`.
+    fn parse(reason: &str) -> Self {
+        match reason {
+            "length" | "max_tokens" | "model_context_window_exceeded" => Self::Length,
+            "content_filter" => Self::Filtered,
+            _ => Self::Complete,
+        }
+    }
+}
+
+/// Anthropic reports cached input apart from `input_tokens`. A budget counts all
+/// of it, and the premium on writing the cache, so a ceiling is never understated.
+fn anthropic_input_tokens(usage: &Value) -> Option<u64> {
+    let field = |name: &str| usage.get(name).and_then(Value::as_u64);
+    let fresh = field("input_tokens")?;
+    let written = field("cache_creation_input_tokens").unwrap_or(0);
+    let read = field("cache_read_input_tokens").unwrap_or(0);
+    Some(
+        fresh
+            .saturating_add(read)
+            .saturating_add(written)
+            .saturating_add(written / 4),
+    )
+}
+
+/// Mark where Anthropic may reuse a prefix: after the tool definitions, after
+/// the system prompt, and at the last two user turns of the conversation.
+fn mark_cacheable(request: &mut Value) {
+    let mark = json!({"type": "ephemeral"});
+    if let Some(text) = request.get("system").and_then(Value::as_str) {
+        let block = json!([{"type": "text", "text": text, "cache_control": mark}]);
+        request["system"] = block;
+    }
+    if let Some(tool) = request
+        .get_mut("tools")
+        .and_then(Value::as_array_mut)
+        .and_then(|tools| tools.last_mut())
+    {
+        tool["cache_control"] = mark.clone();
+    }
+    if let Some(turns) = request.get_mut("messages").and_then(Value::as_array_mut) {
+        for turn in turns
+            .iter_mut()
+            .rev()
+            .filter(|turn| turn["role"] == "user")
+            .take(2)
+        {
+            if let Some(block) = turn
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .and_then(|blocks| blocks.last_mut())
+                .filter(|block| block["text"] != "")
+            {
+                block["cache_control"] = mark.clone();
+            }
+        }
+    }
+}
+
+fn prompt_caching_enabled() -> bool {
+    !matches!(
+        std::env::var(crate::env::PROMPT_CACHE).as_deref(),
+        Ok("0" | "off" | "false")
+    )
+}
+
 #[derive(Debug)]
 pub struct ModelReply {
     pub message: Value,
+    pub stop: Stop,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
 }
@@ -183,6 +263,8 @@ pub struct ChatModel {
     key: String,
     protocol: ModelProtocol,
     max_output_tokens: usize,
+    output_limit_explicit: bool,
+    prompt_cache: bool,
     authority: AuthorityWindow,
     strict_attempt: bool,
 }
@@ -218,6 +300,8 @@ impl ChatModel {
             key,
             protocol: choice.protocol,
             max_output_tokens: choice.max_output_tokens,
+            output_limit_explicit: choice.output_limit_explicit,
+            prompt_cache: prompt_caching_enabled(),
             authority,
             strict_attempt: false,
         })
@@ -255,6 +339,27 @@ impl ChatModel {
         .map_err(|e| format!("model request failed: {e}"))
     }
 
+    /// Send the operator's output limit to an OpenAI-compatible provider.
+    fn limited(&self, mut request: Value) -> Value {
+        if self.output_limit_explicit {
+            let field = if crate::net::url_authority(&self.endpoint) == "api.openai.com" {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            request[field] = json!(self.max_output_tokens);
+        }
+        request
+    }
+
+    fn anthropic(&self, messages: &[Value], tools: &[Value]) -> JResult<Value> {
+        let mut request = anthropic_request(&self.model, self.max_output_tokens, messages, tools)?;
+        if self.prompt_cache {
+            mark_cacheable(&mut request);
+        }
+        Ok(request)
+    }
+
     /// `tool_choice` is "auto" for normal turns and "none" for the closing
     /// handoff of a turn, where the model must answer in words. The tool
     /// definitions stay in the request because providers reject a history that
@@ -279,12 +384,9 @@ impl ChatModel {
     ) -> JResult<ModelReply> {
         ensure_active(cancelled)?;
         let request = match self.protocol {
-            ModelProtocol::OpenAi => {
-                json!({"model": self.model, "messages": messages, "tools": tools, "tool_choice": tool_choice})
-            }
+            ModelProtocol::OpenAi => self.limited(json!({"model": self.model, "messages": messages, "tools": tools, "tool_choice": tool_choice})),
             ModelProtocol::Anthropic => {
-                let mut request =
-                    anthropic_request(&self.model, self.max_output_tokens, messages, tools)?;
+                let mut request = self.anthropic(messages, tools)?;
                 if tool_choice == "none" && !tools.is_empty() {
                     if let Some(object) = request.as_object_mut() {
                         object.insert("tool_choice".into(), json!({"type": "none"}));
@@ -378,17 +480,16 @@ impl ChatModel {
     ) -> JResult<ModelReply> {
         ensure_active(cancelled)?;
         let request = match self.protocol {
-            ModelProtocol::OpenAi => json!({
+            ModelProtocol::OpenAi => self.limited(json!({
                 "model": self.model,
                 "messages": messages,
                 "tools": tools,
                 "tool_choice": "auto",
                 "stream": true,
                 "stream_options": {"include_usage": true},
-            }),
+            })),
             ModelProtocol::Anthropic => {
-                let mut request =
-                    anthropic_request(&self.model, self.max_output_tokens, messages, tools)?;
+                let mut request = self.anthropic(messages, tools)?;
                 if let Some(object) = request.as_object_mut() {
                     object.insert("stream".into(), json!(true));
                 }
@@ -548,8 +649,13 @@ fn openai_reply(value: &Value) -> JResult<ModelReply> {
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let stop = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .map_or(Stop::Complete, Stop::parse);
     Ok(ModelReply {
         message,
+        stop,
         prompt_tokens,
         completion_tokens,
     })
@@ -590,15 +696,20 @@ fn anthropic_reply(value: &Value) -> JResult<ModelReply> {
     }
     let message = assistant_message(text, calls);
     let prompt_tokens = value
-        .pointer("/usage/input_tokens")
-        .and_then(Value::as_u64)
+        .get("usage")
+        .and_then(anthropic_input_tokens)
         .unwrap_or(0);
     let completion_tokens = value
         .pointer("/usage/output_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let stop = value
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .map_or(Stop::Complete, Stop::parse);
     Ok(ModelReply {
         message,
+        stop,
         prompt_tokens,
         completion_tokens,
     })
@@ -785,6 +896,7 @@ async fn openai_stream_async(
     let mut completion_tokens = 0u64;
     let mut saw_chunk = false;
     let mut done = false;
+    let mut stop = Stop::Complete;
     read_sse_async(input, cancelled, authority, |data| {
         if data.trim() == "[DONE]" {
             done = true;
@@ -805,6 +917,12 @@ async fn openai_stream_async(
                 .get("completion_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(completion_tokens);
+        }
+        if let Some(reason) = value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+        {
+            stop = Stop::parse(reason);
         }
         let Some(delta) = value.pointer("/choices/0/delta") else {
             return Ok(());
@@ -874,6 +992,7 @@ async fn openai_stream_async(
     }
     Ok(ModelReply {
         message: assistant_message(text, assembled),
+        stop,
         prompt_tokens,
         completion_tokens,
     })
@@ -917,6 +1036,7 @@ async fn anthropic_stream_async(
     let mut completion_tokens = 0u64;
     let mut saw_event = false;
     let mut stopped = false;
+    let mut stop = Stop::Complete;
     read_sse_async(input, cancelled, authority, |data| {
         let value: Value =
             serde_json::from_str(data).map_err(|e| format!("invalid model stream JSON: {e}"))?;
@@ -924,8 +1044,8 @@ async fn anthropic_stream_async(
             "message_start" => {
                 saw_event = true;
                 prompt_tokens = value
-                    .pointer("/message/usage/input_tokens")
-                    .and_then(Value::as_u64)
+                    .pointer("/message/usage")
+                    .and_then(anthropic_input_tokens)
                     .unwrap_or(prompt_tokens);
             }
             "content_block_start" => {
@@ -1005,6 +1125,9 @@ async fn anthropic_stream_async(
             }
             "message_delta" => {
                 saw_event = true;
+                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    stop = Stop::parse(reason);
+                }
                 if let Some(output) = value
                     .pointer("/usage/output_tokens")
                     .and_then(Value::as_u64)
@@ -1046,8 +1169,12 @@ async fn anthropic_stream_async(
                 let input: Value = if block.partial_json.trim().is_empty() {
                     json!({})
                 } else {
-                    serde_json::from_str(&block.partial_json)
-                        .map_err(|e| format!("invalid streamed tool input: {e}"))?
+                    match serde_json::from_str(&block.partial_json) {
+                        Ok(input) => input,
+                        // A cut-off call is never run; the loop tells the model so.
+                        Err(_) if stop == Stop::Length => json!({}),
+                        Err(e) => return Err(format!("invalid streamed tool input: {e}")),
+                    }
                 };
                 calls.push(openai_tool_call(
                     &id,
@@ -1061,6 +1188,7 @@ async fn anthropic_stream_async(
     }
     Ok(ModelReply {
         message: assistant_message(text, calls),
+        stop,
         prompt_tokens,
         completion_tokens,
     })
@@ -1364,6 +1492,60 @@ mod tests {
     }
 
     #[test]
+    fn both_providers_say_when_a_reply_was_cut_off() {
+        let openai = |reason: &str| {
+            openai_reply(&json!({
+                "choices": [{"message": {"role": "assistant", "content": "half"}, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            }))
+            .unwrap()
+            .stop
+        };
+        assert_eq!(openai("length"), Stop::Length);
+        assert_eq!(openai("content_filter"), Stop::Filtered);
+        assert_eq!(openai("stop"), Stop::Complete);
+        assert_eq!(openai("tool_calls"), Stop::Complete);
+        for reason in ["max_tokens", "model_context_window_exceeded"] {
+            let reply = anthropic_reply(&json!({
+                "content": [{"type": "text", "text": "half"}],
+                "stop_reason": reason,
+                "usage": {"input_tokens": 1, "output_tokens": 1}
+            }))
+            .unwrap();
+            assert_eq!(reply.stop, Stop::Length, "{reason}");
+        }
+    }
+
+    #[test]
+    fn anthropic_cache_marks_stay_within_the_provider_limit_and_count_cached_input() {
+        let messages = vec![
+            json!({"role": "system", "content": "policy"}),
+            json!({"role": "user", "content": "one"}),
+            json!({"role": "assistant", "content": "two"}),
+            json!({"role": "user", "content": "three"}),
+            json!({"role": "assistant", "content": "four"}),
+            json!({"role": "user", "content": "five"}),
+        ];
+        let mut request =
+            anthropic_request("m", 100, &messages, &[tool("read"), tool("write")]).unwrap();
+        mark_cacheable(&mut request);
+        assert_eq!(request.to_string().matches("cache_control").count(), 4);
+        assert_eq!(request["system"][0]["text"], "policy");
+        assert!(request["tools"][0].get("cache_control").is_none());
+        assert_eq!(request["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert!(request["messages"][0]["content"][0]
+            .get("cache_control")
+            .is_none());
+        assert_eq!(
+            request["messages"][4]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        let usage = json!({"input_tokens": 10, "cache_creation_input_tokens": 400, "cache_read_input_tokens": 1000});
+        assert_eq!(anthropic_input_tokens(&usage), Some(1510));
+        assert_eq!(anthropic_input_tokens(&json!({})), None);
+    }
+
+    #[test]
     fn openai_reply_shape_is_unchanged() {
         let value = json!({
             "choices": [{"message": {"role": "assistant", "content": "ok"}}],
@@ -1617,6 +1799,8 @@ mod tests {
             key: "dummy-key".into(),
             protocol: crate::types::ModelProtocol::OpenAi,
             max_output_tokens: 128,
+            output_limit_explicit: false,
+            prompt_cache: false,
             strict_attempt: false,
         };
         let error = model
@@ -1639,6 +1823,8 @@ mod tests {
             key: "fixture-key".into(),
             protocol: crate::types::ModelProtocol::OpenAi,
             max_output_tokens: 128,
+            output_limit_explicit: false,
+            prompt_cache: false,
             strict_attempt: false,
         }
     }

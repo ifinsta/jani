@@ -7,6 +7,7 @@ mod async_store;
 mod attention;
 mod broker;
 mod checklist;
+mod compact;
 mod consent;
 mod deliver;
 mod dispatch;

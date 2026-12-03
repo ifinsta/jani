@@ -1,7 +1,7 @@
 use crate::budget::BudgetLedger;
 use crate::config::{Config, JResult, ModelChoice};
 use crate::data::{Governance, ModelSink};
-use crate::model::{ChatModel, ModelDelta, ModelReply};
+use crate::model::{ChatModel, ModelDelta, ModelReply, Stop};
 use crate::provider::{Fallback, Provider};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const PREVIEW_TEXT: &str = "assistant-stream";
+/// Present on a returned message whose reply was cut off by a limit.
+pub const TRUNCATED: &str = "jani_truncated";
 const PREVIEW_REASONING: &str = "assistant-reasoning";
 
 /// Buffers streamed text until it can be inspected. Only complete lines are
@@ -115,6 +117,7 @@ pub struct ModelGateway<'a> {
     managed: bool,
     governance: &'a Governance,
     authority: jani_core::authority::AuthorityWindow,
+    prompt_tokens: std::sync::atomic::AtomicU64,
 }
 
 fn provider_from_base(base: &str) -> String {
@@ -217,11 +220,13 @@ impl<'a> ModelGateway<'a> {
             managed,
             governance,
             authority,
+            prompt_tokens: Default::default(),
         })
     }
 
     async fn finish_reply(&self, reply: ModelReply, budget: &mut BudgetLedger) -> JResult<Value> {
         let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
+        self.prompt_tokens.store(input, Ordering::SeqCst);
         *budget = crate::async_store::run_blocking(
             budget.worker_job(move |ledger| ledger.record_usage(input, output)),
         )
@@ -229,12 +234,34 @@ impl<'a> ModelGateway<'a> {
         self.authority
             .require_current()
             .map_err(|e| e.to_string())?;
-        let mut message = reply.message;
-        self.inspect_reply_message(&mut message)?;
+        let message = self.accept(reply.message, reply.stop)?;
         self.authority
             .require_current()
             .map_err(|e| e.to_string())?;
         Ok(message)
+    }
+
+    /// Inspect a finished reply, refuse a filtered one and mark a cut-off one.
+    /// Both transports end here.
+    fn accept(&self, mut message: Value, stop: Stop) -> JResult<Value> {
+        if stop == Stop::Filtered {
+            return Err("the provider's content filter stopped the reply".into());
+        }
+        self.inspect_reply_message(&mut message)?;
+        if let Some(object) = message.as_object_mut() {
+            // Only this runtime says a reply was cut off.
+            object.remove(TRUNCATED);
+            if stop == Stop::Length {
+                // Taken off again by the agent before the message joins history.
+                object.insert(TRUNCATED.into(), Value::Bool(true));
+            }
+        }
+        Ok(message)
+    }
+
+    /// Input tokens the provider reported for the latest reply; 0 if unknown.
+    pub fn last_prompt_tokens(&self) -> u64 {
+        self.prompt_tokens.load(Ordering::SeqCst)
     }
 
     pub async fn complete(
@@ -444,6 +471,7 @@ impl<'a> ModelGateway<'a> {
                 Err(error) => return Err(error),
             };
             let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
+            self.prompt_tokens.store(input, Ordering::SeqCst);
             *budget = crate::async_store::run_blocking(
                 budget.worker_job(move |ledger| ledger.record_usage(input, output)),
             )
@@ -463,8 +491,7 @@ impl<'a> ModelGateway<'a> {
             )? {
                 publish(ModelDelta::Reasoning(released))?;
             }
-            let mut message = reply.message;
-            self.inspect_reply_message(&mut message)?;
+            let message = self.accept(reply.message, reply.stop)?;
             self.authority
                 .require_current()
                 .map_err(|e| e.to_string())?;

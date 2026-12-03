@@ -170,7 +170,7 @@ struct Proposed {
     replacements: Option<usize>,
 }
 
-fn canonical_path(path: &str) -> Result<String, String> {
+pub(crate) fn canonical_path(path: &str) -> Result<String, String> {
     let resource = canonical_resource("repo", path)?;
     Ok(resource
         .strip_prefix("repo:")

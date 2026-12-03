@@ -646,6 +646,7 @@ async fn run_turn(
                     let musing = tail(&thought.reasoning, MUSING_CHARS);
                     shared.meta(|t| t.musing = musing);
                 }
+                TurnEvent::Notice(text) => shared.push("note", text, json!({})),
                 TurnEvent::Memory {
                     used,
                     limit,

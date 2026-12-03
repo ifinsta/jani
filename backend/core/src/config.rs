@@ -14,7 +14,9 @@ pub type JResult<T> = Result<T, String>;
 pub mod defaults {
     pub const MODEL: &str = "gpt-5";
     pub const API_BASE: &str = "https://api.openai.com/v1";
-    pub const MAX_OUTPUT_TOKENS: usize = 4096;
+    pub const MAX_OUTPUT_TOKENS: usize = 16_384;
+    /// How much conversation is kept before older output is cleared.
+    pub const CONTEXT_TOKENS: usize = 65_536;
     pub const MAX_STEPS: usize = 100;
     pub const REPAIR_ROUNDS: usize = 3;
     pub const TENANT: &str = "local";
@@ -68,6 +70,9 @@ pub struct ModelChoice {
     pub api_base: String,
     pub protocol: ModelProtocol,
     pub max_output_tokens: usize,
+    /// The operator named the limit (flag, environment or settings), so it is
+    /// also sent to providers that have their own default.
+    pub output_limit_explicit: bool,
     pub profile: Option<String>,
     pub credential_origin: String,
     key: Option<String>,
@@ -99,6 +104,7 @@ impl ModelChoice {
             api_base: cfg.api_base.clone(),
             protocol: cfg.protocol,
             max_output_tokens: cfg.max_output_tokens,
+            output_limit_explicit: cfg.output_limit_explicit,
             profile: cfg.settings_profile.clone(),
             credential_origin: cfg.credential_origin.clone(),
             key: cfg.api_key.clone(),
@@ -165,6 +171,7 @@ pub struct Config {
     pub protocol: ModelProtocol,
     pub protocol_explicit: bool,
     pub max_output_tokens: usize,
+    pub output_limit_explicit: bool,
     pub model_profile: Option<String>,
     pub model_choices: Vec<ModelChoice>,
     pub settings_path: Option<PathBuf>,
@@ -182,6 +189,7 @@ pub struct Config {
     /// `--dangerously-bypass-permissions` was typed on the command line.
     pub bypass_flag: bool,
     pub max_steps: usize,
+    pub context_tokens: usize,
     pub root: PathBuf,
     pub allow_write: bool,
     pub allow_exec: bool,
@@ -415,10 +423,13 @@ OPTIONS:
   --model MODEL           Model ID (JANI_MODEL)
   --api-base URL          API base (JANI_API_BASE)
   --protocol P            {protocols} (auto-detected from API host)
-  --max-output-tokens N   Provider output ceiling (default {max_tokens}, 1..{max_tokens_ceiling})
+  --max-output-tokens N   Output ceiling per reply, 1..{max_tokens_ceiling}. Anthropic requests default
+                          to {max_tokens}; OpenAI-compatible providers keep their own default
   --settings FILE         Settings JSON (default {state_dir}/{settings_file}, then ~/{state_dir}/{settings_file}; {e_settings})
   --model-profile NAME    Model profile from settings (default top-level model)
   --repo PATH             Assigned Git worktree; defaults to current directory
+  --context-tokens N      Conversation kept before older tool output is cleared,
+                          8000..2000000 (default 65536; JANI_CONTEXT_TOKENS)
   --max-steps N           Maximum model turns (default {max_steps}, ceiling {max_steps_ceiling})
   --allow-write           Enable gated file editing
   --permission-mode MODE  Start in default (Manual), acceptEdits, plan or auto; switch live with
@@ -643,6 +654,7 @@ impl Config {
             protocol: ModelProtocol::OpenAi,
             protocol_explicit: false,
             max_output_tokens: defaults::MAX_OUTPUT_TOKENS,
+            output_limit_explicit: false,
             model_profile: None,
             model_choices: Vec::new(),
             settings_path: None,
@@ -657,6 +669,7 @@ impl Config {
             cli_permission_mode: None,
             bypass_flag: false,
             max_steps: defaults::MAX_STEPS,
+            context_tokens: defaults::CONTEXT_TOKENS,
             root: root.clone(),
             allow_write: false,
             allow_exec: false,
@@ -814,10 +827,13 @@ impl Config {
                 .and_then(|profile| profile.api_base.clone())
                 .or_else(|| settings.api_base.clone())
                 .unwrap_or_else(|| cfg.api_base.clone());
-            cfg.max_output_tokens = profile
+            if let Some(limit) = profile
                 .and_then(|profile| profile.max_output_tokens)
                 .or(settings.max_output_tokens)
-                .unwrap_or(cfg.max_output_tokens);
+            {
+                cfg.max_output_tokens = limit;
+                cfg.output_limit_explicit = true;
+            }
 
             // A selected profile owns its credential binding. A generic
             // JANI_API_KEY must not silently replace a key written for a
@@ -923,6 +939,9 @@ impl Config {
                     api_base,
                     protocol,
                     max_output_tokens,
+                    output_limit_explicit: cfg.output_limit_explicit
+                        || profile.max_output_tokens.is_some()
+                        || settings.max_output_tokens.is_some(),
                     profile: Some(name.clone()),
                     credential_origin,
                     key,
@@ -1022,7 +1041,11 @@ impl Config {
                 .ok_or_else(|| format!("unknown {}: {value}", crate::env::PROTOCOL))?;
             cfg.protocol_explicit = true;
         }
+        if let Some(value) = env_nonempty(crate::env::CONTEXT_TOKENS) {
+            cfg.context_tokens = parse_context_tokens(crate::env::CONTEXT_TOKENS, &value)?;
+        }
         if let Some(value) = env_nonempty(crate::env::MAX_OUTPUT_TOKENS) {
+            cfg.output_limit_explicit = true;
             cfg.max_output_tokens = value.parse().map_err(|_| {
                 format!(
                     "{} must be a positive integer",
@@ -1300,6 +1323,7 @@ impl Config {
                     cfg.protocol_explicit = true;
                 }
                 "--max-output-tokens" => {
+                    cfg.output_limit_explicit = true;
                     cfg.max_output_tokens = take_value(args, &mut i, a)?.parse().map_err(|_| {
                         "--max-output-tokens must be a positive integer".to_string()
                     })?;
@@ -1315,6 +1339,10 @@ impl Config {
                 }
                 "--model-profile" => cfg.model_profile = Some(take_value(args, &mut i, a)?),
                 "--repo" => cfg.root = PathBuf::from(take_value(args, &mut i, a)?),
+                "--context-tokens" => {
+                    cfg.context_tokens =
+                        parse_context_tokens("--context-tokens", &take_value(args, &mut i, a)?)?;
+                }
                 "--max-steps" => {
                     cfg.max_steps = take_value(args, &mut i, a)?
                         .parse()
@@ -1793,6 +1821,14 @@ pub fn protected_component(component: &str) -> bool {
         || s.ends_with(".jks")
         || s.contains("private_key")
         || s.contains("secret")
+}
+
+fn parse_context_tokens(source: &str, value: &str) -> JResult<usize> {
+    value
+        .parse()
+        .ok()
+        .filter(|n| (8_000..=2_000_000).contains(n))
+        .ok_or_else(|| format!("{source} must be 8000..2000000"))
 }
 
 pub fn validate_relative(p: &Path) -> JResult<()> {

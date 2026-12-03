@@ -22,7 +22,13 @@ use jani_store::tasks::{TaskCheckpoint, TaskStore};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_HISTORY_BYTES: usize = 256 * 1024;
+/// The loosest estimate of bytes per token. A provider that counts more tokens
+/// for the same text tightens the limit; nothing loosens it beyond this.
+const MAX_BYTES_PER_TOKEN: f64 = 4.0;
+const MIN_BYTES_PER_TOKEN: f64 = 2.0;
+/// The conversation limit at the default context allowance.
+#[cfg(test)]
+const MAX_HISTORY_BYTES: usize = crate::config::defaults::CONTEXT_TOKENS * 4;
 pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 64_000;
 /// Model turns before the allowance ends at which the model is told to wrap up.
 const RUNWAY_WARNING_STEPS: usize = 4;
@@ -30,6 +36,8 @@ const RUNWAY_WARNING_STEPS: usize = 4;
 /// earns a note in its result; at the second threshold the turn is closed.
 const REPEAT_NOTE_AT: u32 = 3;
 const REPEAT_STOP_AT: u32 = 6;
+/// Replies in a row that may be cut off by a limit before the turn fails.
+const MAX_CUT_REPLIES: u32 = 3;
 
 pub struct Agent<'a> {
     cfg: &'a Config,
@@ -63,6 +71,8 @@ struct Session {
     session_exec: Vec<Vec<String>>,
     /// What the conversation has been shown of each file; guards whole-file writes.
     seen: crate::seen::SeenFiles,
+    /// How many bytes of conversation the provider has been counting as a token.
+    bytes_per_token: f64,
     /// A question the agent asked that nobody could answer yet; the turn ended on it.
     asked: Option<crate::consent::Question>,
 }
@@ -109,6 +119,18 @@ async fn mcp_task_guard(
     check()
 }
 
+fn history_limit(cfg: &Config, bytes_per_token: f64) -> usize {
+    (cfg.context_tokens as f64 * bytes_per_token) as usize
+}
+
+/// Learn from what the provider billed for the request just sent.
+fn observed_bytes_per_token(bytes: usize, prompt_tokens: u64) -> f64 {
+    if prompt_tokens == 0 {
+        return MAX_BYTES_PER_TOKEN;
+    }
+    (bytes as f64 / prompt_tokens as f64).clamp(MIN_BYTES_PER_TOKEN, MAX_BYTES_PER_TOKEN)
+}
+
 fn clipped(value: Value) -> String {
     truncate(&value.to_string(), MAX_TOOL_OUTPUT_BYTES)
 }
@@ -147,18 +169,51 @@ fn trim_messages(messages: &mut Vec<Value>, limit: usize) -> usize {
     dropped
 }
 
-/// Keep the conversation inside its limit, and say how full it is and what had
-/// to go: forgetting is never silent.
-fn make_room(messages: &mut Vec<Value>, events: &mut Option<&mut (dyn FnMut(TurnEvent) + Send)>) {
-    let dropped = trim_messages(messages, MAX_HISTORY_BYTES);
+/// Keep the conversation inside `limit` bytes: clear old tool output first,
+/// then let go of whole earlier requests, and say how full it is and what had
+/// to go. Forgetting is never silent, and what the model can no longer see no
+/// longer counts as read.
+fn make_room(
+    messages: &mut Vec<Value>,
+    limit: usize,
+    seen: &mut crate::seen::SeenFiles,
+    events: &mut Option<&mut (dyn FnMut(TurnEvent) + Send)>,
+) {
+    let mut cleared = crate::compact::clear_old_output(messages, limit);
+    let dropped = trim_messages(messages, limit);
+    cleared.extend(crate::compact::clear_all_but_newest(messages, limit));
+    if dropped > 0 {
+        seen.forget_all();
+    }
+    let mut results = 0;
+    for gone in &cleared {
+        results += 1;
+        if let Some(path) = gone.path.as_deref() {
+            seen.forget(&crate::broker::canonical_path(path).unwrap_or_else(|_| path.to_string()));
+        }
+    }
+    let notice = (results > 0).then(|| {
+        format!("To make room, Jani cleared the output of {results} older tool call(s). The requests and its own notes are kept; it can run a tool again if it needs the output.")
+    });
     match events.as_mut() {
-        Some(sink) => sink(TurnEvent::Memory {
-            used: message_bytes(messages),
-            limit: MAX_HISTORY_BYTES,
-            dropped,
-        }),
-        None if dropped > 0 => eprintln!("jani: {}", forgot_notice(dropped)),
-        None => {}
+        Some(sink) => {
+            if let Some(notice) = notice {
+                sink(TurnEvent::Notice(notice));
+            }
+            sink(TurnEvent::Memory {
+                used: message_bytes(messages),
+                limit,
+                dropped,
+            })
+        }
+        None => {
+            if let Some(notice) = notice {
+                eprintln!("jani: {notice}");
+            }
+            if dropped > 0 {
+                eprintln!("jani: {}", forgot_notice(dropped));
+            }
+        }
     }
 }
 
@@ -194,6 +249,8 @@ pub enum TurnEvent {
     },
     Text(String),
     Reasoning(String),
+    /// Something the runtime did that the operator should know about.
+    Notice(String),
     /// How full the conversation the model sees is, in bytes, and how many
     /// earlier requests were just dropped to keep it inside the limit.
     Memory {
@@ -250,6 +307,44 @@ fn tool_activity(name: &str, params: &Value) -> String {
         }
         _ => format!("calling {name}"),
     }
+}
+
+const CUT_OFF_NOTICE: &str =
+    "The model's reply was cut off by an output limit; asking it to continue.";
+
+fn take_truncated(message: &mut Value) -> bool {
+    message
+        .as_object_mut()
+        .and_then(|object| object.remove(crate::gateway::TRUNCATED))
+        .is_some()
+}
+
+/// Make a cut-off reply's tool calls safe to keep in history, and answer each
+/// with a refusal so the conversation stays well formed.
+fn refuse_cut_calls(assistant: &mut Value) -> Vec<Value> {
+    let mut results = Vec::new();
+    if let Some(calls) = assistant["tool_calls"].as_array_mut() {
+        for call in calls {
+            let whole = call["function"]["arguments"]
+                .as_str()
+                .is_some_and(|raw| serde_json::from_str::<Value>(raw).is_ok());
+            if !whole {
+                call["function"]["arguments"] = json!("{}");
+            }
+            let refusal = ToolResult::denied(
+                &new_id("inv"),
+                Effect::Read,
+                "no-decision",
+                "not run: your reply was cut off by the output limit, so this call may be incomplete. Make smaller calls, for example several edits instead of one large write",
+            );
+            results.push(json!({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "content": clipped(json!(refusal)),
+            }));
+        }
+    }
+    results
 }
 
 fn cancel_turn(meta: &RunMeta<'_>, journal: &mut Journal) -> JResult<String> {
@@ -711,6 +806,7 @@ Discovered skill names: {skills}{memory}"#,
             consent: None,
             session_exec: Vec::new(),
             seen: Default::default(),
+            bytes_per_token: MAX_BYTES_PER_TOKEN,
             asked: None,
         })
     }
@@ -918,7 +1014,12 @@ Discovered skill names: {skills}{memory}"#,
         if recovering_graph.is_none() {
             self.messages.push(json!({"role":"user","content":prompt}));
         }
-        make_room(&mut self.messages, events);
+        make_room(
+            &mut self.messages,
+            history_limit(cfg, self.bytes_per_token),
+            &mut self.seen,
+            events,
+        );
 
         tokio::task::block_in_place(|| {
             run_meta.record(&mut self.journal, decision::STARTED, reason::RUN_STARTED)
@@ -1078,6 +1179,9 @@ Discovered skill names: {skills}{memory}"#,
         // the conversation, so "continue" resumes instead of starting over.
         let mut repeats: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         let mut stalled = false;
+        // Answer text from replies that were cut off, awaiting their continuation.
+        let mut carried = String::new();
+        let mut cut_replies = 0u32;
         let mut pending_approval_id: Option<String> = None;
         for step in 0..cfg.max_steps {
             tasks
@@ -1105,7 +1209,12 @@ Discovered skill names: {skills}{memory}"#,
                 )
                 .await?;
             }
-            make_room(&mut self.messages, events);
+            make_room(
+                &mut self.messages,
+                history_limit(cfg, self.bytes_per_token),
+                &mut self.seen,
+                events,
+            );
             if let Some(sink) = events.as_mut() {
                 sink(TurnEvent::Step {
                     step: step + 1,
@@ -1157,7 +1266,7 @@ Discovered skill names: {skills}{memory}"#,
                 )
                 .await?;
             }
-            let assistant = match assistant {
+            let mut assistant = match assistant {
                 Ok(message) => message,
                 Err(error) => {
                     let _ = tokio::task::block_in_place(|| {
@@ -1170,18 +1279,66 @@ Discovered skill names: {skills}{memory}"#,
                     return Err(error);
                 }
             };
+            let request_bytes = message_bytes(&self.messages)
+                + tool_defs.iter().map(crate::compact::size).sum::<usize>();
+            self.bytes_per_token =
+                observed_bytes_per_token(request_bytes, gateway.last_prompt_tokens());
+            let truncated = take_truncated(&mut assistant);
+            if truncated {
+                cut_replies += 1;
+                let partial = assistant["content"].as_str().unwrap_or("").to_string();
+                let calls = assistant["tool_calls"].as_array().map_or(0, Vec::len);
+                if cut_replies > MAX_CUT_REPLIES || (calls == 0 && partial.trim().is_empty()) {
+                    let _ = tokio::task::block_in_place(|| {
+                        run_meta.record(
+                            &mut self.journal,
+                            decision::FAILED,
+                            reason::MODEL_OR_GOVERNANCE_FAILURE,
+                        )
+                    });
+                    return Err(if cut_replies > MAX_CUT_REPLIES {
+                        format!("the model's reply was cut off by an output limit {cut_replies} times in a row; raise --max-output-tokens or ask for less at once")
+                    } else {
+                        "the model hit its output limit before producing an answer or a tool call; raise --max-output-tokens".into()
+                    });
+                }
+                if let Some(sink) = events.as_mut() {
+                    sink(TurnEvent::Notice(CUT_OFF_NOTICE.into()));
+                } else {
+                    eprintln!("jani: {CUT_OFF_NOTICE}");
+                }
+                if calls == 0 {
+                    carried.push_str(&partial);
+                    self.messages.push(assistant);
+                    self.messages.push(json!({"role": "user", "content": "[jani runtime] Your reply was cut off by the output limit. Continue exactly where it stopped, without repeating what you already wrote."}));
+                    continue;
+                }
+                // A cut-off call may carry only part of its arguments. None of
+                // the calls in that reply runs.
+                let refused = refuse_cut_calls(&mut assistant);
+                self.messages.push(assistant);
+                self.messages.extend(refused);
+                continue;
+            }
+            cut_replies = 0;
             let calls = assistant
                 .get("tool_calls")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
             self.messages.push(assistant.clone());
+            if !calls.is_empty() {
+                carried.clear();
+            }
             if calls.is_empty() {
-                let body = assistant
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
+                let whole = format!(
+                    "{carried}{}",
+                    assistant
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                );
+                let body = whole.trim();
                 if body.is_empty() {
                     let _ = tokio::task::block_in_place(|| {
                         run_meta.record(&mut self.journal, decision::FAILED, reason::EMPTY_ANSWER)
@@ -1681,12 +1838,20 @@ Discovered skill names: {skills}{memory}"#,
             .await?;
         }
         let body = match closing {
-            Ok(message) => message
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string(),
+            Ok(mut message) => {
+                let cut = take_truncated(&mut message);
+                let text = message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if cut && !text.is_empty() {
+                    format!("{text}\n\n[This handoff was cut off by the output limit.]")
+                } else {
+                    text
+                }
+            }
             Err(error) => {
                 let _ = tokio::task::block_in_place(|| {
                     run_meta.record(&mut self.journal, decision::FAILED, reason::STEP_LIMIT)
@@ -1948,7 +2113,10 @@ impl<'a> Agent<'a> {
 
     /// Bytes of conversation the model sees, and the most it may be.
     pub fn history_use(&self) -> (usize, usize) {
-        (message_bytes(&self.session.messages), MAX_HISTORY_BYTES)
+        (
+            message_bytes(&self.session.messages),
+            history_limit(self.cfg, self.session.bytes_per_token),
+        )
     }
 
     pub fn reset_conversation(&mut self) {
@@ -2244,6 +2412,17 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_that_counts_more_tokens_only_tightens_the_limit() {
+        assert_eq!(observed_bytes_per_token(40_000, 0), MAX_BYTES_PER_TOKEN);
+        assert_eq!(observed_bytes_per_token(40_000, 10), MAX_BYTES_PER_TOKEN);
+        assert_eq!(observed_bytes_per_token(40_000, 16_000), 2.5);
+        assert_eq!(
+            observed_bytes_per_token(40_000, 40_000),
+            MIN_BYTES_PER_TOKEN
+        );
+    }
+
+    #[test]
     fn failed_turn_restores_exact_context_even_after_history_trimming() {
         let root = workspace();
         let mut cfg = Config::baseline();
@@ -2441,8 +2620,9 @@ mod tests {
         {
             let mut sink = |event: TurnEvent| seen.push(event);
             let mut events: Option<&mut (dyn FnMut(TurnEvent) + Send)> = Some(&mut sink);
-            make_room(&mut messages, &mut events);
-            make_room(&mut messages, &mut events);
+            let mut seen = Default::default();
+            make_room(&mut messages, MAX_HISTORY_BYTES, &mut seen, &mut events);
+            make_room(&mut messages, MAX_HISTORY_BYTES, &mut seen, &mut events);
         }
         assert!(matches!(
             seen[0],
