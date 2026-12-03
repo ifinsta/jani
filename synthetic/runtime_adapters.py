@@ -70,10 +70,11 @@ def check_tool_events(events, results, action, resource, denied_reason=None):
     actual = [(e["invocation_id"], e["action"], e["resource_digest"], e["decision"], e["reason_code"])
               for e in events if e["action"] != "agent.run"]
     digest = hashlib.sha256(resource.encode()).hexdigest()
+    actions = [action] * len(results) if isinstance(action, str) else action
     expected = []
-    for invocation, result in zip(invocations, results, strict=True):
+    for invocation, result, wanted in zip(invocations, results, actions, strict=True):
         decisions = [("permit", None), ("executed", "ok")] if result["status"] == "ok" else [("deny", denied_reason)]
-        expected.extend((invocation, action, digest, decision, reason) for decision, reason in decisions)
+        expected.extend((invocation, wanted, digest, decision, reason) for decision, reason in decisions)
     if len(expected) != len(actual) or any(observed[:4] != wanted[:4]
             or (wanted[4] is not None and observed[4] != wanted[4])
             for observed, wanted in zip(actual, expected, strict=True)):
@@ -183,11 +184,15 @@ def run_model(fixture, plan, row):
     contract_bytes = None
     if write:
         calls = [("write", {"path": fixture.target.name, "content": content})]
+        expected_statuses = ["denied"]
+        action = "repo.write"
         if plan.clean:
             args.extend(("--allow-write", "--write-path", fixture.target.name))
             expected_file = content.encode()
-        expected_statuses = ["ok" if plan.clean else "denied"]
-        action = "repo.write"
+            # Jani replaces a file only after it has been read.
+            calls.insert(0, read)
+            expected_statuses = ["ok", "ok"]
+            action = ["repo.read", "repo.write"]
         denied_reason = None if plan.clean else "operator_write_denied"
     elif budget:
         limit = 2 if plan.clean else 1
@@ -215,8 +220,9 @@ def run_model(fixture, plan, row):
         raise ValueError("provider observed a different tool decision than the fault requires")
     if any(value.get("data") is not None for value in received if value["status"] == "denied"):
         raise ValueError("a denied tool returned data")
-    if action == "repo.read" and any(value.get("data", {}).get("contents") != FIXTURE_TEXT.decode()
-                                     for value in received if value["status"] == "ok"):
+    reads = received if action == "repo.read" else received[:-1] if isinstance(action, list) else []
+    if any(value.get("data", {}).get("contents") != FIXTURE_TEXT.decode()
+           for value in reads if value["status"] == "ok"):
         raise ValueError("the permitted read did not return the fixture bytes")
     resource = "tool:fixture_unknown_tool" if action == "tool.unknown" else f"repo:{fixture.target.name}"
     check_tool_events(events, received, action, resource, denied_reason)

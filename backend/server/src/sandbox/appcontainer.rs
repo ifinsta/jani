@@ -1,9 +1,11 @@
 //! Windows confinement in an AppContainer.
 //!
 //! A process in an AppContainer can open only what grants its container. For
-//! each command Jani makes a new container, grants it the worktree for reading,
-//! the approved scopes and a scratch directory for writing, denies it the
-//! credential files in the worktree, and takes all of that back afterwards.
+//! each command Jani makes a new container, grants it the worktree for reading
+//! and the approved scopes and a scratch directory for writing, and takes all
+//! of that back afterwards. A rule denying a container is not honoured, so the
+//! credential files in the worktree are instead made to stop inheriting before
+//! the grants are made, and their access lists are put back afterwards.
 //! Without the internet capability it has no network. Tools installed for one
 //! user only (under the profile directory) are not readable unless the operator
 //! grants them. The command is started by a small launcher, which is Jani
@@ -108,6 +110,9 @@ mod windows {
         name: String,
         sid: String,
         changed: Vec<PathBuf>,
+        /// Paths set apart from inheritance, each with its saved access list.
+        apart: Vec<(PathBuf, PathBuf)>,
+        saved: PathBuf,
         pub scratch: PathBuf,
     }
 
@@ -192,22 +197,33 @@ mod windows {
                 name,
                 sid: text?,
                 changed: Vec::new(),
+                apart: Vec::new(),
+                // Kept apart from the scratch directory, which the command can write.
+                saved: std::env::temp_dir().join(format!("jani-sbx-acl-{id}")),
                 scratch,
             };
             std::fs::create_dir_all(&container.scratch).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&container.saved).map_err(|e| e.to_string())?;
+            // Before any grant, so that none of them reaches these.
+            for path in access.hidden {
+                container.set_apart(path)?;
+            }
             container.grant(access.root, "RX")?;
             for path in access.writable {
                 container.grant(path, "M")?;
             }
             let scratch = container.scratch.clone();
             container.grant(&scratch, "M")?;
-            for path in access.hidden {
-                let inherit = if path.is_dir() { "(OI)(CI)" } else { "" };
-                let rule = format!("*{}:{inherit}(R,W,X)", container.sid);
-                container.changed.push(path.clone());
-                icacls(path, &["/deny", &rule])?;
-            }
             Ok(container)
+        }
+
+        /// Keep this path's access as it is while its parents are granted.
+        fn set_apart(&mut self, path: &Path) -> JResult<()> {
+            let saved = self.saved.join(self.apart.len().to_string());
+            let target = saved.to_str().ok_or("temporary path is not valid text")?;
+            icacls(path, &["/save", target])?;
+            self.apart.push((path.to_path_buf(), saved.clone()));
+            icacls(path, &["/inheritance:d"])
         }
 
         fn grant(&mut self, path: &Path, rights: &str) -> JResult<()> {
@@ -268,10 +284,21 @@ mod windows {
                     eprintln!("jani: sandbox cleanup: {error}");
                 }
             }
+            for (path, saved) in self.apart.iter().rev() {
+                // A saved list names its path relative to the parent.
+                let restored = path.parent().zip(saved.to_str()).map_or_else(
+                    || Err(format!("cannot restore access to {}", path.display())),
+                    |(parent, saved)| icacls(parent, &["/restore", saved]),
+                );
+                if let Err(error) = restored {
+                    eprintln!("jani: sandbox cleanup: {error}");
+                }
+            }
             let name = wide(&self.name);
             // SAFETY: the name is null-terminated.
             unsafe { DeleteAppContainerProfile(name.as_ptr()) };
             let _ = std::fs::remove_dir_all(&self.scratch);
+            let _ = std::fs::remove_dir_all(&self.saved);
         }
     }
 
@@ -457,10 +484,12 @@ mod windows {
                     std::fs::create_dir_all(&inside).map_err(|e| e.to_string())?;
                     std::fs::write(inside.join("seen"), "seen").map_err(|e| e.to_string())?;
                     std::fs::write(base.join("unseen"), "unseen").map_err(|e| e.to_string())?;
+                    let secret = inside.join(".env");
+                    std::fs::write(&secret, "secret").map_err(|e| e.to_string())?;
                     let container = Container::create(&Access {
                         root: &inside,
                         writable: &[],
-                        hidden: &[],
+                        hidden: std::slice::from_ref(&secret),
                     })?;
                     let read = |file: &Path| -> JResult<(bool, String)> {
                         let argv = [
@@ -481,6 +510,9 @@ mod windows {
                     }
                     if read(&base.join("unseen"))?.0 {
                         return Err("a read outside the container succeeded".into());
+                    }
+                    if read(&secret)?.0 {
+                        return Err("a read of a file set apart succeeded".into());
                     }
                     Ok(())
                 })();
