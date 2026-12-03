@@ -28,3 +28,13 @@ authentication and wrong-tenant tests, loss/duplicate and saturation
 reconciliation, durable Edge spool, retention/rotation and recovery,
 operational alerting/authorized Jani intelligence and remediations with
 approval policy. No source-only result constitutes runtime certification.
+
+## Replacement candidate — local summary consumption
+
+Edge is the intended telemetry runtime owner; the existing probe/gateway are legacy until an approved migration. The new local summary reader is opt-in, not a production integration or a replacement collector. It reads bounded JSON on stdin, validates exact tenant/device/stream/epoch against operator-supplied values, rejects duplicate or unknown fields, and emits only operational counters. For a trusted operator-provisioned Edge export:
+
+```sh
+edge-telemetry-inspect DB TENANT DEVICE STREAM EPOCH | python tools/edge_telemetry_summary.py TENANT DEVICE STREAM EPOCH
+```
+
+Use a shell that checks both pipeline exit statuses, or capture the successful export in an owner-controlled file. The summary is neither a cryptographic receipt nor an authority grant; the reader cannot independently authenticate its source. No automatic execution, remediation or policy changes. The legacy service remains unchanged pending full payload parity, durable producer and deployment migration, independent review and rollback qualification. Python unit tests and actual candidate Edge output consumption passed in an isolated Runpod drill. No private trust implementation or signing keys are included in this public repository.
