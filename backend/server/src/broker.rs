@@ -952,6 +952,15 @@ impl<'a> Broker<'a> {
             return Ok(());
         }
         let name = tool.name.clone();
+        if self.cfg.live_mode() == Mode::Auto {
+            return Err(refuse(
+                self,
+                "mcp_auto_mode",
+                format!(
+                    "`{name}` was not called: it may change something, and Auto mode does not ask, so this was blocked. Continue without it, or tell the operator; they can switch to Manual (`/mode`, Shift+Tab) or list the tool under \"allow\" for this server in mcp.json. Do not try another route"
+                ),
+            ));
+        }
         let Some(consent) = self.consent else {
             return Err(refuse(
                 self,
@@ -3825,5 +3834,39 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty(), "Auto must not ask");
         assert!(!env.dir.join("src/made.txt").exists());
         cleanup(env);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auto_mode_refuses_an_unlisted_mcp_change_without_asking() {
+        use crate::permissions::Mode;
+        for mode in [Mode::Auto, Mode::Manual] {
+            let (mut env, asked) = mode_env(mode, &[ConsentAnswer::Deny]);
+            let mut clients = crate::mcp_client::McpClients::listing(crate::mcp_client::McpTool {
+                name: "mcp__fix__change".into(),
+                server: "fix".into(),
+                tool: "change".into(),
+                description: "Change something".into(),
+                schema: json!({"type": "object"}),
+                read_only: false,
+                allowed: false,
+            });
+            {
+                let mut broker = env.broker();
+                broker.mcp = Some(&mut clients);
+                let result = broker.invoke("inv-1", "mcp__fix__change", &json!({}));
+                assert_eq!(result.status, "denied", "{mode:?} {:?}", result.error);
+            }
+            // Manual is the control: the same call does reach the operator there.
+            let expected = usize::from(mode == Mode::Manual);
+            assert_eq!(asked.lock().unwrap().len(), expected, "{mode:?}");
+            let reason = if mode == Mode::Auto {
+                "mcp_auto_mode"
+            } else {
+                "mcp_operator_declined"
+            };
+            assert!(events(&env.dir).iter().any(|e| e.reason_code == reason));
+            cleanup(env);
+        }
     }
 }

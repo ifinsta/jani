@@ -234,6 +234,15 @@ impl McpClients {
         self.connections.iter().any(|c| c.name == server)
     }
 
+    /// A listing with no server behind it, for tests of what happens before a call.
+    #[cfg(all(test, unix))]
+    pub(crate) fn listing(tool: McpTool) -> Self {
+        Self {
+            tools: vec![tool],
+            ..Default::default()
+        }
+    }
+
     pub fn tools(&self) -> &[McpTool] {
         &self.tools
     }
