@@ -10,6 +10,119 @@ Track the 120 use cases from the Rust + Go end-state vision until each is indepe
 
 This is a capability register, complementary to [ROADMAP.md](ROADMAP.md), [PRODUCT_EXECUTION_PROGRAM.md](PRODUCT_EXECUTION_PROGRAM.md), [PROJECT_CONTRACT.md](PROJECT_CONTRACT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [RELEASE_ACCEPTANCE.md](RELEASE_ACCEPTANCE.md) and [VALIDATION.md](../VALIDATION.md). If a capability conflicts with the project contract, update the contract through an explicit reviewed decision before implementation.
 
+## Visual overview — proposed end state
+
+These illustrations describe the intended architecture and capability landscape, not current implementation or production certification. The checklist and evidence register remain the source of truth.
+
+![Jani application landscape: 120 applications across twelve domains](images/jani-application-landscape.svg)
+
+### End-state architecture
+
+```mermaid
+flowchart TB
+    A["Human and enterprise objectives"] --> B["Intelligence: interpret and decompose"]
+    B --> C["Go control plane — proposed: schedule, dispatch, lease and recover"]
+    C --> D["Rust execution plane: broker, policy, identity, sandbox, budget"]
+    D --> E["Local worktree"]
+    D --> F["Cloud and Kubernetes"]
+    D --> G["GPU and RunPod"]
+    D --> H["Authorised edge workers"]
+    E --> I["Independent verification"]
+    F --> I
+    G --> I
+    H --> I
+    I --> J{"Acceptance and approvals satisfied?"}
+    J -->|Yes| K["Verified deliverable and evidence"]
+    J -->|No| L["Remediate, escalate or stop"]
+    L --> C
+    D --> M["Audit journal"]
+    M --> I
+    N["Sentinel telemetry"] --> C
+    I --> O["Mirror and Lab: advisory improvements"]
+    O --> P["Separate review and approval"]
+```
+
+Go requests work; Rust retains final execution authority. The independent verifier must not simply trust the worker's self-reported results. Mirror and Lab cannot approve or promote their own changes.
+
+### Distributed agent collaboration
+
+```mermaid
+flowchart TB
+    A["Approved work contract"] --> B["Go coordinator — proposed"]
+    B --> C["Rust coding worker"]
+    B --> D["Rust test worker"]
+    B --> E["Rust security worker"]
+    C --> F["Immutable change and artifacts"]
+    D --> G["Test receipts"]
+    E --> H["Security findings"]
+    F --> I["Independent reviewer and verifier"]
+    G --> I
+    H --> I
+    I --> J{"Release gate"}
+    J -->|Pass| K["Authorised release"]
+    J -->|Fail| L["Blocked or remediation task"]
+    L --> B
+```
+
+Workers receive separately scoped contracts. Coordination cannot widen permissions or grant release authority.
+
+### Proposed product ecosystem
+
+Illustrative product groupings, not separate repositories, commitments or currently available products. A use case can span multiple groups.
+
+```mermaid
+flowchart TB
+    J["Jani platform"]
+    J --> A["Engineering"]
+    J --> B["Infrastructure"]
+    J --> C["Trust and operations"]
+    J --> D["Data and integration"]
+    A --> A1["Jani Code"]
+    A --> A2["Jani Factory"]
+    A --> A3["Jani Lab"]
+    B --> B1["Jani Cloud"]
+    B --> B2["Jani Compute"]
+    B --> B3["Jani Edge"]
+    C --> C1["Jani Sentinel"]
+    C --> C2["Jani Verify"]
+    C --> C3["Jani Enterprise"]
+    C --> C4["Jani Fleet"]
+    D --> D1["Jani Data"]
+    D --> D2["Jani Connect"]
+```
+
+### Capability progression and dependency gates
+
+```mermaid
+flowchart LR
+    G0["G0: Trusted local execution"] --> G1["G1: Recovery and verification"]
+    G1 --> G2["G2: Distributed Go coordination"]
+    G2 --> G3["G3: Managed cloud and identity"]
+    G3 --> G4["G4: Domain integrations and validation"]
+```
+
+Conceptual evolution: intelligent coding agent → autonomous engineering platform → digital operations platform → enterprise intelligence platform → governed digital workforce. These are maturity aspirations, not dates or promises.
+
+### Achievement lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNASSESSED
+    UNASSESSED --> PLANNED
+    PLANNED --> IN_PROGRESS
+    IN_PROGRESS --> IMPLEMENTED
+    IMPLEMENTED --> VERIFIED
+    VERIFIED --> ACHIEVED
+    IN_PROGRESS --> BLOCKED
+    IMPLEMENTED --> BLOCKED
+    VERIFIED --> BLOCKED
+    BLOCKED --> PLANNED
+    ACHIEVED --> REGRESSED
+    REGRESSED --> IN_PROGRESS
+```
+
+Only ACHIEVED counts towards the 120-item completion total. Regressions reopen the checkbox and retain prior evidence.
+
 ## Progress baseline
 
 | Domain | Total | Achieved at baseline |
@@ -368,3 +481,4 @@ Review the tracker at each phase exit and release. Reassess achieved capabilitie
 | Date | Change |
 |---|---|
 | 2026-12-03 | Initial 120-application vision register, stable IDs, acceptance criteria and evidence tracking. All entries unassessed. |
+| 2026-12-03 | Added application landscape SVG and five editable Mermaid illustrations; no capability status or acceptance changes. |
