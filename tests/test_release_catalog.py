@@ -55,6 +55,16 @@ class ReleaseCatalogTest(unittest.TestCase):
             errors, releases = catalog.check(Path(tmp))
             self.assertEqual(errors, [])
             self.assertEqual(len(releases), 1)
+    def test_retired_telemetry_channels_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root)
+            for component in ("client", "gateway"):
+                (root / "releases" / component).mkdir()
+                self.assertTrue(catalog.check(root)[0])
+                with self.assertRaises(ValueError):
+                    installer.verify(root, component, "x86_64-unknown-linux-gnu", "v1.2.3", [])
+
     def test_tampered_binary_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder, name = fixture(Path(tmp))

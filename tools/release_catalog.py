@@ -44,6 +44,9 @@ def check(root: Path, trusted_keys=None, require_signatures=False):
     root = root.resolve()
     errors, releases = [], []
     base = root / 'releases'
+    for retired in ('client', 'gateway'):
+        if (base / retired).exists() or (base / retired).is_symlink():
+            errors.append(f'{retired}: retired release channel must not be published')
     for typ, binary in TYPES.items():
         for platform in PLATFORMS:
             platform_dir = base / typ / platform

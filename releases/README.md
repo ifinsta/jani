@@ -21,7 +21,7 @@ releases/
   v0.1.0/                 # legacy Windows artifact alias, retained to avoid breakage
 ```
 
-Component identifiers: `agent` (`jani`), `client` (`jani-probe`) and `gateway` (`jani-gateway`). Platform identifiers: `windows`, `macos`, `linux`. These are not interchangeable with Rust target triples: `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` both belong to `linux` but require different binaries. **A directory name does not prove a binary exists.** Only a fully verified manifest and checksum designate a release.
+Active component identifier: `agent` (`jani`). The former client and gateway channels are retired and rejected. Platform identifiers: `windows`, `macos`, `linux`. These are not interchangeable with Rust target triples: `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` both belong to `linux` but require different binaries. **A directory name does not prove a binary exists.** Only a fully verified manifest and checksum designate a release.
 
 ## Release metadata
 
@@ -31,9 +31,9 @@ The typed Windows agent release at [agent/windows/v0.1.0](agent/windows/v0.1.0/m
 
 ## Installer
 
-On Windows run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -UpdateKey release-2026:<64_HEX_PUBLIC_KEY>` from repository root. `-Type agent` (default), `-Type client` or `-Type gateway` selects a component, while `-Version` and `-Target` choose a version and compatible target. The installer chooses typed channels, verifies the Ed25519-signed manifest against every explicitly trusted `-UpdateKey`, validates manifest type/platform/target and exact SHA-256/size, then runs a temporary candidate with provider credentials removed before copying it to the install directory. Repeat `-UpdateKey` for additional trusted signers. Typed installation requires Python 3 and OpenSSL 3 with Ed25519 support; it never accepts an unsigned v2 manifest.
+On Windows run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -UpdateKey release-2026:<64_HEX_PUBLIC_KEY>` from repository root. `-Type agent` is the only supported component, while `-Version` and `-Target` choose a version and compatible target. The installer chooses typed channels, verifies the Ed25519-signed manifest against every explicitly trusted `-UpdateKey`, validates manifest type/platform/target and exact SHA-256/size, then runs a temporary candidate with provider credentials removed before copying it to the install directory. Repeat `-UpdateKey` for additional trusted signers. Typed installation requires Python 3 and OpenSSL 3 with Ed25519 support; it never accepts an unsigned v2 manifest.
 
-Only the frozen legacy Windows agent v1 directory may be selected as a fallback, and only with explicit `-AllowUnsignedLegacy`. That switch never weakens typed v2 verification. The installer installs nothing when client/gateway binaries do not exist. On Linux/macOS, use `sh ./install.sh --type agent --update-key release-2026:<64_HEX_PUBLIC_KEY>` when a signed matching artifact exists; the source-checkout Unix installer has the same Python 3/OpenSSL 3 requirement.
+Only the frozen legacy Windows agent v1 directory may be selected as a fallback, and only with explicit `-AllowUnsignedLegacy`. That switch never weakens typed v2 verification. The installer rejects retired client/gateway types before selecting any artifact. On Linux/macOS, use `sh ./install.sh --type agent --update-key release-2026:<64_HEX_PUBLIC_KEY>` when a signed matching artifact exists; the source-checkout Unix installer has the same Python 3/OpenSSL 3 requirement.
 
 There is no Authenticode code signing, security attestation, or managed certificate provisioning behind these local installer scripts. Windows SmartScreen may therefore warn even though the release manifest signature and artifact digest were verified. Platform support and threat containment must be validated separately.
 

@@ -9,9 +9,9 @@ Status: source-reviewed capability inventory and roadmap, not production certifi
 | Mission catalogue | [Contracts](../../backend/core/src/contract.rs), [dispatch store](../../backend/store/src/dispatch.rs), [MCP work](../../backend/server/src/mcp_work.rs) | Immutable reusable mission revisions, ownership, review, publication and entitlement-controlled invocation |
 | Organisation/domain policy | [Signed policy engine](../../backend/core/src/policy.rs), [data enforcement](../../backend/core/src/data.rs) | Runtime scope selection, inheritance, revision pinning and revocation across deployments |
 | Usage/cost | [Tenant-scoped task ledger](../../backend/core/src/budget.rs) | Atomic shared budgets, attribution, reconciliation, chargeback |
-| Fleet/queue | [Durable task store](../../backend/store/src/tasks.rs), [monitoring](../../backend/monitoring/src/store.rs), [Edge integration](../EDGE_OBSERVABILITY.md) | Cross-host scheduling and fencing, fairness, operational capacity and SLOs |
+| Fleet/queue | [Durable task store](../../backend/store/src/tasks.rs), [monitoring](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c/backend/monitoring/src/store.rs), [Edge integration](../EDGE_OBSERVABILITY.md) | Cross-host scheduling and fencing, fairness, operational capacity and SLOs |
 | Audit | [Journal](../../backend/core/src/journal.rs), [dispatch audit](../../backend/store/src/dispatch.rs) | Scoped cross-workspace search, signed export, legal holds and immutable archival |
-| Residency/retention | [Data controls](../../backend/core/src/data.rs), [telemetry purge](../../backend/monitoring/src/store.rs) | Verified geography, tenant retention, backup lifecycle and erasure evidence |
+| Residency/retention | [Data controls](../../backend/core/src/data.rs), [telemetry purge](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c/backend/monitoring/src/store.rs) | Verified geography, tenant retention, backup lifecycle and erasure evidence |
 
 Later increment: [09 — Enterprise controls in the dispatch store and policy kernel](09_ENTERPRISE_STORE_CONTROLS.md) adds tested library implementations for each row above (partly connected to the managed `cloud/` gateway, see 09; not independently verified); the "Remaining enterprise gate" column still applies to everything it lists as not built.
 

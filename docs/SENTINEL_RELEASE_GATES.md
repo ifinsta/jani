@@ -36,7 +36,7 @@ tests: []
 ## Three verification levels
 
 - **Reference laboratory (P0):** test private protocol reference on real TLS socket and loopback central service, synthetic configured logs and host metrics. This does **not** prove Rust integration or arbitrary real-host coverage.
-- **Native pilot (P1):** compiled Rust client and Rust central gateway, signed device provisioning, live Linux systemd/journal/container inventory, rotation-safe cursors, offline/restart/saturation tests, limited MSP tenants and human on-call.
+- **Native pilot (P1):** compiled native Edge client and native Edge central gateway, signed device provisioning, live Linux systemd/journal/container inventory, rotation-safe cursors, offline/restart/saturation tests, limited MSP tenants and human on-call.
 - **Production service (P2+):** HA event durability, tenant privacy boundaries, certificate revocation, penetration testing, multi-host and multi-OS acceptance, production restore drills, defined SLOs and maintained signed releases.
 
 Every gate must provide a commit/build identifier, policy revision, platform, test case, observed behavior, failure transcript, reviewer and artifact hash. A generated synthetic case or an AI statement alone does not pass a gate.
@@ -58,3 +58,5 @@ supervision templates. These are **implemented source paths** and remain
 unverified as a compiled end-to-end system until a real Rust toolchain and
 assigned CI runner exercise the native suite. Refer to
 [Sentinel operations](SENTINEL_OPERATIONS.md) for remaining gates.
+
+Jani main no longer builds a separate collector, gateway, or legacy protocol implementation. These security obligations now apply to Edge-backed telemetry and independent Jani governance; no gate is waived by source retirement. Historical implementation: https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c.

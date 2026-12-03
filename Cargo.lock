@@ -878,19 +878,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jani-gateway"
-version = "0.1.2"
-dependencies = [
- "hex",
- "jani-jsmt",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "jani-issuer"
 version = "0.1.2"
 dependencies = [
@@ -899,17 +886,6 @@ dependencies = [
  "hex",
  "jani-core",
  "serde_json",
-]
-
-[[package]]
-name = "jani-jsmt"
-version = "0.1.2"
-dependencies = [
- "hex",
- "jani-core",
- "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -945,19 +921,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
-]
-
-[[package]]
-name = "jani-probe"
-version = "0.1.2"
-dependencies = [
- "jani-jsmt",
- "libc",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
 ]
 
 [[package]]

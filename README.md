@@ -16,7 +16,7 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 
 **Self-improvement experiments (limited):** [Jani Lab](docs/LAB.md) exposes evidence-linked hypotheses and comparison of independent signed test receipts. It cannot execute trials, sign evidence, approve patches or deploy. The feature is advisory and not production-certified.
 
-**Separate experimental track:** [Sentinel probe/gateway guide](docs/PROBE_GATEWAY_GUIDE.md) · [open JSMT/1 protocol](protocol/jsmt/v1/SPEC.md) · [operational release gates](docs/SENTINEL_OPERATIONS.md). Source exists for experimental components; do not assume fleet monitoring coverage or released client/gateway binaries. The only currently published agent binary is for Windows. [Release catalogue](releases/README.md).
+**Telemetry:** Edge is the operational telemetry owner. Jani consumes scoped observations through [Edge integration](docs/EDGE_OBSERVABILITY.md). The historical [JSMT/1 specification](protocol/jsmt/v1/SPEC.md) is retained for audit only; the old probe and gateway are no longer built or supported from main. Production migration remains independently gated.
 
 ## Choose your path
 

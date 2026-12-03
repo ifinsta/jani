@@ -9,9 +9,7 @@
   },
   "component": "agent",
   "types": {
-    "agent": "jani",
-    "client": "jani-probe",
-    "gateway": "jani-gateway"
+    "agent": "jani"
   },
   "platforms": {
     "windows": "windows",

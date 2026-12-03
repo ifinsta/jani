@@ -93,14 +93,13 @@ Current version is `jani-jsmt/1`. Changes that modify field semantics, canonical
 
 ## 8. Reproduction and release proof
 
-From `protocol/jsmt/v1/reference/python` run `python -m unittest discover -s tests -v` with Python 3.11+ and `openssl` available. It launches real TLS 1.3 client/server sockets, verifies mutual authentication and actually commits records to SQLite. Tests include an external gateway process, configured service logs, duplicate/altered replay, offline resumption, missing source coverage and invalid metric units. A passing reference test does not prove actual Jani Rust runtime compatibility or that all services on a real Windows/macOS/Linux host are covered.
+In the [archived source revision](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c), from the historical Python reference directory run `python -m unittest discover -s tests -v` with Python 3.11+ and `openssl` available. It launches real TLS 1.3 client/server sockets, verifies mutual authentication and actually commits records to SQLite. Tests include an external gateway process, configured service logs, duplicate/altered replay, offline resumption, missing source coverage and invalid metric units. A passing reference test does not prove actual Jani Rust runtime compatibility or that all services on a real Windows/macOS/Linux host are covered.
 
 See the source-linked compliance gates in [Sentinel release gates](../../../docs/SENTINEL_RELEASE_GATES.md) and the [release catalog](../../../releases/README.md).
 
 ## 9. Native Rust client and gateway (experimental)
 
-The Rust crates `backend/jsmt`, `backend/probe` (`jani-probe`), and
-`backend/monitoring` (`jani-gateway`) implement a read-only subset of
+The historical [wire crate](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c/backend/jsmt), [probe](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c/backend/probe), and [gateway](https://github.com/ifinsta/jani/tree/d9e3426b7780fc060a41e51512e824befad3ac5c/backend/monitoring) implemented a read-only subset of
 JSMT/1 with manually provisioned device certificates. The native code and the
 reference implementation use the exact v1 envelope and HTTP acknowledgement
 schema. The basic vector at `vectors/basic.json` has canonical SHA-256
