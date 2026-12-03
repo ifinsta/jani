@@ -192,6 +192,12 @@ pub struct Config {
     pub context_tokens: usize,
     /// Whether `AGENTS.md` is shown to the model.
     pub project_instructions: bool,
+    /// `--mcp-config` or `JANI_MCP_CONFIG`.
+    pub mcp_config: Option<PathBuf>,
+    /// `--no-mcp-servers`.
+    pub mcp_disabled: bool,
+    /// The MCP servers this run may use.
+    pub mcp_servers: Vec<crate::mcp_servers::McpServer>,
     pub root: PathBuf,
     pub allow_write: bool,
     pub allow_exec: bool,
@@ -434,6 +440,9 @@ OPTIONS:
   --repo PATH             Assigned Git worktree; defaults to current directory
   --no-project-instructions
                           Do not show AGENTS.md (or CLAUDE.md) to the model
+  --mcp-config FILE       MCP servers to use, from a file outside the worktree (default
+                          mcp.json beside the user settings; JANI_MCP_CONFIG)
+  --no-mcp-servers        Start no MCP server
   --context-tokens N      Conversation kept before older tool output is cleared,
                           8000..2000000 (default 65536; JANI_CONTEXT_TOKENS)
   --max-steps N           Maximum model turns (default {max_steps}, ceiling {max_steps_ceiling})
@@ -677,6 +686,9 @@ impl Config {
             max_steps: defaults::MAX_STEPS,
             context_tokens: defaults::CONTEXT_TOKENS,
             project_instructions: true,
+            mcp_config: None,
+            mcp_disabled: false,
+            mcp_servers: Vec::new(),
             root: root.clone(),
             allow_write: false,
             allow_exec: false,
@@ -1023,6 +1035,67 @@ impl Config {
         Ok(None)
     }
 
+    /// Load the MCP server list for the commands that run an agent. The default
+    /// file sits beside the user settings; a run under signed authority uses
+    /// only a file named explicitly, and enterprise and restricted MCP runs use
+    /// none (they have their own signed gateway).
+    fn resolve_mcp_servers(cfg: &mut Config, user: Option<PathBuf>) -> JResult<()> {
+        let listing = cfg.command == "mcp" && cfg.sub.as_deref() == Some("servers");
+        if !listing
+            && !matches!(
+                cfg.command.as_str(),
+                "run" | "resume" | "repl" | "ui" | "doctor"
+            )
+        {
+            return Ok(());
+        }
+        if cfg.mcp_disabled {
+            return Ok(());
+        }
+        let restricted = cfg.mode == RuntimeMode::Enterprise
+            || cfg.mcp_agent_only
+            || cfg.mcp_contract_path.is_some()
+            || cfg.mcp_federation_path.is_some();
+        let path = match cfg.mcp_config.as_ref() {
+            Some(path) => {
+                if restricted {
+                    return Err("MCP_SERVERS_NOT_AVAILABLE: enterprise and signed MCP runs use the signed MCP gateway, not --mcp-config".into());
+                }
+                path.clone()
+            }
+            None => {
+                let beside = user.and_then(|path| {
+                    path.parent()
+                        .map(|dir| dir.join(crate::mcp_servers::FILE_NAME))
+                });
+                match beside {
+                    Some(path) if !restricted && !cfg.governed() && path.is_file() => path,
+                    _ => return Ok(()),
+                }
+            }
+        };
+        let real = path
+            .canonicalize()
+            .map_err(|e| format!("MCP configuration {}: {e}", path.display()))?;
+        if let Ok(inside) = real.strip_prefix(&cfg.root) {
+            // Jani's own tools cannot write under `.jani`.
+            if !inside.components().any(|part| part.as_os_str() == ".jani") {
+                return Err(format!(
+                    "MCP configuration {} is inside the worktree, where the agent could change which programs run; keep it elsewhere",
+                    path.display()
+                ));
+            }
+        }
+        cfg.mcp_servers = crate::mcp_servers::load(&real)?;
+        cfg.mcp_config = Some(real);
+        Ok(())
+    }
+
+    /// Where a local MCP server starts unless it asks for the worktree.
+    pub fn mcp_config_directory(&self) -> Option<PathBuf> {
+        self.mcp_config.as_ref()?.parent().map(Path::to_path_buf)
+    }
+
     fn user_settings_path() -> Option<PathBuf> {
         if let Some(path) = env_nonempty(crate::env::USER_SETTINGS).map(PathBuf::from) {
             return Some(path);
@@ -1096,6 +1169,7 @@ impl Config {
             .map(|v| split_list(&v))
             .unwrap_or_default();
         cfg.identity_path = env_nonempty(crate::env::IDENTITY).map(PathBuf::from);
+        cfg.mcp_config = env_nonempty(crate::env::MCP_CONFIG).map(PathBuf::from);
         cfg.contract_path = env_nonempty(crate::env::CONTRACT).map(PathBuf::from);
         cfg.state_dir = env_nonempty(crate::env::STATE_DIR)
             .map(PathBuf::from)
@@ -1385,6 +1459,10 @@ impl Config {
                 }
                 "--branch" => cfg.branch = Some(take_value(args, &mut i, a)?),
                 "--no-project-instructions" => cfg.project_instructions = false,
+                "--mcp-config" => {
+                    cfg.mcp_config = Some(PathBuf::from(take_value(args, &mut i, a)?))
+                }
+                "--no-mcp-servers" => cfg.mcp_disabled = true,
                 "--no-worktree" => cfg.no_worktree = true,
                 "--no-commit" => cfg.no_commit = true,
                 "--push" => cfg.push_remote = Some(take_value(args, &mut i, a)?),
@@ -1691,6 +1769,7 @@ impl Config {
                 return Err(format!("unsupported opt-in test runner {program}"));
             }
         }
+        Self::resolve_mcp_servers(cfg, Self::user_settings_path())?;
         Self::resolve_permission_mode(cfg)?;
         if cfg.allow_write && cfg.write_paths.is_empty() {
             return Err("--allow-write requires --write-path or JANI_WRITE_PATHS; no implicit full-repository editing".into());

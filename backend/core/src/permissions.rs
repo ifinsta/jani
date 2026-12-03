@@ -228,6 +228,7 @@ enum Category {
     Read,
     Write,
     Bash,
+    Mcp,
 }
 
 impl Category {
@@ -236,6 +237,7 @@ impl Category {
             Self::Read => "read",
             Self::Write => "write",
             Self::Bash => "command",
+            Self::Mcp => "MCP tool",
         }
     }
 }
@@ -250,9 +252,21 @@ struct Rule {
 /// A tool call normalized for permission matching. Paths are worktree-relative.
 #[derive(Clone, Debug)]
 pub enum Request<'a> {
-    Read { path: &'a str, directory: bool },
-    Write { path: &'a str },
-    Command { argv: Vec<String> },
+    Read {
+        path: &'a str,
+        directory: bool,
+    },
+    Write {
+        path: &'a str,
+    },
+    Command {
+        argv: Vec<String>,
+    },
+    /// A tool of a configured MCP server.
+    Mcp {
+        server: &'a str,
+        tool: &'a str,
+    },
 }
 
 impl Request<'_> {
@@ -261,6 +275,7 @@ impl Request<'_> {
             Self::Read { .. } => Category::Read,
             Self::Write { .. } => Category::Write,
             Self::Command { .. } => Category::Bash,
+            Self::Mcp { .. } => Category::Mcp,
         }
     }
 }
@@ -430,15 +445,24 @@ fn compile_rule(section: &str, raw: &str) -> Result<Rule, String> {
         "read" | "list" => Category::Read,
         "write" | "edit" => Category::Write,
         "bash" | "command" => Category::Bash,
+        "mcp" => Category::Mcp,
         other => {
             return Err(format!(
-                "permissions.{section} rule '{text}' uses unsupported tool '{other}'; use Read, Write, Edit or Bash"
+                "permissions.{section} rule '{text}' uses unsupported tool '{other}'; use Read, Write, Edit, Bash or Mcp"
             ))
         }
     };
     let pattern = match category {
         Category::Read | Category::Write => normalize_rule_path(section, text, pattern)?,
         Category::Bash => normalize_command_rule(section, text, pattern)?,
+        Category::Mcp => {
+            if pattern.chars().any(char::is_whitespace) {
+                return Err(format!(
+                    "permissions.{section} rule '{text}' must be Mcp(server) or Mcp(server__tool)"
+                ));
+            }
+            pattern.to_string()
+        }
     };
     Ok(Rule {
         category,
@@ -513,6 +537,11 @@ impl Rule {
             (Category::Bash, Request::Command { argv }) => {
                 command_matches_argv(&self.pattern, argv, ancestor_rules)
             }
+            // `server` names every tool of it; `server__pattern` names some.
+            (Category::Mcp, Request::Mcp { server, tool }) => match self.pattern.split_once("__") {
+                Some((name, tools)) => name == *server && glob_match(tools, tool),
+                None => self.pattern == *server,
+            },
             _ => false,
         }
     }
@@ -1175,5 +1204,29 @@ mod tests {
             Mode::Bypass,
         );
         assert!(matches!(locked, Verdict::Deny { .. }), "{locked:?}");
+    }
+
+    #[test]
+    fn mcp_rules_name_a_server_or_its_tools() {
+        let policy = Policy::compile(
+            Mode::Manual,
+            &[],
+            &["Mcp(tracker__create_*)".into()],
+            &["Mcp(files)".into()],
+        )
+        .unwrap();
+        let call = |server, tool| Request::Mcp { server, tool };
+        assert!(matches!(
+            policy.check(Some(&call("files", "read")), Effect::Control),
+            Verdict::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.check(Some(&call("tracker", "create_issue")), Effect::Control),
+            Verdict::Ask { .. }
+        ));
+        assert_eq!(
+            policy.check(Some(&call("tracker", "list")), Effect::Control),
+            Verdict::Unrestricted
+        );
     }
 }

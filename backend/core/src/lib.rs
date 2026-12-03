@@ -17,6 +17,7 @@ pub mod journal;
 pub mod kill;
 pub mod mcp_assignment;
 pub mod mcp_profile;
+pub mod mcp_servers;
 pub mod mission_completion;
 pub mod mission_run;
 pub mod mission_template;

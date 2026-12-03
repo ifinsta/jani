@@ -1,6 +1,6 @@
 pub use jani_core::{
-    approvals, budget, config, crypto, data, env, evidence, identity, journal, net, permissions,
-    plugin_access, plugin_catalog, policy, process, recovery, schema, tools, types,
+    approvals, budget, config, crypto, data, env, evidence, identity, journal, mcp_servers, net,
+    permissions, plugin_access, plugin_catalog, policy, process, recovery, schema, tools, types,
 };
 mod agent;
 mod async_store;
@@ -24,6 +24,7 @@ mod interrupted;
 mod lab;
 mod mcp;
 mod mcp_certification;
+mod mcp_client;
 mod mcp_dispatch;
 mod mcp_federation;
 mod mcp_manager;
@@ -110,6 +111,9 @@ fn run() -> JResult<()> {
     }
     if cfg.command == "mcp" && cfg.mcp_dispatch_dir.is_some() {
         return mcp_dispatch::run(&cfg);
+    }
+    if cfg.command == "mcp" && cfg.sub.as_deref() == Some("servers") {
+        return print_json(&mcp_client::describe_configured(&cfg));
     }
     if cfg.command == "mcp" {
         let result = mcp::command(&cfg)?;

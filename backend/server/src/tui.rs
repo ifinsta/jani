@@ -2232,8 +2232,11 @@ fn draw_ask(frame: &mut Frame, state: &mut State, content: Rect, input: Rect) {
     let available = input.y.saturating_sub(content.y);
     let width = content.width;
     let edit = request.kind == ConsentKind::Edit;
+    let call = request.kind == ConsentKind::Tool;
     let title = if edit {
         " needs your OK · the agent wants to edit a file "
+    } else if call {
+        " needs your OK · the agent wants to call an MCP tool "
     } else {
         " needs your OK · the agent wants to run a command "
     };
@@ -2272,7 +2275,7 @@ fn draw_ask(frame: &mut Frame, state: &mut State, content: Rect, input: Rect) {
             }),
         ]),
     ];
-    if !edit {
+    if !edit && !call {
         lines.push(Line::from(vec![
             Span::raw("  "),
             key("Alt+A"),
@@ -2707,6 +2710,12 @@ fn draw_hints(frame: &mut Frame, state: &State, area: Rect) {
                 .is_some_and(|(_, request)| request.kind == ConsentKind::Edit)
             {
                 hints_line(&[("Alt+Y", " this edit  "), ("Alt+S", " edit automatically")])
+            } else if state
+                .ask
+                .as_ref()
+                .is_some_and(|(_, request)| request.kind == ConsentKind::Tool)
+            {
+                hints_line(&[("Alt+Y", " once"), ("Alt+S", " session")])
             } else {
                 hints_line(&[
                     ("Alt+Y", " once"),

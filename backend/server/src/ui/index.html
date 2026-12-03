@@ -1038,7 +1038,7 @@ function loadOverview(){return api('/api/overview').then(function(o){S.ov=o;if(o
 function refresh(){return Promise.all([loadOverview(),loadAll()]).then(function(){renderTop();renderRail();if(S.page!=='work')renderPage(true);else paintWork(true)})}
 function needsList(){
   var out=[];
-  if(T.consent)out.push({k:'consent',title:T.consent.kind==='edit'?'Jani wants to change a file':'Jani wants to run a command',sub:T.consent.command});
+  if(T.consent)out.push({k:'consent',title:T.consent.kind==='edit'?'Jani wants to change a file':T.consent.kind==='tool'?'Jani wants to call an MCP tool':'Jani wants to run a command',sub:T.consent.command});
   if(T.question)out.push({k:'question',title:'Jani has a question',sub:T.question.text});
   pending().forEach(function(a){out.push({k:'approval',a:a,title:'Approval needed: '+wouldDo(a.capability).toLowerCase(),sub:clip(a.resource,80)})});
   return out;
@@ -1231,8 +1231,12 @@ document.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' '
 function rich(txt){return String(txt).split('`').map(function(p,i){return i%2?'<code>'+esc(p)+'</code>':esc(p)}).join('')}
 function consentCard(c){
   if(c.kind==='edit')return editCard(c);
+  if(c.kind==='tool')return toolCard(c);
   var pre=c.suggest.length>38?c.suggest.slice(0,37)+'…':c.suggest;
   return '<div class="ev"><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">Jani wants to run this command.</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div><div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has run yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow once</button><button class="btn" data-consent="session" title="Commands starting with “'+esc(c.suggest)+'” run until you close this session">Allow for this session</button><button class="btn" data-consent="always" title="Saves a rule: commands starting with “'+esc(c.suggest)+'” run without asking">Always allow “'+esc(pre)+'”</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Approving allows exactly what is shown. Anything different asks again, and your choice is recorded in Proof.</div></div></div></div></div>';
+}
+function toolCard(c){
+  return '<div class="ev"><div class="b"><div class="card gate" role="group" aria-label="Needs your decision"><div class="h">'+ico('alert')+'Needs you</div><div class="bd"><div class="what">Jani wants to call a tool of one of your MCP servers.</div><div class="preview"><pre class="cmd">'+esc(c.command)+'</pre></div><div class="note">'+ico('lock')+' '+esc(c.reason)+'. Nothing has been sent yet.</div><div class="acts"><button class="btn primary" data-consent="once">Allow this call</button><button class="btn" data-consent="session" title="'+esc(c.suggest)+' runs without asking until you close this session">Allow this tool for this session</button><button class="btn quiet danger" data-consent="deny">Deny</button></div><div class="note">Allowing once covers this call only. Your choice is recorded in Proof.</div></div></div></div></div>';
 }
 function editCard(c){
   var p=c.preview,made=p&&p.newFile,what=made?'Jani wants to create a file.':'Jani wants to change a file.';

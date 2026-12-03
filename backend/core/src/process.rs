@@ -294,6 +294,61 @@ pub fn execute_with_admission(
     result
 }
 
+/// A child that stays running, such as a local server. Dropping it ends its
+/// whole process tree.
+pub struct Service {
+    pub child: Child,
+    #[cfg(windows)]
+    job: JobGuard,
+}
+
+/// Start `cmd` as a [`Service`]. As for any child, model credentials are removed
+/// from its environment.
+pub fn spawn_service(cmd: &mut Command, credential_env_names: &[String]) -> JResult<Service> {
+    cmd.env_remove(crate::env::API_KEY)
+        .env_remove(crate::env::OPENAI_API_KEY);
+    for name in credential_env_names {
+        cmd.env_remove(name);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    let job = {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        cmd.creation_flags(CREATE_SUSPENDED);
+        JobGuard::create()?
+    };
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut child = cmd.spawn().map_err(|e| format!("failed to launch: {e}"))?;
+    #[cfg(windows)]
+    if let Err(error) = assign_to_job(job.0, &child).and_then(|()| resume_child(&child)) {
+        terminate(&mut child, Some(job.0));
+        return Err(error);
+    }
+    Ok(Service {
+        child,
+        #[cfg(windows)]
+        job,
+    })
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        terminate(&mut self.child, Some(self.job.0));
+        #[cfg(unix)]
+        {
+            // The group goes with its leader, then the leader is reaped.
+            drop(ProcessGroup(self.child.id()));
+            terminate(&mut self.child, None);
+        }
+    }
+}
+
 /// Ends whatever is left of a command's process group, however the wait ended.
 #[cfg(unix)]
 struct ProcessGroup(u32);
@@ -316,6 +371,10 @@ type JobHandle = ();
 
 #[cfg(windows)]
 struct JobGuard(JobHandle);
+
+// SAFETY: a job handle names a kernel object, which any thread may use or close.
+#[cfg(windows)]
+unsafe impl Send for JobGuard {}
 
 #[cfg(windows)]
 impl JobGuard {

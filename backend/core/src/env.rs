@@ -12,6 +12,8 @@ pub const API_BASE: &str = "JANI_API_BASE";
 pub const PROTOCOL: &str = "JANI_PROTOCOL";
 pub const MAX_OUTPUT_TOKENS: &str = "JANI_MAX_OUTPUT_TOKENS";
 pub const CONTEXT_TOKENS: &str = "JANI_CONTEXT_TOKENS";
+/// The file naming MCP servers; it must lie outside the worktree.
+pub const MCP_CONFIG: &str = "JANI_MCP_CONFIG";
 /// Set to `off` to send Anthropic requests without prompt-cache breakpoints.
 pub const PROMPT_CACHE: &str = "JANI_PROMPT_CACHE";
 pub const MODE: &str = "JANI_MODE";

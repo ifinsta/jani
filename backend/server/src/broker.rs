@@ -150,6 +150,8 @@ pub struct Broker<'a> {
     pub consent: Option<&'a dyn Consent>,
     /// Command prefixes the operator allowed "for this session".
     pub session_exec: &'a mut Vec<Vec<String>>,
+    /// The operator's MCP servers, when the run has any.
+    pub mcp: Option<&'a mut crate::mcp_client::McpClients>,
     /// Set when the agent asked a question nobody could answer yet; the turn ends on it.
     pub asked: &'a mut Option<Question>,
     /// Cooperative/preemptive cancellation signal for child processes & gates.
@@ -477,6 +479,25 @@ impl<'a> Broker<'a> {
                     resource: format!("command:{program}"),
                 })
             }
+            Tool::Mcp => {
+                let tool = self.mcp_tool(args)?;
+                let part = tool
+                    .name
+                    .rsplit_once("__")
+                    .map_or(tool.name.as_str(), |(_, part)| part);
+                // Only the operator's word makes a call a read.
+                let (effect, risk) = if tool.read_only {
+                    (Effect::Read, RiskTier::R1)
+                } else {
+                    (Effect::Control, RiskTier::R2)
+                };
+                Ok(Call {
+                    action: Cow::Owned(format!("{}{}.{part}", action::MCP_PREFIX, tool.server)),
+                    effect,
+                    risk,
+                    resource: format!("mcp:{}:{part}", tool.server),
+                })
+            }
             Tool::Plugin => {
                 let plugin_id = get_str(args, "plugin_id")?;
                 let cap_name = get_str(args, "capability")?;
@@ -568,6 +589,13 @@ impl<'a> Broker<'a> {
             // Notes, questions and task lists touch no path or command: nothing for
             // settings permissions to match.
             Tool::Plugin | Tool::Remember | Tool::Ask | Tool::Checklist => Ok(None),
+            Tool::Mcp => {
+                let tool = self.mcp_tool(args)?;
+                Ok(Some(PermissionRequest::Mcp {
+                    server: &tool.server,
+                    tool: &tool.tool,
+                }))
+            }
         }
     }
 
@@ -771,6 +799,107 @@ impl<'a> Broker<'a> {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn mcp_tool(&self, args: &Value) -> Result<&crate::mcp_client::McpTool, String> {
+        let name = get_str(args, "name")?;
+        self.mcp
+            .as_deref()
+            .and_then(|clients| clients.tool(name))
+            .ok_or_else(|| "unknown MCP tool".into())
+    }
+
+    /// Run an MCP call without asking only when the operator's configuration or
+    /// an answer in this session allows it, or the mode is Bypass.
+    fn mcp_consent(
+        &mut self,
+        invocation_id: &str,
+        call: &Call,
+        args: &Value,
+        decision: &mut PolicyDecision,
+    ) -> Result<(), Box<ToolResult>> {
+        let refuse = |this: &mut Self, code: &str, reason: String| {
+            let denial = PolicyDecision {
+                decision: Decision::Deny,
+                reason_code: code.into(),
+                decision_id: decision.decision_id.clone(),
+                policy_revision: decision.policy_revision.clone(),
+                constraints: Constraints {
+                    reason: Some(reason.clone()),
+                    ..Default::default()
+                },
+            };
+            Box::new(this.deny(invocation_id, call, &denial, reason))
+        };
+        let tool = match self.mcp_tool(args) {
+            Ok(tool) => tool.clone(),
+            Err(error) => return Err(refuse(self, "invalid_tool_request", error)),
+        };
+        if self.cfg.live_mode() == Mode::Bypass {
+            decision.reason_code = "mcp_bypass_permissions".into();
+            return Ok(());
+        }
+        let session = self
+            .mcp
+            .as_deref()
+            .is_some_and(|clients| clients.session.contains(&tool.name));
+        if tool.read_only || tool.allowed || session {
+            decision.reason_code = if session {
+                "mcp_operator_session".into()
+            } else {
+                "mcp_operator_configured".into()
+            };
+            return Ok(());
+        }
+        let name = tool.name.clone();
+        let Some(consent) = self.consent else {
+            return Err(refuse(
+                self,
+                "mcp_consent_required",
+                format!(
+                    "`{name}` was not called: it may change something and nobody is attached who can allow it. Tell the operator; they can list the tool under \"allow\" for this server in mcp.json, or work in the interactive terminal or `jani ui`. Do not try another route"
+                ),
+            ));
+        };
+        let shown = self
+            .governance
+            .inspect_model_output(&args["arguments"].to_string(), "mcp-consent")
+            .unwrap_or_else(|_| "(arguments withheld by data rules)".into());
+        let excerpt = crate::process::truncate(&shown, 2000);
+        let mut reason = format!(
+            "the MCP server '{}' will receive these arguments",
+            tool.server
+        );
+        if excerpt.len() < shown.len() {
+            reason.push_str(", which are longer than shown");
+        }
+        let answer = consent.ask(&ConsentRequest::tool(name.clone(), excerpt, reason));
+        if let Err(expired) = self
+            .policy
+            .authority_window(Some(self.identity))
+            .require_current()
+        {
+            return Err(refuse(self, expired.reason(), expired.to_string()));
+        }
+        match answer {
+            ConsentAnswer::Deny => Err(refuse(
+                self,
+                "mcp_operator_declined",
+                format!("the operator declined `{name}`. Do not retry it; continue without it or report what you need"),
+            )),
+            ConsentAnswer::Once => {
+                decision.reason_code = "mcp_operator_once".into();
+                Ok(())
+            }
+            // Lasting permission is written in mcp.json by the operator.
+            ConsentAnswer::Session | ConsentAnswer::Always => {
+                if let Some(clients) = self.mcp.as_deref_mut() {
+                    clients.session.insert(name);
+                }
+                decision.reason_code = "mcp_operator_session".into();
+                Ok(())
             }
         }
     }
@@ -1062,7 +1191,31 @@ impl<'a> Broker<'a> {
 
     pub fn invoke(&mut self, invocation_id: &str, tool: &str, args: &Value) -> ToolResult {
         let authority = self.policy.authority_window(Some(self.identity));
-        let Some(tool) = Tool::from_name(tool) else {
+        // An MCP call travels the same road as every other tool; its name and
+        // arguments are carried together.
+        let wrapped;
+        let known = if tool.starts_with(crate::mcp_client::PREFIX) {
+            let configured = self
+                .mcp
+                .as_deref()
+                .is_some_and(|clients| clients.tool(tool).is_some());
+            let usable =
+                args.is_object() && args.to_string().len() <= crate::mcp_client::MAX_ARGUMENT_BYTES;
+            if configured && !usable {
+                return self.reject(
+                    invocation_id,
+                    action::TOOL_INVALID_ARGUMENTS,
+                    format!("tool:{tool}"),
+                    reason::INVALID_TOOL_ARGUMENTS,
+                    "MCP arguments must be a JSON object of modest size".into(),
+                );
+            }
+            wrapped = json!({"name": tool, "arguments": args});
+            configured.then_some((Tool::Mcp, &wrapped))
+        } else {
+            Tool::from_name(tool).map(|known| (known, args))
+        };
+        let Some((tool, args)) = known else {
             return self.reject(
                 invocation_id,
                 "tool.unknown",
@@ -1317,6 +1470,16 @@ impl<'a> Broker<'a> {
             match self.smart_exec(invocation_id, &call, args, &mut decision) {
                 Ok(grant) => exec_grant = Some(grant),
                 Err(result) => return *result,
+            }
+        }
+        // Without a signed policy, a call that may change something is the
+        // operator's to allow, in every mode short of Bypass.
+        if tool == Tool::Mcp
+            && decision.decision == Decision::Permit
+            && self.policy.effective.bundle.is_none()
+        {
+            if let Err(result) = self.mcp_consent(invocation_id, &call, args, &mut decision) {
+                return *result;
             }
         }
         let mut approved_id: Option<String> = None;
@@ -1959,6 +2122,16 @@ impl<'a> Broker<'a> {
     ) -> Result<(Value, Option<crate::types::SandboxReceipt>, Option<String>), String> {
         let workspace = Workspace { cfg: self.cfg };
         match tool {
+            Tool::Mcp => {
+                let name = get_str(args, "name")?;
+                let cancelled = self.cancelled;
+                let clients = self
+                    .mcp
+                    .as_deref_mut()
+                    .ok_or("no MCP server is configured")?;
+                let (value, failed) = clients.call(name, &args["arguments"], cancelled)?;
+                Ok((value, None, failed))
+            }
             Tool::SkillRead => {
                 let name = get_str(args, "name")?;
                 let body = self.catalog.read(name)?;
@@ -2341,6 +2514,7 @@ mod tests {
                 approval_ids: &self.cfg.approval_ids,
                 consent: self.consent.as_deref(),
                 session_exec: &mut self.session_exec,
+                mcp: None,
                 asked: &mut self.asked,
                 cancelled: None,
                 seen: None,
@@ -3134,6 +3308,7 @@ mod tests {
                 approval_ids: &env.cfg.approval_ids,
                 consent: None,
                 session_exec: &mut env.session_exec,
+                mcp: None,
                 asked: &mut env.asked,
                 cancelled: None,
                 seen: None,

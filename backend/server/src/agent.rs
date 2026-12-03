@@ -69,6 +69,9 @@ struct Session {
     consent: Option<crate::consent::SharedConsent>,
     /// Command prefixes the operator allowed "for this session".
     session_exec: Vec<Vec<String>>,
+    /// The operator's MCP servers, started at the first turn that may use them.
+    mcp: crate::mcp_client::McpClients,
+    mcp_started: bool,
     /// What the conversation has been shown of each file; guards whole-file writes.
     seen: crate::seen::SeenFiles,
     /// How many bytes of conversation the provider has been counting as a token.
@@ -827,6 +830,8 @@ Discovered skill names: {skills}{memory}{instructions}"#,
             last_run_id: None,
             consent: None,
             session_exec: Vec::new(),
+            mcp: Default::default(),
+            mcp_started: false,
             seen: Default::default(),
             bytes_per_token: MAX_BYTES_PER_TOKEN,
             instructions: None,
@@ -864,6 +869,41 @@ Discovered skill names: {skills}{memory}{instructions}"#,
             verdict,
             why,
         )
+    }
+
+    /// Start the operator's MCP servers once, before the first turn that may
+    /// call them, and record which of them answered.
+    fn start_mcp_servers(
+        &mut self,
+        cfg: &Config,
+        events: &mut Option<&mut (dyn FnMut(TurnEvent) + Send)>,
+    ) -> JResult<()> {
+        if self.mcp_started {
+            return Ok(());
+        }
+        self.mcp_started = true;
+        if cfg.mcp_servers.is_empty() {
+            return Ok(());
+        }
+        self.mcp = tokio::task::block_in_place(|| crate::mcp_client::McpClients::start(cfg));
+        for server in &cfg.mcp_servers {
+            let (verdict, why) = if self.mcp.connected(&server.name) {
+                (decision::ALLOWED, reason::MCP_SERVER_STARTED)
+            } else {
+                (decision::DENY, reason::MCP_SERVER_UNAVAILABLE)
+            };
+            let digest = sha256_hex(format!("mcp:{}", server.name).as_bytes());
+            tokio::task::block_in_place(|| {
+                self.record_runtime(crate::tools::action::AGENT_MCP, &digest, verdict, why)
+            })?;
+        }
+        for notice in &self.mcp.notices {
+            match events.as_mut() {
+                Some(sink) => sink(TurnEvent::Notice(notice.clone())),
+                None => eprintln!("jani: {notice}"),
+            }
+        }
+        Ok(())
     }
 
     /// Journal something the runtime did outside a tool call.
@@ -1042,6 +1082,9 @@ Discovered skill names: {skills}{memory}{instructions}"#,
         // cannot retain a dangling tool call or an aborted user prompt.
         let checkpoint = self.messages.clone();
         let mut events = events;
+        if !cfg.mcp_agent_only {
+            self.start_mcp_servers(cfg, &mut events)?;
+        }
         let _running = if cfg.mcp_agent_only {
             None
         } else {
@@ -1287,7 +1330,14 @@ Discovered skill names: {skills}{memory}{instructions}"#,
                     .await?;
             }
         }
-        let tool_defs = catalogue.as_ref().map_or_else(specs, |c| c.specs());
+        let tool_defs = catalogue.as_ref().map_or_else(
+            || {
+                let mut all = specs();
+                all.extend(self.mcp.specs());
+                all
+            },
+            |c| c.specs(),
+        );
 
         // The step allowance is a safety backstop, not the way a task is meant to
         // end. Running into it closes the turn with a handoff (below) and keeps
@@ -1776,6 +1826,7 @@ Discovered skill names: {skills}{memory}{instructions}"#,
                                     approval_ids: &self.approval_ids,
                                     consent: self.consent.as_deref(),
                                     session_exec: &mut self.session_exec,
+                                    mcp: Some(&mut self.mcp),
                                     seen: Some(&mut self.seen),
                                     asked: &mut self.asked,
                                     cancelled,
@@ -2372,7 +2423,7 @@ impl<'a> Agent<'a> {
                 .join(", ")
         };
         format!(
-            "Jani v{}\nTask: {}\nWorktree: {}\nMode: {} (tenant {}, principal {})\nPermission mode: {}\nModel: {}{}\nModel API: {} {}\nProject permissions: {}\nTurns: {}; history messages: {}\nLast run: {}\nMax steps per turn: {}\nWrites: {}; paths: {}\nCommands: {}\nSandbox: {}; network: {}\nApprovals: {} attached; {} pending\nProject instructions: {}",
+            "Jani v{}\nTask: {}\nWorktree: {}\nMode: {} (tenant {}, principal {})\nPermission mode: {}\nModel: {}{}\nModel API: {} {}\nProject permissions: {}\nTurns: {}; history messages: {}\nLast run: {}\nMax steps per turn: {}\nWrites: {}; paths: {}\nCommands: {}\nSandbox: {}; network: {}\nApprovals: {} attached; {} pending\nProject instructions: {}\nMCP servers: {}",
             env!("CARGO_PKG_VERSION"),
             self.session.task_id,
             self.cfg.root.display(),
@@ -2404,7 +2455,11 @@ impl<'a> Agent<'a> {
             self.session.network.as_str(),
             self.session.approval_ids.len(),
             self.pending_approvals().len(),
-            self.session.instructions.unwrap_or("none")
+            self.session.instructions.unwrap_or("none"),
+            match self.cfg.mcp_servers.len() {
+                0 => "none".to_string(),
+                n => format!("{n} configured")
+            }
         )
     }
 

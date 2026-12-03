@@ -59,6 +59,8 @@ pub mod reason {
     pub const MODEL_SWITCHED: &str = "model_switched";
     pub const PROJECT_INSTRUCTIONS_LOADED: &str = "project_instructions_loaded";
     pub const PROJECT_INSTRUCTIONS_REFUSED: &str = "project_instructions_refused";
+    pub const MCP_SERVER_STARTED: &str = "mcp_server_started";
+    pub const MCP_SERVER_UNAVAILABLE: &str = "mcp_server_unavailable";
     pub const OPERATOR_UNDO: &str = "operator_undo";
     /// Recorded on `agent.mode` events when the operator changes the permission mode.
     pub const MODE_SWITCHED: &str = "permission_mode_switched";

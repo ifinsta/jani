@@ -103,6 +103,7 @@ pub fn call(
         approval_ids: &cfg.approval_ids,
         consent: None,
         session_exec: &mut session_exec,
+        mcp: None,
         seen: None,
         asked: &mut asked,
         cancelled,

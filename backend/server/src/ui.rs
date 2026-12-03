@@ -1586,7 +1586,11 @@ fn session(shared: &Shared, request: &Request) -> Value {
         "mode": mode_view(&shared.cfg),
         "consent": shared.gate.pending().map(|(id, q)| json!({
             "id": id,
-            "kind": if q.kind == crate::consent::ConsentKind::Edit { "edit" } else { "command" },
+            "kind": match q.kind {
+                crate::consent::ConsentKind::Edit => "edit",
+                crate::consent::ConsentKind::Command => "command",
+                crate::consent::ConsentKind::Tool => "tool",
+            },
             "argv": q.argv,
             "command": q.argv.join(" "),
             "reason": q.reason,

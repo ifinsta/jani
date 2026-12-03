@@ -27,6 +27,8 @@ pub mod action {
     /// Prefix families and the internal model-call action.
     pub const EXTERNAL_PREFIX: &str = "external.";
     pub const CONNECTOR_PREFIX: &str = "connector.";
+    /// `mcp.SERVER.TOOL`: a call to a configured MCP server.
+    pub const MCP_PREFIX: &str = "mcp.";
     pub const MODEL_INVOKE: &str = "model.invoke";
 
     /// Whole-turn lifecycle actions recorded in the journal: produced by the
@@ -38,6 +40,8 @@ pub mod action {
     pub const AGENT_MODE: &str = "agent.mode";
     /// The project's instruction file entering the system prompt.
     pub const AGENT_INSTRUCTIONS: &str = "agent.instructions";
+    /// A configured MCP server being started for the session.
+    pub const AGENT_MCP: &str = "agent.mcp";
     /// The operator putting files back.
     pub const AGENT_UNDO: &str = "agent.undo";
     /// The operator installed or removed a plugin, or changed who may use one.
@@ -69,6 +73,9 @@ pub enum Tool {
     Ask,
     Checklist,
     Plugin,
+    /// A tool of a configured MCP server. Its wire names are the server's
+    /// (`mcp__SERVER__TOOL`), so it is not part of the fixed list.
+    Mcp,
 }
 
 impl Tool {
@@ -101,6 +108,7 @@ impl Tool {
             Self::Ask => "ask",
             Self::Checklist => "checklist",
             Self::Plugin => "plugin",
+            Self::Mcp => "mcp",
         }
     }
 

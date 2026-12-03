@@ -18,6 +18,9 @@ pub enum ConsentKind {
     /// `reason` says what the edit does). "Session" means: switch to Edit
     /// automatically; there is no saved "always" rule for edits.
     Edit,
+    /// Call a tool of an MCP server (`argv` is the tool and its arguments).
+    /// There is no saved "always" rule: that belongs in `mcp.json`.
+    Tool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +41,16 @@ impl ConsentRequest {
             argv,
             reason,
             suggest,
+            preview: None,
+        }
+    }
+
+    pub fn tool(name: String, arguments: String, reason: String) -> Self {
+        Self {
+            kind: ConsentKind::Tool,
+            suggest: vec![name.clone()],
+            argv: vec![name, arguments],
+            reason,
             preview: None,
         }
     }
@@ -339,7 +352,16 @@ fn ask_with(
 ) -> ConsentAnswer {
     let prefix = request.suggest.join(" ");
     let edit = request.kind == ConsentKind::Edit;
-    if edit {
+    // Only a command can be saved as an "always" rule.
+    let saved = request.kind == ConsentKind::Command;
+    if request.kind == ConsentKind::Tool {
+        let _ = writeln!(
+            out,
+            "\njani: needs your OK to call an MCP tool\n  {}\n  {}.\n  [y] once   [s] this tool for the rest of the session   [n] deny",
+            request.argv.join(" "),
+            request.reason,
+        );
+    } else if edit {
         let _ = writeln!(
             out,
             "\njani: needs your OK to edit a file\n  {}\n  {}.\n  [y] this edit   [s] edit automatically for the rest of the session   [n] deny",
@@ -358,7 +380,7 @@ fn ask_with(
         let _ = write!(
             out,
             "{}",
-            if edit {
+            if !saved {
                 "allow? [y/s/N] "
             } else {
                 "allow? [y/s/a/N] "
@@ -378,7 +400,7 @@ fn ask_with(
         {
             "y" | "yes" | "once" => return ConsentAnswer::Once,
             "s" | "session" => return ConsentAnswer::Session,
-            "a" | "always" if !edit => return ConsentAnswer::Always,
+            "a" | "always" if saved => return ConsentAnswer::Always,
             "" | "n" | "no" | "deny" => return ConsentAnswer::Deny,
             _ => {
                 let _ = writeln!(out, "  answer y, s, a or n");
