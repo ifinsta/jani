@@ -857,9 +857,12 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     write_contract(&public_contract);
     let work_path = root.join("enterprise-work.json");
     let enterprise_state = root.join("enterprise-state");
+    // The CLI canonicalizes --repo before validating signed workspace bindings.
+    // On Windows this can include a verbatim path prefix. Sign the same value.
+    let canonical_workspace = root.canonicalize().unwrap().display().to_string();
     let mut work:jani_core::types::WorkContract=serde_json::from_value(json!({
         "apiVersion":"jani.dev/v1alpha1","kind":"WorkContract",
-        "metadata":{"tenant":"org-1","principal":"user-7","taskId":"task-1","workspace":root},
+        "metadata":{"tenant":"org-1","principal":"user-7","taskId":"task-1","workspace":canonical_workspace},
         "spec":{"purpose":"SOFTWARE_DEV","dataClassification":"PUBLIC",
             "capabilities":["mcp.tools.list:mcp:org-data:catalogue","mcp.organization.news.read:mcp:org-data:organization:news"],
             "budget":{"maxToolCalls":8,"deadlineSeconds":90},
@@ -949,7 +952,11 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
     let wide = pin(&work);
     let rejected = scoped("run", &provider.base, &wide).output().unwrap();
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("MCP_WORK_SOURCE_SCOPE_DENIED"));
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("MCP_WORK_SOURCE_SCOPE_DENIED"),
+        "unexpected denial: {}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
     work.spec.capabilities.pop();
     assert_eq!(pin(&work), digest);
     let result = scoped("run", &provider.base, &digest).output().unwrap();
@@ -1002,7 +1009,7 @@ fn verified_initiator_can_read_news_but_not_commit_records() {
             tenant: "org-1".into(),
             principal: "user-7".into(),
             task_id: "task-1".into(),
-            workspace: root.display().to_string(),
+            workspace: canonical_workspace.clone(),
             purpose: "SOFTWARE_DEV".into(),
             agent: "jani".into(),
             work_contract_digest: digest.clone(),
