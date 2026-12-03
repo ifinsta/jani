@@ -2906,11 +2906,13 @@ mod tests {
 
     /// Answers an edit only after looking at what it was shown, and may change
     /// the file while "deciding".
+    #[cfg(unix)]
     struct Reviewer {
         seen: Arc<Mutex<Vec<crate::preview::Preview>>>,
         meanwhile: Option<(PathBuf, &'static str)>,
     }
 
+    #[cfg(unix)]
     impl crate::consent::Consent for Reviewer {
         fn ask(&self, request: &crate::consent::ConsentRequest) -> ConsentAnswer {
             self.seen
