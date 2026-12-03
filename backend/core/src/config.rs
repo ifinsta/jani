@@ -392,7 +392,8 @@ OPTIONS:
   --lab-key ID:HEX        Independent verifier public key; repeatable
   --identity FILE         Signed identity assertion (required for enterprise runs)
   --state-dir PATH        Journal, approvals and receipts (default {state_dir})
-  --sandbox MODE          off | auto | bwrap | windows-job (default off locally, auto in enterprise)
+  --sandbox MODE          off | auto | bwrap | seatbelt | windows-job | appcontainer
+                          (default off locally, auto in enterprise)
   --sandbox-net POLICY    deny | loopback | host (default deny)
   --plugin-dir PATH       Trusted, administrator-approved plugin manifest directory
   --plugin-key KEY        Trusted plugin publisher key, ID:HEX or HEX; repeatable
@@ -1406,7 +1407,7 @@ impl Config {
                     cfg.allow_exec = cfg.exec_mode != ExecMode::Off;
                 }
                 // `jani exec allow -- cargo build --release`: everything after `--` is the command.
-                "--" if cfg.command == "exec" => {
+                "--" if matches!(cfg.command.as_str(), "exec" | "sandbox") => {
                     cfg.positional.extend(args[i + 1..].iter().cloned());
                     break;
                 }

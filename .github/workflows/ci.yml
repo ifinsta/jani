@@ -89,6 +89,28 @@ jobs:
           JANI_LOCAL_RUNTIME_BIN: target/debug/jani${{ runner.os == 'Windows' && '.exe' || '' }}
         run: python -m unittest synthetic.tests.test_runtime_runner -v
       - run: cargo build --release -p jani
+  # Each host's real sandbox backend, shown to confine. Kept apart from the full
+  # suite so that its result is its own.
+  sandbox-hosts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Provide Bubblewrap and permit its user namespaces
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Verify sandbox profiles and launcher
+        run: cargo test --locked -p jani --bin jani sandbox
+      - name: Verify real confinement on this host
+        env:
+          JANI_REQUIRE_SANDBOX: '1'
+        run: cargo test --locked -p jani --test sandbox_confinement -- --nocapture
   cloud-boundary:
     runs-on: ubuntu-latest
     steps:

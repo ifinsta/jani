@@ -60,6 +60,15 @@ use std::path::Path;
 use types::{new_id, ActionRequest};
 
 fn main() {
+    // The Windows sandbox launcher: it parses its own arguments and runs before
+    // any configuration is read.
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().map(String::as_str) == Some(sandbox::appcontainer::LAUNCH) {
+            std::process::exit(sandbox::appcontainer::launch(&args[1..]));
+        }
+    }
     if let Err(err) = run() {
         eprintln!("jani: {err}");
         std::process::exit(1);
@@ -218,6 +227,7 @@ fn run() -> JResult<()> {
         "sandbox" => match cfg.sub.as_deref() {
             Some("doctor") | None => print_json(&sandbox::doctor()),
             Some("check") => print_json(&sandbox::check(&cfg)),
+            Some("run") => print_json(&sandbox::run(&cfg)?),
             Some(other) => Err(format!("unknown sandbox subcommand '{other}'")),
         },
         "plugins" => plugins_command(&cfg),

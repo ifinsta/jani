@@ -247,6 +247,10 @@ pub enum SandboxMode {
     Auto,
     Bwrap,
     WindowsJob,
+    /// macOS `sandbox-exec`.
+    Seatbelt,
+    /// Windows AppContainer.
+    AppContainer,
 }
 
 impl SandboxMode {
@@ -256,6 +260,8 @@ impl SandboxMode {
             "auto" => Some(Self::Auto),
             "bwrap" => Some(Self::Bwrap),
             "windows-job" | "windows" => Some(Self::WindowsJob),
+            "seatbelt" | "macos" => Some(Self::Seatbelt),
+            "appcontainer" => Some(Self::AppContainer),
             _ => None,
         }
     }
@@ -266,6 +272,8 @@ impl SandboxMode {
             Self::Auto => "auto",
             Self::Bwrap => "bwrap",
             Self::WindowsJob => "windows-job",
+            Self::Seatbelt => "seatbelt",
+            Self::AppContainer => "appcontainer",
         }
     }
 }

@@ -15,6 +15,8 @@ pub enum ProcessIsolation {
     Direct,
     JobObject,
     SandboxNamespace,
+    /// A Unix process group, ended as a whole.
+    ProcessGroup,
 }
 
 #[derive(Debug)]
@@ -217,10 +219,12 @@ pub fn execute_with_admission(
             None
         };
         #[cfg(not(windows))]
-        let job: Option<()> = {
-            let _ = isolation;
-            None
-        };
+        let job: Option<()> = None;
+        #[cfg(unix)]
+        if isolation == ProcessIsolation::ProcessGroup {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         #[cfg(windows)]
         if job.is_some() {
             use std::os::windows::process::CommandExt;
@@ -242,6 +246,9 @@ pub fn execute_with_admission(
                 return Err(error);
             }
         }
+        #[cfg(unix)]
+        let _group =
+            (isolation == ProcessIsolation::ProcessGroup).then(|| ProcessGroup(child.id()));
         let start = Instant::now();
         let (status, timed_out) = loop {
             if gate.cancelled.is_some_and(|c| c.load(Ordering::SeqCst)) {
@@ -285,6 +292,20 @@ pub fn execute_with_admission(
         let _ = fs::remove_file(p);
     }
     result
+}
+
+/// Ends whatever is left of a command's process group, however the wait ended.
+#[cfg(unix)]
+struct ProcessGroup(u32);
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if let Ok(group) = i32::try_from(self.0) {
+            // SAFETY: a signal to the group this process created for the child.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+    }
 }
 
 #[cfg(windows)]

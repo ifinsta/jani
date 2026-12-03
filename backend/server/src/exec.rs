@@ -90,7 +90,8 @@ pub fn run_confined(
     }
     let manager = SandboxManager::new(cfg);
     let plan: SandboxPlan = manager.prepare(profile, network)?;
-    let (mut cmd, isolation) = manager.command_with(&plan, argv, &grant.extra_writable)?;
+    // `_held` keeps scratch space and grants until the command has finished.
+    let (mut cmd, isolation, _held) = manager.command_with(&plan, argv, &grant.extra_writable)?;
     let out = execute_with_admission(
         &mut cmd,
         &cfg.root,
