@@ -34,6 +34,18 @@ AUTH_RS = """pub fn verify(given: &str, expected: &str) -> bool {
 }
 """
 
+AUTH_FIXED = AUTH_RS.replace("given == expected", "constant_time_eq(given.as_bytes(), expected.as_bytes())") + """
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+"""
+
+CARGO_TOML = """[package]
+name = "service"
+version = "0.1.0"
+edition = "2021"
+"""
+
 # One scripted model turn per message a person sends.
 TURNS = [
     # 1. Map this project
@@ -57,15 +69,17 @@ TURNS = [
     ],
     # 3. Fix it and run the tests: the command stops for a person's decision.
     [
-        {"tool": "write", "args": {"path": "src/auth.rs", "content": AUTH_RS.replace(
-            "given == expected", "given.len() == expected.len() && constant_time_eq(given, expected)")}},
+        {"tool": "list", "args": {"directory": "."}},
+        {"tool": "read", "args": {"path": "src/auth.rs"}},
+        {"tool": "command", "args": {"argv": ["grep", "-rn", "verify", "src", "tests"], "timeout_secs": 30}},
+        {"tool": "write", "args": {"path": "src/auth.rs", "content": AUTH_FIXED}},
         {"tool": "command", "args": {"argv": ["cargo", "test"], "timeout_secs": 60}},
         {"final": "I replaced the comparison in `src/auth.rs` with a constant-time check and ran the tests."},
     ],
     # 4. A follow-up in the same task, so the Work screens show a longer answer with a code block.
     [
         {"final": "I made one change, in `src/auth.rs`.\n\n"
-                  "```diff\n- given == expected\n+ given.len() == expected.len() && constant_time_eq(given, expected)\n```\n\n"
+                  "```diff\n- given == expected\n+ constant_time_eq(given.as_bytes(), expected.as_bytes())\n```\n\n"
                   "- **Why:** a plain `==` stops at the first wrong character, so timing can leak the token.\n"
                   "- **Checked:** `cargo test` ran and you approved it first.\n"
                   "- **Not changed:** `src/main.rs` and `tests/auth.rs`."},
@@ -83,6 +97,7 @@ SHOTS = (
     ("ui-today.png", "home", 1440, 900, "light"),
     ("ui-approval.png", "work", 1440, 900, "light"),
     ("ui-work.png", "work", 1440, 900, "light"),
+    ("ui-explore.png", "work", 1440, 900, "light"),
     ("ui-tasks.png", "tasks", 1440, 900, "light"),
     ("ui-proof.png", "proof", 1440, 900, "light"),
     ("ui-work-dark.png", "work", 1440, 900, "dark"),
@@ -122,10 +137,15 @@ def main() -> int:
     (repo / "tests").mkdir()
     (repo / "README.md").write_text("# service\n\nA small API with an admin token.\n", encoding="utf-8")
     (repo / "src" / "auth.rs").write_text(AUTH_RS, encoding="utf-8")
-    (repo / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+    (repo / "src" / "main.rs").write_text("mod auth;\n\nfn main() {}\n", encoding="utf-8")
+    (repo / "Cargo.toml").write_text(CARGO_TOML, encoding="utf-8")
+    (repo / ".gitignore").write_text("target/\nCargo.lock\n", encoding="utf-8")
     (repo / "tests" / "auth.rs").write_text("#[test]\nfn accepts_the_token() {}\n", encoding="utf-8")
     env = dict(os.environ, JANI_API_KEY="demo-key", GIT_AUTHOR_NAME="Demo", GIT_AUTHOR_EMAIL="demo@example.test",
                GIT_COMMITTER_NAME="Demo", GIT_COMMITTER_EMAIL="demo@example.test", HOME=str(work))
+    # The demo project's tests really run, so the toolchain must stay findable with HOME moved.
+    for name, folder in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")):
+        env.setdefault(name, str(Path.home() / folder))
     subprocess.run("git init -q && git add -A && git commit -qm 'Initial commit'", shell=True, cwd=repo, env=env,
                    check=True)
 
@@ -167,7 +187,7 @@ def main() -> int:
                                           device_scale_factor=1)
                 pg = ctx.new_page()
                 pg.goto(url)
-                pg.wait_for_selector("#rail .nav", timeout=15000)
+                pg.wait_for_selector("#rail .nav", state="attached", timeout=15000)
                 return pg
 
             def go(pg, route):
@@ -189,11 +209,14 @@ def main() -> int:
                 pg.context.close()
                 stop(ui)
 
-            # Task 3 stops at the command for a person's decision.
+            # Task 3 stops for a person's decisions.
             ui, url = start_ui()
             pg = page(url, 1440, 900, "light")
             ask(pg, PROMPTS[2])
+            # Manual mode asks about the edit first; allow it so the picture shows the command decision.
             pg.wait_for_selector("[data-consent]", timeout=30000)
+            pg.click('[data-consent="once"]')
+            pg.locator(".card.gate .what", has_text="run this command").wait_for(timeout=30000)
             pg.wait_for_timeout(600)
 
             shots = {name: (route, w, h, scheme) for name, route, w, h, scheme in SHOTS}
@@ -224,6 +247,13 @@ def main() -> int:
             pg.wait_for_timeout(800)
             for name in ("ui-work.png", "ui-tasks.png", "ui-proof.png", "ui-work-dark.png", "ui-phone.png"):
                 snap(name)
+            # The line of thought, opened up on the file that was read.
+            go(pg, "work")
+            pg.locator("#rs [data-explore]").last.click()
+            pg.locator("#xp [data-go]", has_text="Read auth.rs").last.click()
+            pg.wait_for_timeout(900)
+            pg.screenshot(path=str(out / "ui-explore.png"))
+            print("wrote", out / "ui-explore.png")
             browser.close()
     finally:
         stop(ui)

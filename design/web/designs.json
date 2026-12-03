@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "designs": [
+    {
+      "path": "backend/server/src/ui/index.html",
+      "surface": "agent",
+      "audience": {
+        "who": "A person who hands work to Jani on their own project, including people who do not read code every day",
+        "job": "Ask for a piece of work, follow what Jani is finding, look closer at any part of it, and decide anything that changes something",
+        "constraints": "May be interrupted or return later, may use a phone, keyboard only, a screen reader or reduced motion, and may not know the project well"
+      },
+      "situation": {
+        "where": "A local browser workspace on a desktop, or the same page on a narrow screen",
+        "stakes": "high",
+        "initial_uncertainty": "Whether Jani is still working, what it has really looked at, and whether anything has changed"
+      },
+      "intent": {
+        "primary_action": "Describe the job in one box and follow the line of thought as it grows",
+        "desired_feeling": "Calm, curious and in control",
+        "avoid_feeling": "Shouted at, buried in machinery, or unsure what happened"
+      },
+      "content": {
+        "first_use": "A greeting, one box, the project and permission mode in words, and four example jobs",
+        "waiting": "Each finished step appears as a point with what it found; the step under way is named in plain words; no invented percentages or durations",
+        "failure_recovery": "A failed step stays on the map in words with its reason; the conversation stays usable and any point can be asked about",
+        "success": "The answer follows the line of thought, which folds to a one-line account of what was read, searched, checked and changed"
+      },
+      "visual": {
+        "presence": "none",
+        "reason": "The person's own work is the subject; decorative people or stock imagery would add nothing and could suggest a human is acting",
+        "assets": []
+      },
+      "trust": {
+        "claims": "Every point comes from a recorded step or from text the model shared; links between points are matches on a shared file or name, labelled with the reason",
+        "privacy": "Findings pass the same output inspection as model-facing tool output; restricted content is withheld and said to be withheld; nothing leaves the local server",
+        "uncertainty": "Waiting, failed, held for approval and answered are separate states with words, not colour alone"
+      },
+      "evidence": {
+        "research_status": "not_conducted",
+        "research_refs": [],
+        "proofs": [
+          "backend/server/tests/browser/ui_browser.py",
+          "docs/images/ui-work.png",
+          "docs/images/ui-explore.png"
+        ]
+      },
+      "review": {
+        "status": "pending",
+        "reviewer": "",
+        "date": "",
+        "scores": {},
+        "artifacts": {},
+        "notes": "Drafted by the implementing agent. No person has reviewed this design yet."
+      }
+    }
+  ]
+}

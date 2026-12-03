@@ -37,11 +37,15 @@ Jani is an open-source, Rust-native coding agent for working inside a Git worktr
 
 `jani ui` opens a local browser workspace. These pictures are of a seeded, fictional project and a scripted offline model, not of live work; [`tools/ui_screenshots.py`](tools/ui_screenshots.py) regenerates them from the real binary.
 
-**Today** shows what is waiting on you, what Jani is working on and what it finished, with the record check at a glance.
+**Today** is one box to ask for work, with anything waiting on you and your recent work underneath.
 
-![Today: counts, a decision waiting for you, tasks to pick up and recent work](docs/images/ui-today.png)
+![Today: a greeting, one box to ask for work, a decision waiting for you and recent work](docs/images/ui-today.png)
 
-**Approvals happen in the conversation.** Jani wrote a file inside the folder you allowed. Running `cargo test` is different, so it stops and asks. Nothing has run until you choose, and your choice is recorded in Proof.
+**You follow the thinking, not the machinery.** While Jani works, each thing it finds becomes a point joined to what led there: the files it surveyed, what a file defines, what a search matched, whether a check passed. Open any point in place, or spread the whole line of thought out and wander through it. A Progress panel keeps each request, the step under way and everything used within reach.
+
+![Explore: one point opened into its parts, with what was found beside it](docs/images/ui-explore.png)
+
+**Approvals happen in the conversation.** You allowed one edit inside the folder you named. Running `cargo test` is a separate decision, so Jani stops and asks again. Nothing has run until you choose, and your choice is recorded in Proof.
 
 ![Work: Jani asks before running a command; Allow once, Allow for this session, Always allow, Deny](docs/images/ui-approval.png)
 

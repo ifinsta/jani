@@ -26,6 +26,15 @@ This page records what changed and what it means for compatibility. It is a deve
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `c2b8b60` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `c2b8b60` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
 
+## Unreleased: a calmer web workspace that shows the line of thought
+
+- `jani ui` has a new look: an off-white sidebar, one box on Today, serif headings, a quiet status line, and light, dark and phone layouts.
+- The Work page replaces the list of calls with a line of thought. Each finished step says what it found, a point opens into its parts, and **Explore** spreads a turn out as connected points.
+- `/api/session` adds `live`, `musing` and `draft`, and each step entry carries `insight`, derived by the server and passed through output inspection. Existing fields are unchanged.
+- Today no longer shows the row of counts.
+- A **Progress** panel on Work shows each request, the steps under way with a running timer, and what was used in the session. `/api/session` adds `elapsed`.
+- The name **Jani** is now the only mark. The symbol files in `design/brand/` are replaced by `jani-wordmark.svg` and `jani-wordmark-inverse.svg`.
+
 ## Unreleased: plugin catalog, per-person access, and plugin commands and panels
 
 - **Install from a catalog, inside the Plugins page.** `--plugin-catalog SRC` (or `JANI_PLUGIN_CATALOG`) names a signed catalog, an HTTPS address or a file. The catalog and every manifest in it are verified against the same `--plugin-key` roots as a hand-placed plugin, so a catalog can never add a trust root, and at least one `--plugin-key` is required with it. Each entry pins its artifact's sha256 and size. Install shows the exact capabilities and permissions first and installs only the digest that was reviewed; it is journaled before anything is written and rolled back if the result does not load. It is operator-only and refused for governed runs (enterprise mode, a signed policy, identity or contract) and in a hosted workspace. Updates replace the old version; downgrades and replacing a hand-placed plugin are refused. `jani plugins catalog|install ID [DIGEST]|uninstall ID`. Sign a catalog with `jani-issuer sign-catalog`.

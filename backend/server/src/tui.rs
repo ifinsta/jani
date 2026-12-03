@@ -1076,6 +1076,7 @@ impl State {
                 activity,
                 ok,
                 duration_ms,
+                ..
             } => {
                 live.activity = "thinking".into();
                 if ok {
@@ -4027,6 +4028,7 @@ mod tests {
             activity: "reading notes.txt".into(),
         });
         state.apply(TurnEvent::ToolFinished {
+            insight: serde_json::Value::Null,
             name: "read".into(),
             activity: "reading notes.txt".into(),
             ok: true,
@@ -4087,6 +4089,7 @@ mod tests {
         let mut state = State::new(meta(), 0, 0);
         state.live = Some(LiveTurn::default());
         state.apply(TurnEvent::ToolFinished {
+            insight: serde_json::Value::Null,
             name: "read".into(),
             activity: "reading missing.txt".into(),
             ok: false,
@@ -4111,12 +4114,14 @@ mod tests {
         let mut state = State::new(meta(), 0, 0);
         state.live = Some(LiveTurn::default());
         state.apply(TurnEvent::ToolFinished {
+            insight: serde_json::Value::Null,
             name: "first".into(),
             activity: "reading a".into(),
             ok: true,
             duration_ms: 10,
         });
         state.apply(TurnEvent::ToolFinished {
+            insight: serde_json::Value::Null,
             name: "second".into(),
             activity: "reading b".into(),
             ok: true,
@@ -4126,6 +4131,7 @@ mod tests {
         assert_eq!(state.entries[0].tools.len(), 2);
         state.push(Entry::new(Kind::Note, "checkpoint"));
         state.apply(TurnEvent::ToolFinished {
+            insight: serde_json::Value::Null,
             name: "third".into(),
             activity: "reading c".into(),
             ok: true,
@@ -4146,6 +4152,7 @@ mod tests {
         state.live = Some(LiveTurn::default());
         for index in 0..5 {
             state.apply(TurnEvent::ToolFinished {
+                insight: serde_json::Value::Null,
                 name: format!("tool-{index}"),
                 activity: format!("step {index}"),
                 ok: index != 1,
@@ -4186,6 +4193,7 @@ mod tests {
         state.push(Entry::new(Kind::Reasoning, "earlier thought"));
         state.live = Some(LiveTurn::default());
         state.apply(TurnEvent::ToolFinished {
+            insight: serde_json::Value::Null,
             name: "read".into(),
             activity: "reading notes.txt".into(),
             ok: true,

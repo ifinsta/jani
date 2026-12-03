@@ -109,6 +109,13 @@ struct Transcript {
     model: String,
     task_id: String,
     fault: Option<String>,
+    /// Steps that have started and not yet finished.
+    live: Vec<Value>,
+    /// The latest of what the model is weighing, and of what it is writing.
+    musing: String,
+    draft: String,
+    /// When the work now running was asked for, in Unix seconds.
+    since: u64,
 }
 
 struct Shared {
@@ -408,6 +415,39 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
     }
 }
 
+const MUSING_CHARS: usize = 600;
+const DRAFT_CHARS: usize = 8000;
+
+fn tail(text: &str, max: usize) -> String {
+    let skip = text.chars().count().saturating_sub(max);
+    text.chars().skip(skip).collect()
+}
+
+/// What the model has said in the current step. It is filed into the transcript
+/// as the step moves on, so the line of thought keeps its real order.
+#[derive(Default)]
+struct Thought {
+    reasoning: String,
+    said: String,
+}
+
+impl Thought {
+    fn settle(&mut self, shared: &Shared) {
+        let reasoning = std::mem::take(&mut self.reasoning);
+        if !reasoning.trim().is_empty() {
+            shared.push("think", reasoning.trim().to_string(), json!({}));
+        }
+        let said = std::mem::take(&mut self.said);
+        if !said.trim().is_empty() {
+            shared.push("aside", said.trim().to_string(), json!({}));
+        }
+        shared.meta(|t| {
+            t.musing.clear();
+            t.draft.clear();
+        });
+    }
+}
+
 async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
     shared.push("you", line.clone(), json!({}));
     // The admission path resets cancellation before queueing, not here. A
@@ -417,36 +457,61 @@ async fn run_prompt(shared: &Shared, agent: &mut Agent<'_>, line: String) {
         shared.gate.cancel();
         return;
     }
-    let mut reasoning = String::new();
+    let mut thought = Thought::default();
     let result = agent
         .run_turn_events_async(
             &line,
             &mut |event| match event {
                 TurnEvent::Step { step, max_steps } => {
-                    shared.meta(|t| t.step = format!("step {step} of {max_steps}"));
+                    thought.settle(shared);
+                    shared.meta(|t| {
+                        t.step = format!("step {step} of {max_steps}");
+                        t.live.clear();
+                    });
                 }
-                TurnEvent::ToolStarted { activity, .. } => {
-                    shared.meta(|t| t.step = activity);
+                TurnEvent::ToolStarted { name, activity } => {
+                    thought.settle(shared);
+                    shared.meta(|t| {
+                        t.step = activity.clone();
+                        t.live.push(json!({"name": name, "activity": activity}));
+                    });
                 }
                 TurnEvent::ToolFinished {
                     name,
                     activity,
                     ok,
                     duration_ms,
-                } => shared.push(
-                    "tool",
-                    activity,
-                    json!({"name": name, "ok": ok, "ms": duration_ms}),
-                ),
-                TurnEvent::Reasoning(text) => reasoning.push_str(&text),
-                TurnEvent::Text(_) => {}
+                    insight,
+                } => {
+                    shared.meta(|t| {
+                        if let Some(at) = t.live.iter().position(|l| l["name"] == name.as_str()) {
+                            t.live.remove(at);
+                        }
+                    });
+                    shared.push(
+                        "tool",
+                        activity,
+                        json!({"name": name, "ok": ok, "ms": duration_ms, "insight": insight}),
+                    );
+                }
+                TurnEvent::Reasoning(text) => {
+                    thought.reasoning.push_str(&text);
+                    let musing = tail(&thought.reasoning, MUSING_CHARS);
+                    shared.meta(|t| t.musing = musing);
+                }
+                TurnEvent::Text(text) => {
+                    thought.said.push_str(&text);
+                    let draft = tail(&thought.said, DRAFT_CHARS);
+                    shared.meta(|t| t.draft = draft);
+                }
             },
             &shared.cancel,
         )
         .await;
-    if !reasoning.trim().is_empty() {
-        shared.push("think", reasoning.trim().to_string(), json!({}));
-    }
+    // What is left of the text is the answer itself, which follows.
+    thought.said.clear();
+    thought.settle(shared);
+    shared.meta(|t| t.live.clear());
     match result {
         Ok(answer) => shared.push("jani", answer, json!({})),
         Err(error) => {
@@ -1318,6 +1383,10 @@ fn session(shared: &Shared, request: &Request) -> Value {
         "model": t.model,
         "taskId": t.task_id,
         "fault": t.fault,
+        "live": t.live,
+        "musing": t.musing,
+        "draft": t.draft,
+        "elapsed": if t.busy { crate::types::now_unix().saturating_sub(t.since) } else { 0 },
         "question": shared.gate.pending_question().map(|(id, q)| json!({
             "id": id,
             "text": q.text,
@@ -1667,6 +1736,7 @@ fn dispatch_job(shared: &Shared, job: Job) -> Reply {
         return Err((503, "workspace is shutting down".into()));
     }
     state.busy = true;
+    state.since = crate::types::now_unix();
     match sender.try_send(job) {
         Ok(()) => Ok((202, json!({"ok": true}))),
         Err(error) => {

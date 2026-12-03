@@ -14,6 +14,7 @@ mod exec;
 mod execpolicy;
 mod gateway;
 mod http;
+mod insight;
 mod lab;
 mod mcp;
 mod mcp_certification;

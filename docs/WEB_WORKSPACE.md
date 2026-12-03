@@ -31,20 +31,30 @@ python tools/ui_screenshots.py            # writes docs/images/ui-*.png
 
 ## Layout
 
-The workspace follows the layout of a code editor. A **title bar** has menus (View, Go, Help), a command box, and toggles for the sidebar, panel, inspector and focus mode. An **activity bar** of icons on the left opens each screen as a closable **editor tab** beside the always-present *Run graph* and *Terminal* tabs. The **sidebar** (runs, authority, model and identity, skills; collapsible sections) and the right-hand **inspector** are optional, as is the bottom **panel** (approvals, audit journal, budget). A **status bar** shows the worktree, mode, authority, journal chain state and budget. Panes can be dragged to resize, and the arrangement is remembered in the browser.
+A sidebar (New, Search, Today, Work, Tasks, Approvals, More, recent tasks and your account) sits beside one wide page. A quiet status line under the page names the worktree, mode, authority, record check and model. The name **Jani** is the only mark. On the Work page a **Progress** panel sits to the right: on a wide screen it opens once there is work, and if you close it, it stays closed. The arrangement is remembered in the browser.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+Shift+P or Ctrl+K | Command palette: open any screen, switch run, toggle panes, run `/status` |
+| Ctrl+K or Ctrl+Shift+P | Command palette: open any screen, pick up a task, switch mode |
 | Ctrl+B | Sidebar |
-| Ctrl+J | Panel |
-| Ctrl+Shift+Z | Focus mode: hide everything but the editor |
+| Ctrl+J | Progress panel on the Work page |
 
-By default the sidebar, inspector and panel are closed so the graph and terminal have the screen: at 1919×884 the editor column is 89% of the window and the graph canvas 82%.
+**Today** is a greeting, one box to describe the job (Enter starts it), the project and mode in words, four example jobs, anything waiting for you, and recent work.
+
+## Following the work
+
+The Work page does not list calls. Each turn is shown as a line of thought: your request, the thoughts the model shared on the way, each finished step with what it found, the step under way, and where it landed.
+
+- **What a point says.** A read names the file, its length and what it defines or covers. A listing says how many files and folders and of what kind. A search says how many matches in how many files. A command says whether it passed. A failed step stays on the line, in words, with its reason.
+- **Progress.** The panel lists each request with its state in words. The one under way shows its latest steps, what is happening now and a running timer. Selecting a request scrolls to it and opens it. **Used in this session** lists the files read or changed and the commands run; selecting one opens its point. Jani does not yet record an upfront task list, so the panel shows what has happened and what is happening, not what is still to come.
+- **Opening a point.** Selecting it shows its parts (definitions, matches, entries), a short excerpt, and why it is joined to other points. **Ask about this** drafts a question and sends nothing.
+- **Explore.** Spreads one turn out as connected points you can pan, zoom and select. A selected point opens into its parts. Arrow keys move along the line, Escape steps back out. On a narrow screen it runs top to bottom.
+- **Honesty.** Points come only from what this session recorded. Findings are derived by the server (`backend/server/src/insight.rs`) from the step's own result and pass the same output inspection as what the model reads; restricted content is named as withheld. A dashed line means two points share a file or a name, and says which. With **Show technical details** on, an opened point also names the call and its duration.
+- **Limits.** The line of thought belongs to the live session; the durable record is still **Proof**. Text the model shares as reasoning appears only if the provider sends it. A part list holds at most eight entries and an excerpt at most 24 lines.
 
 ## Screens
 
-A tab strip switches between ten screens. **Workspace** is the run graph, inspector, terminal and the approvals, journal and budget docks. The other nine are full-page views, each backed by the subsystem the matching command already uses, run with this process's own configuration, identity and policy.
+Each view is backed by the subsystem the matching command already uses, run with this process's own configuration, identity and policy. The names in this table are the command areas; the sidebar groups and words them for people who do not use the command line.
 
 | Screen | Same data as | What it adds |
 | --- | --- | --- |
@@ -112,4 +122,4 @@ Anyone who can read the printed URL, or who can run code as your user on the sam
 - No authentication beyond the token; no TLS; no remote or multi-user mode. `jani ui` itself stays loopback-only by design. A hosted, multi-user prototype is a separate front end, [jani-cloud](../cloud/README.md), that signs people in with ifinsta and runs one `jani ui` per person behind it.
 - One agent session per process. A turn that is already waiting on the model cannot be preempted; Esc cancels cooperatively between model calls and tool calls.
 - The graph shows 40 tool calls at a time with a pager for earlier ones. The journal view loads 200 events at a time, up to 1,000 matches; narrow with the filters beyond that.
-- Verification: `backend/server/tests/ui.rs` covers the trust boundary, the refusals above, paging and filtering, and the real session wiring. Browser behaviour was exercised by hand against a scripted local model provider, in light and dark, at desktop and 400 px width. Not exercised: Windows, macOS, a live model provider, enterprise mode with a signed policy bundle, and a plugin that actually runs (this needs Linux with bubblewrap). The plugin pages are covered by `tests/plugin_catalog.rs`, `tests/ui.rs` and `tests/browser/plugins_browser.py`.
+- Verification: `backend/server/tests/ui.rs` covers the trust boundary, the refusals above, paging and filtering, and the real session wiring. Browser behaviour was exercised by hand against a scripted local model provider, in light and dark, at desktop and 400 px width. Not exercised: Windows, macOS, a live model provider, enterprise mode with a signed policy bundle, and a plugin that actually runs (this needs Linux with bubblewrap). The plugin pages are covered by `tests/plugin_catalog.rs`, `tests/ui.rs` and `tests/browser/plugins_browser.py`; the line of thought and the explorer are covered by `tests/browser/ui_browser.py`.

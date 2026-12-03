@@ -158,6 +158,8 @@ pub enum TurnEvent {
         activity: String,
         ok: bool,
         duration_ms: u64,
+        /// What the step found, already passed through output inspection.
+        insight: Value,
     },
     Text(String),
     Reasoning(String),
@@ -1493,7 +1495,14 @@ Discovered skill names: {skills}{memory}"#,
                     stalled = true;
                 }
                 if let Some(sink) = events.as_mut() {
+                    let params = serde_json::from_str::<Value>(raw).ok();
+                    let governance = &self.governance;
+                    let insight =
+                        crate::insight::of(name, params.as_ref(), &response, &|text: &str| {
+                            governance.inspect_model_output(text, "tool-insight").ok()
+                        });
                     sink(TurnEvent::ToolFinished {
+                        insight,
                         name: name.to_string(),
                         activity,
                         ok: response.get("status").and_then(Value::as_str)
