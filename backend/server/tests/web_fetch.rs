@@ -114,10 +114,17 @@ impl Repo {
             .arg(self.0.join(".jani"))
             .env("JANI_API_KEY", "model-secret")
             .env("JANI_MODEL", "scripted")
-            .env("JANI_API_BASE", &model.base)
-            // The test server is on this machine; nothing may route round it.
+            // A proxy that leads nowhere. The model is reached by name and is
+            // exempt; the pages are reached by address and are not, so a fetch
+            // that went through the proxy would fail here.
+            .env(
+                "JANI_API_BASE",
+                model.base.replace("127.0.0.1", "localhost"),
+            )
             .env("HTTP_PROXY", "http://127.0.0.1:9")
             .env("http_proxy", "http://127.0.0.1:9")
+            .env("NO_PROXY", "localhost")
+            .env("no_proxy", "localhost")
             .env_remove("OPENAI_API_KEY")
             .env_remove("JANI_POLICY")
             .env_remove("JANI_IDENTITY")
