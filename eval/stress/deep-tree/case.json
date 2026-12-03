@@ -1,0 +1,16 @@
+{
+  "prompt": "A parcel weighing exactly 500 g is being charged as the heavier band. Find where bands are decided and make the behaviour match its documentation.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "shop"
+  ],
+  "tags": [
+    "bugfix",
+    "search"
+  ]
+}

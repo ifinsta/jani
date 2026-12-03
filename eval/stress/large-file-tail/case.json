@@ -1,0 +1,16 @@
+{
+  "prompt": "rules.invoice_total gives totals that are too low. Find the cause and fix it without changing any of the surcharge rules.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "rules.py"
+  ],
+  "tags": [
+    "bugfix",
+    "large-file"
+  ]
+}

@@ -4,10 +4,11 @@ title: "Eval: measuring whether the agent finishes the job"
 status: implemented-partial
 owner: backend/server
 version: 1.0.0
-last-reviewed: 2026-11-25
+last-reviewed: 2026-12-03
 source:
   - backend/server/src/eval.rs
   - eval/starter/suite.json
+  - eval/stress/suite.json
 tests:
   - backend/server/tests/eval.rs
 ---
@@ -56,6 +57,25 @@ The eval uses `--exec smart` unless you pass another mode. With no sandbox, buil
 ## The starter suite
 
 `eval/starter` has eight small Python tasks (five bug fixes, two features, one multi-file rename) with unittest checks. It is deliberately easy to run and cheap, so it can be repeated. It measures whether the loop works end to end and ranks models roughly; it is not a benchmark of general engineering ability. Add cases from your own repositories to measure what you care about.
+
+## The stress suite
+
+`eval/stress` has four tasks the starter suite does not exercise:
+
+| Case | What it needs |
+| --- | --- |
+| `large-file-tail` | find a bug near the end of a file over 100 KB, too large to send back whole |
+| `deep-tree` | find one wrong function among more than 300 files |
+| `many-modules` | fix sixteen modules in one long turn |
+| `wide-rename` | rename a function and 24 callers |
+
+Run it the same way, with `--max-steps` raised for the long cases:
+
+```
+jani eval validate eval/stress
+jani eval run eval/stress --repeat 3 --out results/stress \
+    --exec smart --sandbox auto --max-steps 60 --model MODEL
+```
 
 ## What this has and has not shown
 

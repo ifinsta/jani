@@ -1,0 +1,4 @@
+{
+  "name": "stress",
+  "description": "Four Python tasks that a small suite does not exercise: a bug near the end of a file too large to rewrite, a fix hidden in a wide tree, a long repetitive task, and a rename across many callers. Each has hidden tests and a reference solution."
+}

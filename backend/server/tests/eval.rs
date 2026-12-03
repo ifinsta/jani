@@ -311,3 +311,76 @@ fn repeats_measure_variation_and_a_used_output_directory_is_refused() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+fn stress() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/stress")
+}
+
+#[test]
+fn the_shipped_stress_suite_is_sound_without_any_model() {
+    let output = eval(&["validate", stress().to_str().unwrap()], None);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report.as_array().unwrap().len(), 4);
+}
+
+/// The large file cannot be sent back whole. Searching, reading one page and
+/// editing it is enough to solve the case.
+#[test]
+fn the_large_file_case_is_solvable_by_search_a_paged_read_and_an_edit() {
+    let suite = temp("suite");
+    copy(
+        &stress().join("large-file-tail"),
+        &suite.join("large-file-tail"),
+    );
+    let rules = std::fs::read_to_string(suite.join("large-file-tail/repo/rules.py")).unwrap();
+    let last = rules.lines().count();
+    let model = start(vec![
+        support::provider::tool(
+            0,
+            "search",
+            serde_json::json!({"pattern": "def invoice_total"}),
+        ),
+        support::provider::tool(
+            1,
+            "read",
+            serde_json::json!({"path": "rules.py", "offset": last - 6}),
+        ),
+        support::provider::tool(
+            2,
+            "edit",
+            serde_json::json!({"path": "rules.py", "old_text": "for a in amounts[1:])", "new_text": "for a in amounts)"}),
+        ),
+        say("Fixed invoice_total."),
+    ]);
+    let out = temp("out-stress").join("r");
+    let output = eval(
+        &[
+            "run",
+            suite.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--repair-rounds",
+            "1",
+        ],
+        Some(&model.base),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results = results(&out);
+    assert_eq!(
+        run_of(&results, "large-file-tail")["solved"],
+        true,
+        "{results}"
+    );
+    let first_read = model.requests.lock().unwrap()[1].to_string();
+    assert!(first_read.contains("invoice_total"));
+}

@@ -1,0 +1,16 @@
+{
+  "prompt": "Every window_NN function in the windows package returns one item fewer than its documentation promises. Fix all of them.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "windows"
+  ],
+  "tags": [
+    "bugfix",
+    "long-task"
+  ]
+}

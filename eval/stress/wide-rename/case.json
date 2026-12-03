@@ -1,0 +1,18 @@
+{
+  "prompt": "Rename money.fmt to money.format_cents and update every caller. Do not keep the old name around.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "money.py",
+    "reports"
+  ],
+  "tags": [
+    "refactor",
+    "multi-file",
+    "search"
+  ]
+}
