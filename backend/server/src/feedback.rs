@@ -50,7 +50,8 @@ pub fn record(state_dir: &Path, feedback: &Feedback<'_>) -> JResult<()> {
     });
     std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    // Read access as well: Windows refuses to lock a handle that may only append.
+    options.create(true).read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
