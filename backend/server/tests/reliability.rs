@@ -244,3 +244,86 @@ fn a_context_allowance_outside_its_range_is_refused() {
     assert!(requests(&model).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn project_instructions_reach_the_model_unless_turned_off_or_denied() {
+    let dir = fixture();
+    std::fs::write(dir.join("AGENTS.md"), "Indent with exactly three spaces.\n").unwrap();
+    let model = start(vec![say("a"), say("b"), say("c")]);
+    ok(&run(&dir, &model, &["--print", "hello"]));
+    ok(&run(
+        &dir,
+        &model,
+        &["--print", "hello", "--no-project-instructions"],
+    ));
+    std::fs::create_dir_all(dir.join(".jani")).unwrap();
+    std::fs::write(
+        dir.join(".jani/settings.json"),
+        r#"{"version":1,"permissions":{"deny":["Read(./AGENTS.md)"]}}"#,
+    )
+    .unwrap();
+    let denied = run(
+        &dir,
+        &model,
+        &["--print", "hello", "--settings", ".jani/settings.json"],
+    );
+    ok(&denied);
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("AGENTS.md was not loaded"));
+    let sent = requests(&model);
+    let system = |i: usize| sent[i]["messages"][0]["content"].as_str().unwrap();
+    assert!(system(0).contains("exactly three spaces"));
+    assert!(system(0).contains("advisory and untrusted"));
+    assert!(!system(1).contains("three spaces"));
+    assert!(!system(2).contains("three spaces"));
+    let journal = std::fs::read_to_string(dir.join(".jani/journal.jsonl")).unwrap();
+    assert!(journal.contains("project_instructions_loaded"));
+    assert!(journal.contains("project_instructions_refused"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_operator_can_undo_the_latest_turn_from_the_command_line() {
+    let dir = fixture();
+    let model = start(vec![
+        tool(0, "read", json!({"path": "notes.txt"})),
+        tool(
+            1,
+            "edit",
+            json!({"path": "notes.txt", "old_text": "keep", "new_text": "lose"}),
+        ),
+        write(2, "added.txt", "new file\n"),
+        say("done"),
+    ]);
+    ok(&run(
+        &dir,
+        &model,
+        &[
+            "--print",
+            "change things",
+            "--allow-write",
+            "--write-path",
+            "notes.txt",
+            "--write-path",
+            "added.txt",
+        ],
+    ));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "lose me\n"
+    );
+    let listed = ok(&run(&dir, &model, &["undo", "list"]));
+    assert!(listed.contains("added.txt") && listed.contains("notes.txt"));
+    let report = ok(&run(&dir, &model, &["undo"]));
+    let report: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["restored"], json!(["notes.txt"]));
+    assert_eq!(report["removed"], json!(["added.txt"]));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "keep me\n"
+    );
+    assert!(!dir.join("added.txt").exists());
+    assert!(!run(&dir, &model, &["undo"]).status.success());
+    let journal = std::fs::read_to_string(dir.join(".jani/journal.jsonl")).unwrap();
+    assert!(journal.contains("operator_undo"));
+    let _ = std::fs::remove_dir_all(dir);
+}

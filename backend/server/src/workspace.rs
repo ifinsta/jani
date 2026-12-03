@@ -468,6 +468,36 @@ impl<'a> Workspace<'a> {
         Ok(Some(sha256_hex(&self.read_bytes(name, MAX_READ_BYTES)?)))
     }
 
+    /// What is at `name` now: `None` when there is no file there.
+    pub fn current(&self, name: &str) -> JResult<Option<Vec<u8>>> {
+        let target = self.target(name, false)?;
+        if !target.exists() {
+            return Ok(None);
+        }
+        self.read_bytes(name, MAX_READ_BYTES).map(Some)
+    }
+
+    /// Everything `write` would refuse, without writing.
+    pub fn check_write(&self, name: &str, length: usize) -> JResult<()> {
+        if length as u64 > MAX_WRITE_BYTES {
+            return Err("write exceeds 180 KB limit; change large files with edit".into());
+        }
+        self.writable(name).map(|_| ())
+    }
+
+    /// The operator putting a file back (undo). It needs no write grant, but the
+    /// same paths stay off limits, and the file must still be `expected`.
+    pub fn restore(&self, name: &str, expected: Option<&str>, bytes: Option<&[u8]>) -> JResult<()> {
+        let target = self.target(name, false)?;
+        if self.digest(name)?.as_deref() != expected {
+            return Err(format!("{name} changed while it was being restored"));
+        }
+        match bytes {
+            Some(bytes) => replace_file(&target, bytes),
+            None => fs::remove_file(&target).map_err(|e| e.to_string()),
+        }
+    }
+
     fn writable(&self, name: &str) -> JResult<PathBuf> {
         if !self.cfg.writes_enabled() {
             return Err(crate::config::Config::WRITE_DISABLED_MESSAGE.into());

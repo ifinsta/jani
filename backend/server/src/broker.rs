@@ -81,6 +81,53 @@ async fn await_slot(
     }
 }
 
+/// The rules that govern `read`, applied to one file, for callers that show
+/// file contents without a `read` call.
+pub(crate) fn read_permitted(
+    cfg: &Config,
+    policy: &PolicyEngine,
+    identity: &VerifiedIdentity,
+    contract: Option<&crate::types::WorkContract>,
+    task_id: &str,
+    path: &str,
+) -> bool {
+    let resource = format!("repo:{path}");
+    if let Some(rules) = cfg.permissions.as_ref() {
+        let request = PermissionRequest::Read {
+            path,
+            directory: false,
+        };
+        if matches!(
+            rules.check(Some(&request), Effect::Read),
+            PermissionVerdict::Deny { .. } | PermissionVerdict::Ask { .. }
+        ) {
+            return false;
+        }
+    }
+    if !contract_allows_action(contract, action::REPO_READ, &resource) {
+        return false;
+    }
+    if policy.effective.bundle.is_none() {
+        return true;
+    }
+    let request = ActionRequest {
+        task_id: task_id.into(),
+        invocation_id: "read-check".into(),
+        tenant_id: identity.tenant.clone(),
+        principal_id: identity.principal.clone(),
+        action: action::REPO_READ.into(),
+        resource,
+        effect: Effect::Read,
+        risk: RiskTier::R0,
+        arguments_digest: String::new(),
+        idempotency_key: None,
+    };
+    policy
+        .evaluate_with_identity(cfg, Some(identity), &request)
+        .decision
+        == Decision::Permit
+}
+
 pub struct Broker<'a> {
     pub cfg: &'a Config,
     pub policy: &'a PolicyEngine,
@@ -1781,41 +1828,36 @@ impl<'a> Broker<'a> {
 
     /// Whether the rules that govern `read` would let this file be read.
     fn readable(&self, path: &str) -> bool {
-        let resource = format!("repo:{path}");
-        if let Some(policy) = self.cfg.permissions.as_ref() {
-            let request = PermissionRequest::Read {
+        read_permitted(
+            self.cfg,
+            self.policy,
+            self.identity,
+            self.contract,
+            &self.task_id,
+            path,
+        )
+    }
+
+    /// Keep the current file so the operator can undo this change.
+    fn keep_for_undo(
+        &self,
+        workspace: &Workspace<'_>,
+        path: &str,
+        after: &[u8],
+    ) -> Result<(), String> {
+        let before = workspace.current(path)?;
+        crate::undo::record(
+            self.cfg,
+            &crate::undo::Change {
+                tenant: &self.identity.tenant,
+                task: &self.task_id,
+                run: &self.run_id,
                 path,
-                directory: false,
-            };
-            if matches!(
-                policy.check(Some(&request), Effect::Read),
-                PermissionVerdict::Deny { .. } | PermissionVerdict::Ask { .. }
-            ) {
-                return false;
-            }
-        }
-        if !contract_allows_action(self.contract, action::REPO_READ, &resource) {
-            return false;
-        }
-        if self.policy.effective.bundle.is_none() {
-            return true;
-        }
-        let request = ActionRequest {
-            task_id: self.task_id.clone(),
-            invocation_id: "read-check".into(),
-            tenant_id: self.identity.tenant.clone(),
-            principal_id: self.identity.principal.clone(),
-            action: action::REPO_READ.into(),
-            resource,
-            effect: Effect::Read,
-            risk: RiskTier::R0,
-            arguments_digest: String::new(),
-            idempotency_key: None,
-        };
-        self.policy
-            .evaluate_with_identity(self.cfg, Some(self.identity), &request)
-            .decision
-            == Decision::Permit
+                before: before.as_deref(),
+                after,
+            },
+        )
+        .map_err(|error| format!("not changed, because it could not be made undoable: {error}"))
     }
 
     fn proposed_change(
@@ -1952,6 +1994,8 @@ impl<'a> Broker<'a> {
                 let path = canonical_path(get_str(args, "path")?)?;
                 let content = get_str(args, "content")?;
                 self.check_replace(&path)?;
+                workspace.check_write(&path, content.len())?;
+                self.keep_for_undo(&workspace, &path, content.as_bytes())?;
                 let result = workspace.write(&path, content)?;
                 if let Some(seen) = self.seen.as_deref_mut() {
                     seen.authored(&path, &sha256_hex(content.as_bytes()));
@@ -1962,6 +2006,8 @@ impl<'a> Broker<'a> {
                 let path = canonical_path(get_str(args, "path")?)?;
                 let (old, new, all) = edit_args(args)?;
                 let plan = workspace.plan_edit(&path, old, new, all)?;
+                workspace.check_write(&path, 0)?;
+                self.keep_for_undo(&workspace, &path, plan.after.as_bytes())?;
                 workspace.apply_edit(&path, &plan)?;
                 if let Some(seen) = self.seen.as_deref_mut() {
                     if seen.knows(&path, &sha256_hex(plan.before.as_bytes())) {

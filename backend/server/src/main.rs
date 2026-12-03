@@ -19,6 +19,7 @@ mod gateway;
 mod goal;
 mod http;
 mod insight;
+mod instructions;
 mod lab;
 mod mcp;
 mod mcp_certification;
@@ -45,6 +46,7 @@ mod seen;
 mod skills;
 mod tui;
 mod ui;
+mod undo;
 mod update;
 mod work;
 mod workspace;
@@ -209,6 +211,7 @@ fn run() -> JResult<()> {
         "deliver" => deliver::command(&cfg, &catalog),
         "eval" => eval::command(&cfg, &catalog),
         "memory" => memory_command(&cfg),
+        "undo" => undo_command(&cfg),
         "work" => work::command(&cfg, &catalog),
         "audit" => audit_command(&cfg),
         "inspect" => inspect_command(&cfg),
@@ -361,6 +364,20 @@ fn doctor(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             .unwrap_or_else(|| "none (CLI grants and policy only)".into())
     );
     println!("Writes: {}; commands: {}", cfg.allow_write, cfg.allow_exec);
+    println!(
+        "Project instructions: {}",
+        match instructions::load(&cfg.root, &|_| true) {
+            _ if !cfg.project_instructions => "off (--no-project-instructions)".to_string(),
+            instructions::Found::Nothing => "none".to_string(),
+            instructions::Found::Loaded(found) => format!(
+                "{} ({} bytes{})",
+                found.file,
+                found.text.len(),
+                if found.truncated { ", cut off" } else { "" }
+            ),
+            instructions::Found::Refused { file, why } => format!("{file} not loaded: {why}"),
+        }
+    );
     println!(
         "Write scope: {}",
         if cfg.write_paths.is_empty() {
@@ -724,6 +741,46 @@ fn exec_command(cfg: &Config) -> JResult<()> {
             }))
         }
         Some(other) => Err(format!("unknown exec subcommand '{other}'")),
+    }
+}
+
+/// `jani undo [list] [--task ID] [--run ID]`
+fn undo_command(cfg: &Config) -> JResult<()> {
+    let identity = identity::load(cfg)?;
+    let task = cfg
+        .task_id
+        .clone()
+        .or_else(|| undo::latest_task(cfg, &identity.tenant))
+        .ok_or("nothing to undo in this worktree")?;
+    match cfg.sub.as_deref() {
+        Some("list") => print_json(&serde_json::json!({
+            "taskId": task,
+            "turns": undo::turns(cfg, &identity.tenant, &task),
+        })),
+        None => {
+            let mut journal =
+                journal::Journal::open_with_anchor(&cfg.state_dir, cfg.audit_anchor.as_deref())?;
+            let report = undo::undo(cfg, &identity.tenant, &task, cfg.run_id.as_deref())?;
+            let body = report.to_json();
+            journal.record(journal::EventInput {
+                tenant_id: &identity.tenant,
+                task_id: &task,
+                run_id: &report.run,
+                invocation_id: "runtime",
+                actor_id: &identity.principal,
+                worker_id: &identity.principal,
+                action: tools::action::AGENT_UNDO,
+                resource_digest: &types::sha256_hex(body.to_string().as_bytes()),
+                decision: journal::decision::ALLOWED,
+                reason_code: journal::reason::OPERATOR_UNDO,
+                policy_revision: journal::RUNTIME_REVISION,
+                approval_id: None,
+                sandbox_receipt_id: None,
+                data_classification: types::Classification::Internal,
+            })?;
+            print_json(&body)
+        }
+        Some(other) => Err(format!("unknown undo subcommand '{other}'")),
     }
 }
 

@@ -190,6 +190,8 @@ pub struct Config {
     pub bypass_flag: bool,
     pub max_steps: usize,
     pub context_tokens: usize,
+    /// Whether `AGENTS.md` is shown to the model.
+    pub project_instructions: bool,
     pub root: PathBuf,
     pub allow_write: bool,
     pub allow_exec: bool,
@@ -334,6 +336,7 @@ USAGE:
   jani deliver "TASK" [--accept CMD]... [OPTIONS]
   jani work add "TASK" [--accept CMD]... | list | show ID | run [--once|--watch] | answer ID TEXT | cancel ID | retry ID
   jani memory list|add TOPIC NOTE|forget ID [OPTIONS]
+  jani undo [list] [--task ID] [--run ID] [OPTIONS]
   jani eval run|validate SUITE_DIR [--repeat N] [--out DIR] [OPTIONS]
   jani eval compare A_RESULTS.json B_RESULTS.json
   jani repl [OPTIONS]
@@ -428,6 +431,8 @@ OPTIONS:
   --settings FILE         Settings JSON (default {state_dir}/{settings_file}, then ~/{state_dir}/{settings_file}; {e_settings})
   --model-profile NAME    Model profile from settings (default top-level model)
   --repo PATH             Assigned Git worktree; defaults to current directory
+  --no-project-instructions
+                          Do not show AGENTS.md (or CLAUDE.md) to the model
   --context-tokens N      Conversation kept before older tool output is cleared,
                           8000..2000000 (default 65536; JANI_CONTEXT_TOKENS)
   --max-steps N           Maximum model turns (default {max_steps}, ceiling {max_steps_ceiling})
@@ -670,6 +675,7 @@ impl Config {
             bypass_flag: false,
             max_steps: defaults::MAX_STEPS,
             context_tokens: defaults::CONTEXT_TOKENS,
+            project_instructions: true,
             root: root.clone(),
             allow_write: false,
             allow_exec: false,
@@ -1190,7 +1196,7 @@ impl Config {
                 "sandbox" | "plugins" | "policy" | "audit" | "recovery" | "approvals"
                 | "budget" | "identity" | "contract" | "agent" | "alerts" | "wake" | "mirror"
                 | "mcp" | "native" | "lab" | "update" | "ui" | "exec" | "eval" | "memory"
-                | "work" | "resume" | "verify" | "dispatch" => {
+                | "undo" | "work" | "resume" | "verify" | "dispatch" => {
                     cfg.command = a.into();
                     command_seen = true;
                     if let Some(next) = args.get(i + 1) {
@@ -1377,6 +1383,7 @@ impl Config {
                     cfg.repair_rounds_explicit = true;
                 }
                 "--branch" => cfg.branch = Some(take_value(args, &mut i, a)?),
+                "--no-project-instructions" => cfg.project_instructions = false,
                 "--no-worktree" => cfg.no_worktree = true,
                 "--no-commit" => cfg.no_commit = true,
                 "--push" => cfg.push_remote = Some(take_value(args, &mut i, a)?),

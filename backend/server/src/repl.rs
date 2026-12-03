@@ -25,7 +25,7 @@ pub(crate) struct Command {
     pub aliases: &'static [&'static str],
 }
 
-pub(crate) static COMMANDS: [Command; 13] = [
+pub(crate) static COMMANDS: [Command; 14] = [
     Command {
         name: "help",
         usage: "",
@@ -94,6 +94,13 @@ pub(crate) static COMMANDS: [Command; 13] = [
         usage: "ID",
         summary: "Attach an approval a verified approver already decided",
         requires_argument: true,
+        aliases: &[],
+    },
+    Command {
+        name: "undo",
+        usage: "[RUN_ID]",
+        summary: "Put back the files the latest turn changed",
+        requires_argument: false,
         aliases: &[],
     },
     Command {
@@ -289,6 +296,9 @@ pub(crate) fn execute_command(
         }
         "plugin" => agent.plugin_command(argument)?,
         "skills" => catalog.listing(),
+        "undo" => agent
+            .undo((!argument.is_empty()).then_some(argument))?
+            .summary(),
         "budget" => write_json(&agent.budget()?)?,
         "inspect" => {
             let run_id = if argument.is_empty() {
