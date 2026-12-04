@@ -93,6 +93,55 @@ const FAMILIES: &[Family] = &[
                 false,
                 false,
             ),
+            op(
+                "dense",
+                "INDEX.json QUERY.json [LIMIT]",
+                2,
+                3,
+                Some(0),
+                false,
+                false,
+            )
+            .repository_file(),
+            op(
+                "semantic",
+                "QUERY [LIMIT] [CURSOR]",
+                1,
+                3,
+                None,
+                false,
+                false,
+            ),
+            op(
+                "scip-symbol",
+                "INDEX.scip SOURCE_PATH LINE COLUMN [SNAPSHOT.json]",
+                4,
+                5,
+                Some(0),
+                false,
+                false,
+            )
+            .repository_file(),
+            op(
+                "scip-graph",
+                "INDEX.scip [SOURCE_PATH|-] [SNAPSHOT.json]",
+                1,
+                3,
+                Some(0),
+                false,
+                false,
+            )
+            .repository_file(),
+            op(
+                "scip-edges",
+                "INDEX.scip [OFFSET] [SNAPSHOT.json]",
+                1,
+                3,
+                Some(0),
+                false,
+                false,
+            )
+            .repository_file(),
             op("syntax", "PATH [IDENTIFIER]", 1, 2, Some(0), false, false).repository_file(),
             op(
                 "cargo-graph",

@@ -1,7 +1,8 @@
-//! Operator-installed, one-shot rust-analyzer client. Invoke via Jani's
-//! existing governed command broker, not via the native read authority.
+//! Operator-installed persistent multi-language client. Use the governed
+//! command broker or explicitly configured trusted local MCP service.
 //! This process is NOT a sandbox. Its caller must supply execution isolation.
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,7 +12,9 @@ use url::Url;
 
 const MAX_FRAME: usize = 1_048_576;
 const MAX_HEADER: usize = 8192;
-const MAX_FRAMES: usize = 512;
+const MAX_FRAMES: usize = 8192;
+const MAX_QUERIES: usize = 24;
+const MAX_SESSION: Duration = Duration::from_secs(150);
 const MAX_RESULTS: usize = 100;
 const MAX_SOURCE: u64 = 262_144;
 const TIMEOUT: Duration = Duration::from_secs(35);
@@ -78,6 +81,7 @@ struct Session {
     deadline: Instant,
     next_id: u64,
     ready_observed: bool,
+    documents: BTreeMap<PathBuf, (String, u32, String)>,
 }
 
 impl Drop for Session {
@@ -88,15 +92,17 @@ impl Drop for Session {
 }
 
 impl Session {
-    fn start(root: &Path) -> Result<Self, String> {
-        let mut child = Command::new("rust-analyzer")
+    fn start(root: &Path, server: Server) -> Result<Self, String> {
+        let (program, argv) = server.command();
+        let mut child = Command::new(program)
+            .args(argv)
             .current_dir(root)
             .env("CARGO_NET_OFFLINE", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("cannot start operator-installed rust-analyzer: {e}"))?;
+            .map_err(|e| format!("cannot start operator-installed {program}: {e}"))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let (tx, input) = mpsc::sync_channel::<Value>(8);
@@ -126,6 +132,7 @@ impl Session {
             deadline: Instant::now() + TIMEOUT,
             next_id: 1,
             ready_observed: false,
+            documents: BTreeMap::new(),
         })
     }
     fn send(&self, value: Value) -> Result<(), String> {
@@ -321,6 +328,117 @@ fn symbols(root: &Path, path: &str, result: &Value) -> (Vec<Value>, bool) {
     (out, incomplete)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Server {
+    Rust,
+    Python,
+    TypeScript,
+}
+impl Server {
+    fn select(path: &Path) -> Result<(Self, &'static str), String> {
+        Ok(match path.extension().and_then(|x| x.to_str()) {
+            Some("rs") => (Self::Rust, "rust"),
+            Some("py" | "pyi") => (Self::Python, "python"),
+            Some("ts") => (Self::TypeScript, "typescript"),
+            Some("tsx") => (Self::TypeScript, "typescriptreact"),
+            Some("js" | "mjs" | "cjs") => (Self::TypeScript, "javascript"),
+            Some("jsx") => (Self::TypeScript, "javascriptreact"),
+            _ => return Err("no configured language server for source extension".into()),
+        })
+    }
+    fn command(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::Rust => ("rust-analyzer", &[]),
+            Self::Python => ("pyright-langserver", &["--stdio"]),
+            Self::TypeScript => ("typescript-language-server", &["--stdio"]),
+        }
+    }
+    fn options(self) -> Value {
+        match self {
+            Self::Rust => json!({"cargo":{"buildScripts":{"enable":false},"autoreload":false},
+                "procMacro":{"enable":false},"checkOnSave":false}),
+            Self::Python => json!({}),
+            Self::TypeScript => json!({"disableAutomaticTypingAcquisition":true}),
+        }
+    }
+}
+impl Session {
+    fn initialize(&mut self, root: &Path, server: Server) -> Result<(), String> {
+        let uri = Url::from_directory_path(root).map_err(|_| "invalid root URI")?;
+        let init = self.request(
+            "initialize",
+            json!({"processId":std::process::id(),
+            "rootUri":uri.as_str(),"workspaceFolders":[{"uri":uri.as_str(),"name":"workspace"}],
+            "capabilities":{"general":{"positionEncodings":["utf-16"]},
+                "textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}},
+                "experimental":{"serverStatusNotification":true}},
+            "initializationOptions":server.options()}),
+        )?;
+        if init
+            .pointer("/capabilities/positionEncoding")
+            .and_then(Value::as_str)
+            .is_some_and(|encoding| encoding != "utf-16")
+        {
+            return Err("language server did not negotiate UTF-16 positions".into());
+        }
+        self.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
+    }
+    fn document(&mut self, path: &Path, language: &str, text: &str) -> Result<(), String> {
+        let uri = Url::from_file_path(path).map_err(|_| "invalid file URI")?;
+        let hash = jani_native::digest(text.as_bytes());
+        let version = match self.documents.get(path) {
+            Some((old, _, _)) if old == &hash => return Ok(()),
+            Some((_, version, _)) => {
+                let version = version.checked_add(1).ok_or("document version overflow")?;
+                self.send(
+                    json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+                    "textDocument":{"uri":uri.as_str(),"version":version},
+                    "contentChanges":[{"text":text}]}}),
+                )?;
+                version
+            }
+            None => {
+                if self.documents.len() >= 64 {
+                    return Err("open document limit".into());
+                }
+                self.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+                    "textDocument":{"uri":uri.as_str(),"languageId":language,"version":1,"text":text}}}))?;
+                1
+            }
+        };
+        self.documents
+            .insert(path.to_owned(), (hash, version, language.to_owned()));
+        Ok(())
+    }
+    fn refresh_documents(&mut self, root: &Path) -> Result<(), String> {
+        let opened: Vec<_> = self
+            .documents
+            .iter()
+            .map(|(path, (_, _, language))| (path.clone(), language.clone()))
+            .collect();
+        for (path, language) in opened {
+            if Instant::now() >= self.deadline {
+                return Err("LSP refresh deadline exceeded".into());
+            }
+            let uri = Url::from_file_path(&path).map_err(|_| "invalid document URI")?;
+            if uri_path(root, uri.as_str()).is_none() {
+                self.send(json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri.as_str()}}}))?;
+                self.documents.remove(&path);
+                continue;
+            }
+            let bytes = read_document(&path)?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| "LSP source is not UTF-8")?;
+            self.document(&path, &language, text)?;
+        }
+        Ok(())
+    }
+    fn shutdown(&mut self) {
+        self.deadline = self.deadline.min(Instant::now() + Duration::from_secs(2));
+        let _ = self.request("shutdown", Value::Null);
+        let _ = self.send(json!({"jsonrpc":"2.0","method":"exit"}));
+    }
+}
+
 fn read_document(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -337,7 +455,7 @@ fn read_document(path: &Path) -> Result<Vec<u8>, String> {
 // rust-analyzer can initially treat a module opened alone as detached.
 // Prime at most the conventional library/binary roots of the nearest Cargo
 // package before opening the requested module. All paths are revalidated.
-fn prime_crate(session: &Session, root: &Path, target: &Path) -> Result<(), String> {
+fn prime_crate(session: &mut Session, root: &Path, target: &Path) -> Result<(), String> {
     for ancestor in target.parent().into_iter().flat_map(Path::ancestors) {
         let Ok(relative) = ancestor.strip_prefix(root) else {
             break;
@@ -366,121 +484,321 @@ fn prime_crate(session: &Session, root: &Path, target: &Path) -> Result<(), Stri
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 continue;
             };
-            session.send(
-                json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
-                "textDocument":{"uri":uri.as_str(),"languageId":"rust","version":1,"text":text}}}),
-            )?;
+            session.document(&candidate, "rust", text)?;
         }
         break;
     }
     Ok(())
 }
 
+struct Manager {
+    root: PathBuf,
+    sessions: BTreeMap<Server, Session>,
+    starts: usize,
+    deadline: Instant,
+}
+impl Manager {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            sessions: BTreeMap::new(),
+            starts: 0,
+            deadline: Instant::now() + MAX_SESSION,
+        }
+    }
+    fn query(&mut self, args: &[String]) -> Result<Value, String> {
+        let method = args
+            .first()
+            .map(String::as_str)
+            .ok_or("missing LSP method")?;
+        let rpc = match method {
+            "symbols" => "textDocument/documentSymbol",
+            "definition" => "textDocument/definition",
+            "references" => "textDocument/references",
+            "type-definition" => "textDocument/typeDefinition",
+            "implementation" => "textDocument/implementation",
+            _ => return Err("unsupported LSP method".into()),
+        };
+        if args.len() != if method == "symbols" { 2 } else { 4 } {
+            return Err("invalid LSP argument count".into());
+        }
+        if Instant::now() >= self.deadline {
+            return Err("LSP manager deadline exceeded".into());
+        }
+        let path = checked_file(&self.root, &args[1])?;
+        let (server, language) = Server::select(&path)?;
+        let bytes = read_document(&path)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "LSP source is not UTF-8")?;
+        let uri = Url::from_file_path(&path).map_err(|_| "invalid file URI")?;
+        let mut params = json!({"textDocument":{"uri":uri.as_str()}});
+        if method != "symbols" {
+            let line: usize = args[2].parse().map_err(|_| "invalid zero-based line")?;
+            let character: usize = args[3]
+                .parse()
+                .map_err(|_| "invalid zero-based UTF-16 character")?;
+            let source_line = text.split('\n').nth(line).ok_or("line outside document")?;
+            let mut utf16 = 0usize;
+            let mut boundary = character == 0;
+            for ch in source_line.trim_end_matches('\r').chars() {
+                utf16 += ch.len_utf16();
+                boundary |= character == utf16;
+            }
+            if !boundary {
+                return Err("character outside document or inside UTF-16 surrogate pair".into());
+            }
+            params["position"] = json!({"line":line,"character":character});
+            if method == "references" {
+                params["context"] = json!({"includeDeclaration":true});
+            }
+        }
+        let reused = self.sessions.contains_key(&server);
+        if !reused {
+            let mut session = Session::start(&self.root, server)?;
+            session.deadline = session.deadline.min(self.deadline);
+            session.initialize(&self.root, server)?;
+            self.starts += 1;
+            self.sessions.insert(server, session);
+        }
+        let session = self.sessions.get_mut(&server).ok_or("session absent")?;
+        session.deadline = (Instant::now() + TIMEOUT).min(self.deadline);
+        let result = (|| {
+            if reused {
+                session.refresh_documents(&self.root)?;
+            }
+            if server == Server::Rust {
+                prime_crate(session, &self.root, &path)?;
+            }
+            session.document(&path, language, text)?;
+            let mut result = Value::Null;
+            for _ in 0..10 {
+                match session.request(rpc, params.clone()) {
+                    Ok(value) => result = value,
+                    Err(error) if error.contains("-32801") || error.contains("-32800") => {}
+                    Err(error) => return Err(error),
+                }
+                if !result.is_null() && !result.as_array().is_some_and(Vec::is_empty) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let (observations, filtered) = if method == "symbols" {
+                symbols(&self.root, &args[1], &result)
+            } else {
+                locations(&self.root, &result)
+            };
+            Ok(
+                json!({"server":server.command().0,"method":rpc,"source":args[1],
+                "sourceSha256":jani_native::digest(&bytes),"positionEncoding":"utf-16",
+                "observations":observations,"serverReadyObserved":session.ready_observed,
+                "filteredOrTruncated":filtered,"sessionReused":reused,"complete":false,
+                "requiresVerification":true}),
+            )
+        })();
+        if result.is_err() {
+            self.sessions.remove(&server);
+        }
+        result
+    }
+    fn shutdown(&mut self) {
+        for session in self.sessions.values_mut() {
+            session.shutdown();
+        }
+        self.sessions.clear();
+    }
+}
 fn run() -> Result<Value, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let method = args.first().map(String::as_str).ok_or(
-        "usage: jani-lsp symbols PATH | definition|references|type-definition PATH LINE CHARACTER",
-    )?;
-    let rpc = match method {
-        "symbols" => "textDocument/documentSymbol",
-        "definition" => "textDocument/definition",
-        "references" => "textDocument/references",
-        "type-definition" => "textDocument/typeDefinition",
-        _ => return Err("unsupported LSP method".into()),
+    let root = std::env::current_dir()
+        .map_err(|e| e.to_string())?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let mut manager = Manager::new(root);
+    let result = if args.first().is_some_and(|x| x == "batch") {
+        if args.len() != 2 || args[1].len() > 65536 {
+            return Err("usage: jani-lsp batch JSON_ARRAY".into());
+        }
+        let queries: Vec<Vec<String>> =
+            serde_json::from_str(&args[1]).map_err(|_| "invalid batch request")?;
+        if queries.is_empty()
+            || queries.len() > MAX_QUERIES
+            || queries.iter().flatten().any(|arg| arg.len() > 1024)
+        {
+            return Err("LSP batch limits exceeded".into());
+        }
+        let results = queries
+            .iter()
+            .map(|query| match manager.query(query) {
+                Ok(data) => json!({"status":"ok","data":data}),
+                Err(error) => json!({"status":"error","error":error}),
+            })
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"results":results,"queries":queries.len(),"serverStarts":manager.starts,
+            "lifetime":"single_authorized_command","complete":false}),
+        )
+    } else {
+        manager.query(&args)
     };
-    if args.len() != if method == "symbols" { 2 } else { 4 } {
-        return Err("invalid LSP argument count".into());
+    manager.shutdown();
+    result
+}
+
+// MCP's newline-delimited JSON transport is separate from LSP framing.
+// The local MCP executable is operator-configured, not auto-registered.
+fn mcp_service() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args != ["mcp", "--trusted-workspace"] {
+        return Err("MCP service requires explicit --trusted-workspace operator consent".into());
     }
     let root = std::env::current_dir()
         .map_err(|e| e.to_string())?
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    let path = checked_file(&root, &args[1])?;
-    if path.extension().and_then(|x| x.to_str()) != Some("rs") {
-        return Err("initial LSP adapter supports Rust only".into());
-    }
-    let bytes = read_document(&path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| "LSP source is not UTF-8")?;
-    let root_uri = Url::from_directory_path(&root).map_err(|_| "invalid root URI")?;
-    let uri = Url::from_file_path(&path).map_err(|_| "invalid file URI")?;
-    let mut params = json!({"textDocument":{"uri":uri.as_str()}});
-    if method != "symbols" {
-        let line: usize = args[2].parse().map_err(|_| "invalid zero-based line")?;
-        let character: usize = args[3]
-            .parse()
-            .map_err(|_| "invalid zero-based UTF-16 character")?;
-        let source_line = text.split('\n').nth(line).ok_or("line outside document")?;
-        let mut utf16 = 0usize;
-        let mut boundary = character == 0;
-        for ch in source_line.trim_end_matches('\r').chars() {
-            utf16 += ch.len_utf16();
-            boundary |= character == utf16;
-        }
-        if !boundary {
-            return Err("character outside document or inside UTF-16 surrogate pair".into());
-        }
-        params["position"] = json!({"line":line,"character":character});
-        if method == "references" {
-            params["context"] = json!({"includeDeclaration":true});
-        }
-    }
-    let mut session = Session::start(&root)?;
-    let initialized = session.request(
-        "initialize",
-        json!({
-            "processId":std::process::id(),"rootUri":root_uri.as_str(),
-            "workspaceFolders":[{"uri":root_uri.as_str(),"name":"workspace"}],
-            "capabilities":{"general":{"positionEncodings":["utf-16"]},
-                "textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}},
-                "experimental":{"serverStatusNotification":true}},
-            "initializationOptions":{"cargo":{"buildScripts":{"enable":false},"autoreload":false},
-                "procMacro":{"enable":false},"checkOnSave":false}
-        }),
-    )?;
-    if initialized
-        .pointer("/capabilities/positionEncoding")
-        .and_then(Value::as_str)
-        .is_some_and(|encoding| encoding != "utf-16")
-    {
-        return Err("language server did not negotiate UTF-16 positions".into());
-    }
-    session.send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))?;
-    prime_crate(&session, &root, &path)?;
-    session.send(
-        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
-        "uri":uri.as_str(),"languageId":"rust","version":1,"text":text}}}),
-    )?;
-    let mut result = Value::Null;
-    for _ in 0..10 {
-        match session.request(rpc, params.clone()) {
-            Ok(value) => {
-                result = value;
+    let mut manager = Manager::new(root);
+    manager.deadline = Instant::now() + Duration::from_secs(1800);
+    let (tx, rx) = mpsc::sync_channel::<Result<Value, String>>(4);
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut reader = stdin.lock();
+        loop {
+            let mut line = Vec::new();
+            let result = reader.by_ref().take(65_537).read_until(b'\n', &mut line);
+            let message = match result {
+                Ok(0) => break,
+                Ok(_) if line.len() <= 65_536 && line.ends_with(b"\n") => {
+                    serde_json::from_slice(&line).map_err(|_| "malformed MCP JSON".into())
+                }
+                _ => Err("MCP message too large or incomplete".into()),
+            };
+            let failed = message.is_err();
+            if tx.send(message).is_err() || failed {
+                break;
             }
-            Err(error) if error.contains("-32801") || error.contains("-32800") => {}
-            Err(error) => return Err(error),
         }
-        if !result.is_null() && !result.as_array().is_some_and(Vec::is_empty) {
+    });
+    let mut stdout = std::io::stdout().lock();
+    let mut initialized = false;
+    let mut calls = 0usize;
+    while let Some(remaining) = manager.deadline.checked_duration_since(Instant::now()) {
+        let request = match rx.recv_timeout(remaining.min(Duration::from_secs(300))) {
+            Ok(Ok(request)) => request,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => break,
+        };
+        let Some(id) = request.get("id").cloned() else {
+            continue;
+        };
+        let method = request["method"].as_str().unwrap_or("");
+        let result: Result<Value, String> = match method {
+            "initialize" if !initialized => {
+                initialized = true;
+                Ok(
+                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},
+                    "serverInfo":{"name":"jani-lsp","version":env!("CARGO_PKG_VERSION")}}),
+                )
+            }
+            "ping" if initialized => Ok(json!({})),
+            "tools/list" if initialized => Ok(json!({"tools":[
+                {"name":"query","description":"Resolve symbols, definitions, references, type definitions or implementations using persistent Rust, Python or TypeScript language servers in the operator-trusted workspace. LINE and CHARACTER are zero-based UTF-16 positions.",
+                 "inputSchema":{"type":"object","additionalProperties":false,"required":["method","path"],
+                   "properties":{"method":{"type":"string","enum":["symbols","definition","references","type-definition","implementation"]},
+                   "path":{"type":"string","maxLength":1024},"line":{"type":"integer","minimum":0},
+                   "character":{"type":"integer","minimum":0}}},
+                 "annotations":{"readOnlyHint":true}},
+                {"name":"reset","description":"Close cached language servers; the next query starts a fresh project session. Use after configuration or dependency changes.",
+                 "inputSchema":{"type":"object","additionalProperties":false,"properties":{}}},
+                {"name":"status","description":"Inspect live session count and starts.",
+                 "inputSchema":{"type":"object","additionalProperties":false,"properties":{}},"annotations":{"readOnlyHint":true}}
+            ]})),
+            "tools/call" if initialized => {
+                calls += 1;
+                if calls > 256 {
+                    Err("MCP LSP request limit reached".into())
+                } else {
+                    let name = request["params"]["name"].as_str().unwrap_or("");
+                    let arguments = &request["params"]["arguments"];
+                    let data = match name {
+                        "query" => (|| {
+                            let object = arguments
+                                .as_object()
+                                .ok_or("query arguments must be object")?;
+                            if object.keys().any(|k| {
+                                !matches!(k.as_str(), "method" | "path" | "line" | "character")
+                            }) {
+                                return Err("unknown LSP query argument".into());
+                            }
+                            let method = arguments["method"].as_str().ok_or("method required")?;
+                            let path = arguments["path"]
+                                .as_str()
+                                .filter(|p| p.len() <= 1024)
+                                .ok_or("path required")?;
+                            let mut args = vec![method.to_owned(), path.to_owned()];
+                            if method != "symbols" {
+                                args.push(
+                                    arguments["line"]
+                                        .as_u64()
+                                        .ok_or("line required")?
+                                        .to_string(),
+                                );
+                                args.push(
+                                    arguments["character"]
+                                        .as_u64()
+                                        .ok_or("character required")?
+                                        .to_string(),
+                                );
+                            }
+                            manager.query(&args)
+                        })(),
+                        "reset"
+                            if arguments.is_null()
+                                || arguments.as_object().is_some_and(|o| o.is_empty()) =>
+                        {
+                            manager.shutdown();
+                            Ok(json!({"reset":true}))
+                        }
+                        "status"
+                            if arguments.is_null()
+                                || arguments.as_object().is_some_and(|o| o.is_empty()) =>
+                        {
+                            Ok(
+                                json!({"activeServers":manager.sessions.len(),"serverStarts":manager.starts,"calls":calls}),
+                            )
+                        }
+                        _ => Err("unsupported MCP tool or arguments".into()),
+                    };
+                    let (value, error) = match data {
+                        Ok(value) => (value, false),
+                        Err(error) => (json!({"error":error}), true),
+                    };
+                    Ok(
+                        json!({"content":[{"type":"text","text":value.to_string()}],"isError":error}),
+                    )
+                }
+            }
+            _ => Err("unsupported MCP method or handshake incomplete".into()),
+        };
+        let response = match result {
+            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":error}}),
+        };
+        writeln!(stdout, "{response}").map_err(|e| e.to_string())?;
+        stdout.flush().map_err(|e| e.to_string())?;
+        if calls >= 256 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(500));
     }
-    let (observations, filtered) = if method == "symbols" {
-        symbols(&root, &args[1], &result)
-    } else {
-        locations(&root, &result)
-    };
-    let ready = session.ready_observed;
-    let _ = session.request("shutdown", Value::Null);
-    let _ = session.send(json!({"jsonrpc":"2.0","method":"exit"}));
-    Ok(
-        json!({"server":"rust-analyzer","method":rpc,"source":args[1],
-        "sourceSha256":jani_native::digest(&bytes),"positionEncoding":"utf-16",
-        "observations":observations,"serverReadyObserved":ready,"filteredOrTruncated":filtered,
-        "complete":false,"requiresVerification":true}),
-    )
+    manager.shutdown();
+    Ok(())
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        if let Err(error) = mcp_service() {
+            eprintln!("jani-lsp: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     match run() {
         Ok(result) => println!("{}", result),
         Err(error) => {

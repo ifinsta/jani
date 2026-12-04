@@ -76,9 +76,9 @@ Tree-sitter syntax observation and incremental AST-backed index metadata are
 implemented for the ten grammar variants documented in [native tools](NATIVE_TOOLS.md).
 The scope is deliberately restricted to syntax and heuristic impact candidates.
 An opt-in one-shot Rust LSP client is included for use through the separately
-authorized command path. Persistent and multi-language LSP lifecycle, a full
-compiler graph and independent live-agent qualification remain outstanding;
-Phase 1 is not yet delivered against its full acceptance gate.
+authorized command path. Persistent multi-language LSP, SCIP compiler-indexer graphs and semantic
+retrieval were subsequently implemented; see the qualification increment
+below. Independent live-agent qualification remains outstanding.
 
 The repeatable Linux qualification script is
 [tools/verify_engineering_p1.py](../tools/verify_engineering_p1.py). It uses a
@@ -88,3 +88,25 @@ test exercises the syntax adapter with a scripted model and host acceptance.
 Neither is evidence of autonomous live-model reasoning. The unconfined
 command-broker smoke test is restricted to a disposable qualification
 environment and does not qualify production sandbox isolation.
+
+## Phase 1 — code-intelligence completion increment
+
+The three previously outstanding capability families now have implemented
+and qualified baseline paths:
+
+- Persistent multi-language LSP sessions: Rust, Python, TypeScript/JavaScript;
+  command batches and opt-in local MCP lifecycle with document refresh/reset.
+- Compiler-indexer graph: SCIP definition/reference identities, dependency and
+  reverse transitive graphs, paginated edges, source digest snapshot checks;
+  real Rust, TypeScript and Python indexers; existing Cargo resolver graph.
+- Semantic retrieval: governed local corpus association plus local neural
+  embeddings and native digest-validated dense ranking.
+
+See [Native tools](NATIVE_TOOLS.md) for operator setup, exact commands and
+bounds. Local MCP is deliberately restricted to an operator-trusted
+workspace; it is not a per-file confinement boundary. SCIP coverage depends
+on the indexer and build configuration. Neural inference is an operator
+installed helper with separately provisioned weights. Live-model autonomous
+unfamiliar-repository acceptance, production isolation, broader language
+servers and OS qualification are not inferred from fixture success. Phase 2
+has not begun.

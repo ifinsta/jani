@@ -2380,7 +2380,7 @@ impl<'a> Broker<'a> {
                         "native tool cannot perform user-only or ungoverned operations".into(),
                     );
                 }
-                let data = jani_native::run_governed_cancellable(
+                let data = jani_native::run_with_read_authority(
                     &self.cfg.root,
                     &self.cfg.state_dir,
                     &self.identity.tenant,
@@ -2390,6 +2390,7 @@ impl<'a> Broker<'a> {
                     false,
                     self.cfg.permissions.as_ref(),
                     self.cancelled,
+                    &|path| self.readable(path),
                 )?;
                 Ok((data, None, None))
             }

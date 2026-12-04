@@ -51,7 +51,7 @@ pub fn command(cfg: &Config) -> JResult<Value> {
     if descriptor.scope == jani_native::capability::Scope::RepositoryFile
         || matches!(
             (tool, op),
-            ("workspace", "capabilities") | ("index", "candidates")
+            ("workspace", "capabilities") | ("index", "candidates") | ("index", "semantic")
         )
     {
         let result = crate::plugin_host::native_read(cfg, tool, op, &cfg.positional[1..])?;

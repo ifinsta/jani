@@ -299,3 +299,50 @@ fn syntax_adapter_and_incremental_impact_are_real_cli_paths() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn semantic_retrieval_uses_repo_scope_in_addition_to_native_read() {
+    let root = workspace();
+    fs::write(
+        root.join("src/hello.rs"),
+        "fn login() {} // authenticate identity session",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/account.rs"),
+        "fn authenticate() {} // identity session credentials",
+    )
+    .unwrap();
+    assert!(invoke(&root, "index", &["build"]).0);
+    let (ok, output) = invoke(&root, "index", &["semantic", "login", "5"]);
+    assert!(ok, "{output}");
+    let data: Value = serde_json::from_str(&output).unwrap();
+    let candidate = data["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["path"] == "src/account.rs")
+        .unwrap();
+    assert_eq!(candidate["lexicalScore"], 0.0);
+    assert!(candidate["associationScore"].as_f64().unwrap() > 0.0);
+    let contract = root.join("contract.json");
+    fs::write(&contract,json!({"apiVersion":"jani.dev/v1alpha1","kind":"WorkContract",
+        "metadata":{"taskId":"task-1","tenant":"team-1","principal":"local-operator"},
+        "spec":{"purpose":"SOFTWARE_DEV","capabilities":["native.read","repo.read:repo:src/hello.rs"]}}).to_string()).unwrap();
+    let (ok, output) = invoke(
+        &root,
+        "index",
+        &[
+            "semantic",
+            "login",
+            "5",
+            "--contract",
+            contract.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{output}");
+    let data: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(data["results"].as_array().unwrap().len(), 1);
+    assert_eq!(data["results"][0]["path"], "src/hello.rs");
+    fs::remove_dir_all(root).unwrap();
+}

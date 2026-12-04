@@ -160,27 +160,126 @@ index listing does not load every AST record. It does not discover new unindexed
 A per-file exact identifier query can retrieve locations
 omitted by the broad bounded index.
 
-An opt-in Rust executable, `jani-lsp`, provides bounded, one-shot stdio
-LSP sessions with operator-installed rust-analyzer. Install from the Jani
-source checkout with `cargo install --locked --path backend/native --bin jani-lsp`
-and install the rust-analyzer and rust-src components for the project's toolchain.
-Use the existing governed command broker with explicit operator authorization
-and appropriate sandbox/mount scope; no command allowlist was widened.
-The executable is not itself a sandbox and is not yet included in the default
-Jani release bundle. It must not be treated as an ordinary repo-read action.
+## Phase 1: persistent language-server management
 
-Supported commands are `jani-lsp symbols PATH`, `jani-lsp definition PATH LINE CHARACTER`,
-`jani-lsp references PATH LINE CHARACTER`, and
-`jani-lsp type-definition PATH LINE CHARACTER`. Positions are zero-based LSP
-UTF-16 coordinates. The client bounds frame sizes/count, output locations,
-and session time; primes conventional Cargo crate roots when a module is opened;
-refuses server-requested edits and commands; disables
-rust-analyzer build scripts/proc macros/check-on-save; and excludes
-non-worktree/protected/symlinked result paths. These measures do not replace
-process sandboxing. It terminates the language-server child on exit and
-does not maintain a cross-task cache. Empty results can reflect incomplete
-project initialization, and returned observations never assert completeness.
+Install the operator-owned executable from the Jani source checkout with
+`cargo install --locked --path backend/native --bin jani-lsp`. Install the
+language servers separately on the trusted PATH: rust-analyzer and rust-src,
+pyright-langserver, and typescript-language-server with TypeScript. Rust,
+Python, TypeScript/TSX and JavaScript/JSX are supported. Other Tree-sitter
+languages retain syntax navigation, not compiler LSP resolution.
 
-Persistent/multi-language LSP lifecycle, full compiler-resolved graph
-construction, semantic retrieval, and independent live-agent task
-qualification remain open.
+The original one-shot CLI is compatible. Use `jani-lsp batch JSON_ARRAY` to
+reuse up to three servers within one authorized command, with up to 24 queries.
+Queries are arrays such as `["definition","src/lib.rs","2","14"]`.
+Methods: symbols, definition, references, type-definition, implementation.
+Coordinates are zero-based UTF-16. Sessions refresh opened files by digest
+and send change/close notifications, bound frame sizes, requests and open
+documents, and terminate their children on shutdown. They refuse server
+requests to edit files or execute commands. Results can be incomplete.
+
+For persistence across agent turns, use the existing governed local MCP
+client. The operator must install the binary outside agent-writable source,
+place the configuration outside the worktree and deliberately trust the entire
+workspace for language-server processing. Example:
+
+```json
+{
+  "version": 1,
+  "mcpServers": {
+    "lsp": {
+      "command": "/trusted/bin/jani-lsp",
+      "args": ["mcp", "--trusted-workspace"],
+      "runInWorktree": true,
+      "tools": ["query", "status", "reset"],
+      "readOnly": ["query", "status"],
+      "timeoutSeconds": 60
+    }
+  }
+}
+```
+
+This opt-in MCP service is not automatically enabled. It retains sessions
+across authorized MCP calls, refreshes opened documents, and supports explicit
+reset after dependency/configuration changes. It ends after 30 minutes, five
+minutes idle, 256 tool calls, or disconnect. A new Jani session creates a
+new service. It does not share cached servers between tasks or worktrees.
+Local MCP processes are not an OS sandbox: language servers may read the
+whole workspace or load project configuration. Do not configure this service
+for untrusted repositories or restricted per-file read scopes without external
+confinement. The local MCP route is not an enterprise/signed gateway
+certification. No command allowlist or automatic MCP permission is widened.
+
+## Phase 1: compiler-indexer dependency graph
+
+Use the separately authorized `tools/jani_scip_snapshot.py` helper to
+capture an actual SCIP index with a before/after source digest manifest.
+The operator supplies explicit source and build-configuration paths, and
+trusted installed indexers. Rust uses rust-analyzer SCIP, TypeScript uses
+scip-typescript, and Python uses scip-python (with explicit project name
+and version). For example, from the target Rust workspace:
+
+```sh
+python /trusted/tools/jani_scip_snapshot.py rust --out graph.scip --snapshot graph.json Cargo.toml Cargo.lock src/lib.rs src/pricing.rs
+jani native index scip-graph graph.scip src/pricing.rs graph.json
+jani native index scip-edges graph.scip 0 graph.json
+jani native index scip-symbol graph.scip src/pricing.rs 1 8 graph.json
+```
+
+Graph ingestion uses actual SCIP symbol identity, not text matches. It
+resolves definition/reference sites, document-scoped local identities, file
+dependencies, reverse transitive dependents and reported implementation,
+type-definition and reference relationships. The edge listing is paged
+(100 edges); the symbol query uses the document's SCIP position encoding.
+The existing Cargo package resolver graph remains complementary.
+The native broker independently checks the artifact, snapshot and each
+source document against work-contract, signed policy and settings read
+authority. Source digest mismatch in a supplied snapshot fails closed.
+Without a snapshot the result explicitly does not attest source freshness.
+
+The graph is bounded to 24 MiB of SCIP, 4,096 documents, 400,000 occurrences,
+150,000 file edges, and a cooperative 15-second deadline. It represents the
+authorized indexed source/configuration, not every possible target,
+conditional build, dynamically generated call or runtime behavior. External
+and unavailable definitions are reported as unresolved counts. Indexer
+metadata and digest manifests are untrusted evidence, not signed compiler
+attestations. Explicit snapshots are not a proof that an indexer processed
+every file or every configuration. Indexers may invoke project machinery;
+run them under separately authorized execution containment.
+
+## Phase 1: semantic retrieval
+
+The native `index semantic QUERY [LIMIT] [CURSOR]` engine combines local
+TF-IDF weighting, code-identifier tokenization and corpus association
+(query -> documents -> related terms). It can rank a related file without
+literal query overlap when the corpus provides a semantic bridge. It reads
+only the authorized fresh index page, uses up to 512 records and 64 MiB,
+and returns source hashes and separate lexical/association scores. No source
+bodies or vectors are persisted by this operation. It is corpus-semantic,
+not a pretrained neural embedding model; scores are page-local.
+
+For dense neural retrieval, install `tools/requirements-semantic.txt` in
+an operator-managed Python environment and provide trusted local
+MiniLM-compatible ONNX model.onnx and tokenizer.json files. Model provisioning
+is separate; the helper does not download models or call an API.
+Use explicit source paths and an authorized command:
+
+```sh
+python /trusted/tools/jani_semantic_embed.py --model /trusted/model build --out vectors.json src/auth.py src/billing.py
+python /trusted/tools/jani_semantic_embed.py --model /trusted/model query --out question.json "Where can a user sign in?"
+jani native index dense vectors.json question.json 10
+```
+
+The helper uses CPU ONNX inference, mean pooling and L2 normalization.
+Model and tokenizer hashes identify the embedding space. The native dense
+ranker verifies normalized vectors, encoder identity, authorized paths and
+current source digests, rejects mismatched models and excludes stale files.
+It ranks by maximum chunk cosine similarity. Index artifacts are sensitive
+derived source data and must be governed accordingly. Limits: 128 explicit
+files, eight chunks per file, 256 tokens per chunk, 24 MiB artifact, and
+1..40 results. The helper reports truncated source coverage. This is
+bounded artifact-based retrieval, not an automatically maintained
+repository-wide vector database.
+
+No phase is production-certified by these features; independent live-agent
+benchmarking and broader platform/confinement qualification remain open.

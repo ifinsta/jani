@@ -26,3 +26,6 @@ tree-sitter-c = "0.24"
 tree-sitter-cpp = "0.23"
 tree-sitter-kotlin-ng = "1.1"
 url = "2"
+
+scip = "0.10"
+protobuf = "=3.7.2"

@@ -1,10 +1,13 @@
 //! Standalone native toolkit, deliberately not a second ungated execution runtime.
 pub mod capability;
 mod cargo_graph;
+mod dense;
 mod engineering;
 mod memory;
 mod plans;
 mod repo;
+mod scip_graph;
+mod semantic;
 pub mod state;
 mod syntax;
 
@@ -142,6 +145,7 @@ pub fn run(
         human_approved,
         None,
         None,
+        None,
     )
 }
 
@@ -166,6 +170,7 @@ pub fn run_governed(
         args,
         human_approved,
         read_policy.cloned(),
+        None,
         None,
     )
 }
@@ -193,6 +198,35 @@ pub fn run_governed_cancellable(
         human_approved,
         read_policy.cloned(),
         cancelled,
+        None,
+    )
+}
+
+/// Broker entry point for operations that read several repository paths.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_read_authority(
+    root: &Path,
+    state_dir: &Path,
+    tenant: &str,
+    task: &str,
+    tool: &str,
+    args: &[String],
+    human_approved: bool,
+    read_policy: Option<&jani_core::permissions::Policy>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    permit: &dyn Fn(&str) -> bool,
+) -> Result<Value, String> {
+    run_inner(
+        root,
+        state_dir,
+        tenant,
+        task,
+        tool,
+        args,
+        human_approved,
+        read_policy.cloned(),
+        cancelled,
+        Some(permit),
     )
 }
 
@@ -207,6 +241,7 @@ fn run_inner(
     human_approved: bool,
     read_policy: Option<jani_core::permissions::Policy>,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
+    permit: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Value, String> {
     if !TOOLS.contains(&tool) {
         return Err(format!("unknown native tool: {tool}"));
@@ -236,6 +271,11 @@ fn run_inner(
             "candidates" => {
                 repo::candidates(&s, &rest[0], rest.get(1).map(String::as_str), cancelled)
             }
+            "semantic" => semantic::search(&s, rest, cancelled, permit),
+            "dense" => dense::search(&s, rest, cancelled, permit),
+            "scip-graph" => scip_graph::query(&s, rest, cancelled, permit),
+            "scip-symbol" => scip_graph::symbol(&s, rest, cancelled, permit),
+            "scip-edges" => scip_graph::page(&s, rest, cancelled, permit),
             "cargo-graph" => cargo_graph::import(
                 &s,
                 rest.first()
