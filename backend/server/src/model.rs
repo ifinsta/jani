@@ -1406,7 +1406,7 @@ fn spec_for(tool: Tool) -> (&'static str, Value) {
             },"required":["tool","operation","args"],"additionalProperties":false}),
         ),
         Tool::Ask => (
-            "Ask the operator a question when guessing would be worse than waiting: the request is ambiguous in a way that changes what you build, or a decision is theirs (which of two designs, whether to delete something, which environment). Give concrete options when you can; they may answer in their own words. Do not ask what you can find out by reading the code or running the tests, and do not ask about small details: proceed on a reasonable default and say what you assumed. If nobody can answer right now your turn ends and you continue when they do.",
+            "Ask the operator a question when guessing would be worse than waiting: the request is ambiguous in a way that changes what you build, or a decision is theirs (which of two designs, whether to delete something, which environment). Give concrete options when you can; they may answer in their own words. Do not ask what you can find out by authorized inspection or testing. If only agent-side verification is denied and the operator already declared host acceptance checks, finish the authorized change and return for host acceptance rather than asking to duplicate those checks. Do not ask about small details: proceed on a reasonable default and say what you assumed. If nobody can answer right now your turn ends and you continue when they do.",
             json!({"type":"object","properties":{
                 "question":{"type":"string","maxLength":500},
                 "options":{"type":"array","items":{"type":"string","maxLength":100},"maxItems":6}
@@ -1429,7 +1429,7 @@ fn spec_for(tool: Tool) -> (&'static str, Value) {
             },"required":["topic","note"],"additionalProperties":false}),
         ),
         Tool::Command => (
-            "Run one command as an argv list (no shell: no pipes, &&, redirection or globbing; one program per call, working directory is the worktree). What runs depends on how the operator started Jani: a fixed list of test and git commands, or in smart mode read-only inspection (ls, grep, rg, find, git status...) and, inside a sandbox, project build and test commands run directly, while anything else is put to the operator, who may decline. A refusal or decline is final: do not retry a variant of the same command; continue without it or say what you need.",
+            "Run one command as an argv list (no shell: no pipes, &&, redirection or globbing; one program per call, working directory is the worktree). What runs depends on how the operator started Jani: a fixed list of test and git commands, or in smart mode read-only inspection (ls, grep, rg, find, git status...) and, inside a sandbox, project build and test commands run directly, while anything else is put to the operator, who may decline. A refusal or decline is final for that action: never retry it or achieve its denied effect by another route. Continue independently authorized work. If only agent-side verification is denied, report it as not run and return for any already declared host acceptance checks; otherwise report the essential blocker.",
             json!({"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"}},"timeout_secs":{"type":"integer","minimum":1,"maximum":crate::exec::MAX_TIMEOUT_SECS},"idempotency_key":{"type":"string"}},"required":["argv","timeout_secs"],"additionalProperties":false}),
         ),
         Tool::Fetch => (

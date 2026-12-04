@@ -842,7 +842,7 @@ impl<'a> Broker<'a> {
                         self,
                         "exec_consent_required",
                         format!(
-                            "`{line}` was not run: {reason}. Nobody is attached who can allow it. Tell the operator; they can allow it with `jani exec allow -- {}` or run it in `jani ui`. Do not try a variant of the command to get around this",
+                            "`{line}` was not run: {reason}. Nobody is attached who can allow it. Continue independently authorized work; if this is only a verification check already declared for host acceptance, report it as not run and return the scoped change for acceptance instead of asking again. If the command is essential and no authorized alternative exists, tell the operator; they can allow it with `jani exec allow -- {}` or run it in `jani ui`. Do not try a variant of the command to get around this",
                             suggest.join(" ")
                         ),
                     ));

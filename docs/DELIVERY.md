@@ -25,12 +25,32 @@ jani deliver "make add() correct" \
 ```
 
 1. **Isolate.** In a git repository with a commit, the work happens on a new branch (`jani/<id>`, or `--branch`) in a worktree under `<state-dir>/deliveries/<id>/tree`. The operator's checkout is never touched. Without git it happens in place (`--no-worktree` forces that).
-2. **Work.** The agent runs as it always does: same policy, sandbox, execution modes, consent prompts and journal. The prompt tells it the acceptance checks, to run them itself, and not to change the tests.
+2. **Work.** The agent runs as it always does: same policy, sandbox, execution modes, consent prompts and journal. The prompt tells it the acceptance checks, to run them itself only when authorized, and not to change the tests.
 3. **Verify, independently.** After the agent finishes, the **host** runs every `--accept` command (argv, no shell; in the same sandbox profile as the session). The model cannot run, skip, edit or report them: they are not a tool. Each is journaled as `acceptance.run` (`acceptance_passed` / `acceptance_failed`).
 4. **Repair.** If a check fails, its command, exit status and output tail go back to the agent as a new turn of the **same conversation**, up to `--repair-rounds` (default 3).
 5. **Commit.** Git commits the changed paths selected by the operator's `--write-path` scope, including deletions. Unrelated staged entries stay staged. An addition that would implicitly remove a file outside the selected scope stops the delivery before staging. Repository hooks and fsmonitor are disabled for host Git calls. `--no-commit` leaves the changes uncommitted.
 6. **Publish (optional).** `--push REMOTE` pushes the branch; `--pr` then opens a pull request with `gh pr create`. Neither happens unless you ask.
 7. **Report.** `<state-dir>/deliveries/<id>/report.md` and `report.json`.
+
+## Recovering from denied commands
+
+A command denial is final for that action, not necessarily the entire task.
+Jani adds model-facing recovery guidance to denied command observations:
+the decision is unchanged, the action is final, and authority has not
+changed. The agent must never retry or achieve the denied effect through
+a different command, script, alias, tool or service.
+
+If a verification command is denied (for example an unconfined test in
+smart execution), the agent can inspect code and tests using permitted
+read tools, complete separately authorized edits and return for independent
+host acceptance. It reports that it did not run the command; it does not
+ask for consent merely to duplicate a check already declared by the operator.
+The host runs only the original acceptance argv, under its existing
+authorization and sandbox. Failed host checks remain failures and drive
+the existing bounded repair loop. No acceptance commands means no verified
+outcome. An essential action that lacks authority, a real design decision,
+and pending approval still require the operator. No approvals, rules,
+write scopes or sandbox settings are changed by recovery guidance.
 
 ## Outcomes
 

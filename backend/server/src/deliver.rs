@@ -419,7 +419,7 @@ fn task_prompt_base(spec: &Spec) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "{}\n\nAcceptance: after you finish, the operator runs these checks themselves. The work is accepted only if every one exits 0:\n{checks}\nRun them yourself first and fix what they show. Do not change the checks or the tests to make them pass; fix the code. Finish with a short report of what you changed and what you verified.",
+        "{}\n\nAcceptance: after you finish, the operator runs these checks themselves. The work is accepted only if every one exits 0:\n{checks}\nRun them yourself first only when permitted. If a command is denied, do not retry it, seek consent solely to duplicate these already declared host checks, or use another route to achieve the denied effect. Continue authorized implementation and review, then finish the turn so the host can run exactly the declared checks. Report any check you could not run as unverified by you. Do not change the checks or the tests to make them pass; fix the code. Finish with a short report of what you changed and what you verified.",
         spec.prompt
     )
 }
@@ -440,7 +440,7 @@ fn repair_prompt(failed: &[&Check]) -> String {
             check.command, check.output_tail
         ));
     }
-    text.push_str("\nFix the code, not the checks or the tests, run the checks yourself, and report what you changed.");
+    text.push_str("\nFix the code, not the checks or the tests. Run checks yourself only when permitted. If refused, continue authorized repair, report checks not run and return for the same independent host acceptance; do not ask for consent solely to duplicate it or bypass the denial. Report what you changed.");
     text
 }
 

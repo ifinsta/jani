@@ -697,3 +697,203 @@ fn syntax_intelligence_reaches_agent_and_host_acceptance_verifies_repair() {
     drop(requests);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn denied_verification_can_hand_off_to_independent_host_without_escalation() {
+    use support::provider::tool;
+    let dir = fixture();
+    let check = "python3 -m unittest -q";
+    let model = start(vec![
+        tool(
+            0,
+            "command",
+            json!({"argv":["python3","-m","unittest","-q"],"timeout_secs":20}),
+        ),
+        tool(1, "read", json!({"path":"calc.py"})),
+        overwrite(2, "calc.py", FIXED),
+        say("Fixed calc.py. The agent-side test was denied; host acceptance is pending."),
+    ]);
+    let output = deliver(
+        &dir,
+        &model.base,
+        &["--exec", "smart", "--sandbox", "off", "--accept", check],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = summary(&output);
+    assert_eq!(result["outcome"], "verified");
+    assert!(result["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["passed"] == true));
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let initial = requests[0].to_string();
+    assert!(
+        initial.contains("only when permitted")
+            && initial.contains("host can run exactly the declared checks")
+    );
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let denied: Value = messages
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .and_then(|m| m["content"].as_str())
+        .map(|v| serde_json::from_str(v).unwrap())
+        .unwrap();
+    assert_eq!(denied["status"], "denied");
+    assert_eq!(denied["retryable"], false);
+    assert_eq!(denied["recovery"]["actionFinal"], true);
+    assert_eq!(denied["recovery"]["authorityChanged"], false);
+    assert!(denied["recovery"]["guidance"]
+        .as_str()
+        .unwrap()
+        .contains("Do not retry"));
+    drop(requests);
+    let events = journal(&dir);
+    assert!(events.iter().any(|e| e["action"] == "command.exec"
+        && e["decision"] == "deny"
+        && e["reason_code"] == "exec_consent_required"));
+    assert!(!events
+        .iter()
+        .any(|e| e["action"] == "command.exec" && e["decision"] == "executed"));
+    assert!(events
+        .iter()
+        .any(|e| e["action"] == "acceptance.run" && e["decision"] == "executed"));
+    assert!(!events
+        .iter()
+        .any(|e| e["action"] == "agent.ask" && e["decision"] == "executed"));
+    assert_eq!(
+        run(
+            &dir,
+            "git",
+            &[
+                "show",
+                &format!("{}:calc.py", result["branch"].as_str().unwrap())
+            ]
+        ),
+        FIXED
+    );
+    assert_eq!(
+        run(
+            &dir,
+            "git",
+            &[
+                "show",
+                &format!("{}:test_calc.py", result["branch"].as_str().unwrap())
+            ]
+        ),
+        TEST
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn denied_verification_does_not_waive_failing_host_acceptance() {
+    use support::provider::tool;
+    let dir = fixture();
+    let model = start(vec![
+        tool(
+            0,
+            "command",
+            json!({"argv":["python3","-m","unittest","-q"],"timeout_secs":20}),
+        ),
+        say("Agent-side verification denied; handing back unchanged work."),
+    ]);
+    let output = deliver(
+        &dir,
+        &model.base,
+        &[
+            "--exec",
+            "smart",
+            "--sandbox",
+            "off",
+            "--repair-rounds",
+            "0",
+            "--accept",
+            "python3 -m unittest -q",
+        ],
+        None,
+    );
+    assert!(!output.status.success());
+    let result = summary(&output);
+    assert_eq!(result["outcome"], "failed");
+    assert!(result["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["passed"] == false));
+    assert_eq!(std::fs::read_to_string(dir.join("calc.py")).unwrap(), BUGGY);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn denied_command_without_host_checks_remains_unverified() {
+    use support::provider::tool;
+    let dir = fixture();
+    let model = start(vec![
+        tool(
+            0,
+            "command",
+            json!({"argv":["python3","-m","unittest","-q"],"timeout_secs":20}),
+        ),
+        overwrite(1, "calc.py", FIXED),
+        say("Edited the code. Verification was denied and remains unverified."),
+    ]);
+    let output = deliver(
+        &dir,
+        &model.base,
+        &["--exec", "smart", "--sandbox", "off"],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(summary(&output)["outcome"], "unverified");
+    assert!(!journal(&dir)
+        .iter()
+        .any(|e| e["action"] == "acceptance.run"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn essential_operator_question_after_denial_still_blocks_delivery() {
+    use support::provider::tool;
+    let dir = fixture();
+    let model = start(vec![
+        tool(
+            0,
+            "command",
+            json!({"argv":["python3","-m","unittest","-q"],"timeout_secs":20}),
+        ),
+        tool(
+            1,
+            "ask",
+            json!({"question":"Should the new API support strings or numbers only?","options":["strings","numbers"]}),
+        ),
+    ]);
+    let output = deliver(
+        &dir,
+        &model.base,
+        &[
+            "--exec",
+            "smart",
+            "--sandbox",
+            "off",
+            "--accept",
+            "python3 -m unittest -q",
+        ],
+        None,
+    );
+    assert_eq!(summary(&output)["outcome"], "blocked");
+    assert!(!journal(&dir)
+        .iter()
+        .any(|e| e["action"] == "acceptance.run"));
+    assert!(journal(&dir)
+        .iter()
+        .any(|e| e["action"] == "agent.ask" && e["decision"] == "executed"));
+    assert_eq!(std::fs::read_to_string(dir.join("calc.py")).unwrap(), BUGGY);
+    let _ = std::fs::remove_dir_all(dir);
+}
