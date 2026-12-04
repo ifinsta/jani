@@ -354,6 +354,36 @@ impl ChatModel {
         request
     }
 
+    fn openai_request(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        tool_choice: &str,
+        streaming: bool,
+    ) -> Value {
+        let mut request = json!({
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": tool_choice,
+        });
+        // Do not infer provider identity from a model name or proxy URL.
+        // DeepSeek's official Chat Completions API defaults to thinking;
+        // omit the redundant auto choice for its thinking-mode tool loop.
+        if crate::net::url_authority(&self.endpoint) == "api.deepseek.com" && tool_choice == "auto"
+        {
+            request
+                .as_object_mut()
+                .expect("request object")
+                .remove("tool_choice");
+        }
+        if streaming {
+            request["stream"] = json!(true);
+            request["stream_options"] = json!({"include_usage": true});
+        }
+        self.limited(request)
+    }
+
     fn anthropic(&self, messages: &[Value], tools: &[Value]) -> JResult<Value> {
         let mut request = anthropic_request(&self.model, self.max_output_tokens, messages, tools)?;
         if self.prompt_cache {
@@ -386,7 +416,7 @@ impl ChatModel {
     ) -> JResult<ModelReply> {
         ensure_active(cancelled)?;
         let request = match self.protocol {
-            ModelProtocol::OpenAi => self.limited(json!({"model": self.model, "messages": messages, "tools": tools, "tool_choice": tool_choice})),
+            ModelProtocol::OpenAi => self.openai_request(messages, tools, tool_choice, false),
             ModelProtocol::Anthropic => {
                 let mut request = self.anthropic(messages, tools)?;
                 if tool_choice == "none" && !tools.is_empty() {
@@ -482,14 +512,7 @@ impl ChatModel {
     ) -> JResult<ModelReply> {
         ensure_active(cancelled)?;
         let request = match self.protocol {
-            ModelProtocol::OpenAi => self.limited(json!({
-                "model": self.model,
-                "messages": messages,
-                "tools": tools,
-                "tool_choice": "auto",
-                "stream": true,
-                "stream_options": {"include_usage": true},
-            })),
+            ModelProtocol::OpenAi => self.openai_request(messages, tools, "auto", true),
             ModelProtocol::Anthropic => {
                 let mut request = self.anthropic(messages, tools)?;
                 if let Some(object) = request.as_object_mut() {
@@ -893,6 +916,7 @@ async fn openai_stream_async(
     mut on_delta: impl FnMut(ModelDelta) -> JResult<()>,
 ) -> JResult<ModelReply> {
     let mut text = String::new();
+    let mut reasoning_history: Option<String> = None;
     let mut calls: Vec<CallAccum> = Vec::new();
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
@@ -930,6 +954,9 @@ async fn openai_stream_async(
             return Ok(());
         };
         if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str) {
+            reasoning_history
+                .get_or_insert_with(String::new)
+                .push_str(reasoning);
             if !reasoning.is_empty() {
                 on_delta(ModelDelta::Reasoning(reasoning.to_string()))?;
             }
@@ -992,8 +1019,12 @@ async fn openai_stream_async(
             },
         ));
     }
+    let mut message = assistant_message(text, assembled);
+    if let Some(reasoning) = reasoning_history {
+        message["reasoning_content"] = Value::String(reasoning);
+    }
     Ok(ModelReply {
-        message: assistant_message(text, assembled),
+        message,
         stop,
         prompt_tokens,
         completion_tokens,
@@ -1621,6 +1652,7 @@ mod tests {
             ]
         );
         assert_eq!(reply.message["content"], "Hello world\n");
+        assert_eq!(reply.message["reasoning_content"], "weigh ");
         assert_eq!(reply.message["tool_calls"][0]["id"], "call_1");
         assert_eq!(reply.message["tool_calls"][0]["function"]["name"], "read");
         let arguments: Value = serde_json::from_str(
@@ -1632,6 +1664,40 @@ mod tests {
         assert_eq!(arguments["path"], "notes.txt");
         assert_eq!(reply.prompt_tokens, 11);
         assert_eq!(reply.completion_tokens, 7);
+    }
+
+    #[test]
+    fn deepseek_stream_replays_exact_reasoning_on_next_request() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"second\\n\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let reply = openai_stream(std::io::Cursor::new(body), &mut |_| Ok(())).unwrap();
+        let history = vec![
+            reply.message,
+            json!({"role":"tool","tool_call_id":"call_1","content":"observation"}),
+        ];
+        let model = fixture_model("https://api.deepseek.com/chat/completions".into());
+        for streaming in [false, true] {
+            let request = model.openai_request(&history, &[], "auto", streaming);
+            assert_eq!(
+                request["messages"][0]["reasoning_content"],
+                "first second\n"
+            );
+            assert_eq!(request["messages"][1]["tool_call_id"], "call_1");
+            assert!(request.get("tool_choice").is_none());
+        }
+        assert_eq!(
+            model.openai_request(&history, &[], "none", false)["tool_choice"],
+            "none"
+        );
+        let other = fixture_model("https://example.test/chat/completions".into());
+        assert_eq!(
+            other.openai_request(&history, &[], "auto", false)["tool_choice"],
+            "auto"
+        );
     }
 
     #[test]

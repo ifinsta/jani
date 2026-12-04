@@ -405,7 +405,10 @@ fn engineering_suite_validates_and_records_independent_acceptance() {
     {
         let solution =
             std::fs::read_to_string(suite.join(case).join("reference").join(file)).unwrap();
-        responses.push(overwrite(i, file, &solution));
+        let mut reply = overwrite(i, file, &solution);
+        reply["choices"][0]["message"]["reasoning_content"] =
+            serde_json::json!(format!("fixture reasoning {i}\\nsecond line"));
+        responses.push(reply);
         responses.push(say("Reference repair applied."));
     }
     let oracle = start(responses);
@@ -431,6 +434,24 @@ fn engineering_suite_validates_and_records_independent_acceptance() {
         .unwrap()
         .iter()
         .all(|r| r["solved"] == true));
+    {
+        let requests = oracle.requests.lock().unwrap();
+        for i in 0..3 {
+            let expected = format!("fixture reasoning {i}\\nsecond line");
+            assert!(
+                requests.iter().any(|request| {
+                    request["messages"].as_array().is_some_and(|messages| {
+                        messages.iter().any(|message| {
+                            message["role"] == "assistant"
+                                && message["reasoning_content"].as_str() == Some(expected.as_str())
+                                && message["tool_calls"].is_array()
+                        })
+                    })
+                }),
+                "reasoning was not replayed for case {i}"
+            );
+        }
+    }
     assert!(out.join("eval.started").is_file());
     assert!(out.join("progress-000003.json").is_file());
     assert!(!eval(&args, Some(&oracle.base)).status.success());
@@ -456,7 +477,10 @@ fn extended_engineering_suite_validates_and_records_independent_acceptance() {
     {
         let solution =
             std::fs::read_to_string(suite.join(case).join("reference").join(file)).unwrap();
-        responses.push(overwrite(i, file, &solution));
+        let mut reply = overwrite(i, file, &solution);
+        reply["choices"][0]["message"]["reasoning_content"] =
+            serde_json::json!(format!("fixture reasoning {i}\\nsecond line"));
+        responses.push(reply);
         responses.push(say("Reference repair applied."));
     }
     let oracle = start(responses);
@@ -482,6 +506,24 @@ fn extended_engineering_suite_validates_and_records_independent_acceptance() {
         .unwrap()
         .iter()
         .all(|r| r["solved"] == true));
+    {
+        let requests = oracle.requests.lock().unwrap();
+        for i in 0..3 {
+            let expected = format!("fixture reasoning {i}\\nsecond line");
+            assert!(
+                requests.iter().any(|request| {
+                    request["messages"].as_array().is_some_and(|messages| {
+                        messages.iter().any(|message| {
+                            message["role"] == "assistant"
+                                && message["reasoning_content"].as_str() == Some(expected.as_str())
+                                && message["tool_calls"].is_array()
+                        })
+                    })
+                }),
+                "reasoning was not replayed for case {i}"
+            );
+        }
+    }
     assert!(out.join("eval.started").is_file());
     assert!(out.join("progress-000003.json").is_file());
     assert!(!eval(&args, Some(&oracle.base)).status.success());

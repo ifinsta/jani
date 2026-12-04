@@ -30,3 +30,29 @@ separate qualifications.
 
 The manual suite choice is baseline or extended. Both are separately
 validated and the summary rejects incomplete or mismatched case sets.
+
+## DeepSeek Chat Completions continuation
+
+The official OpenAI-compatible base URL is https://api.deepseek.com;
+Jani appends /chat/completions. Thinking is enabled by default for
+deepseek-v4-pro and deepseek-flash. DeepSeek requires complete assistant
+reasoning_content in subsequent tool-call requests, including responses
+without calls. Jani retains streamed fragments in their original order,
+as it already does for non-streamed replies. The official endpoint omits
+the redundant auto tool choice; explicit closing tool_choice none remains
+supported. Other endpoints keep their existing request shape.
+
+Reasoning passes the same governance inspection as other model output.
+If inspection would alter reasoning or an unterminated private key is
+detected, the gateway refuses continuation; it does not replay a secret or
+manufacture a replacement reasoning trace. Existing egress and checkpoint
+redaction still apply. This is not permission to move reasoning between
+provider trust domains. See https://api-docs.deepseek.com/guides/thinking_mode/
+and https://api-docs.deepseek.com/api/list-models/.
+
+Regression coverage includes fragmented SSE reasoning replay, governance
+refusal, and exact reasoning history observed in subsequent HTTP requests
+for both three-case engineering suites using scripted reference solutions.
+The secret-backed workflow now performs authenticated model discovery
+before sending any repository context, without printing the key or
+provider response. These protocol tests are not a live DeepSeek score.

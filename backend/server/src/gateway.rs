@@ -351,6 +351,20 @@ impl<'a> ModelGateway<'a> {
     }
 
     fn inspect_reply_message(&self, message: &mut Value) -> JResult<()> {
+        // Reasoning is part of the provider continuation protocol, not a
+        // policy exemption. Refuse if it cannot be retained byte-for-byte
+        // after inspection rather than silently replaying changed reasoning.
+        if let Some(reasoning) = message.get("reasoning_content").and_then(Value::as_str) {
+            if pem_hold_start(reasoning).is_some() {
+                return Err("model reasoning ended inside a private key block".into());
+            }
+            let inspected = self
+                .governance
+                .inspect_model_output(reasoning, PREVIEW_REASONING)?;
+            if inspected != reasoning {
+                return Err("model reasoning requires redaction; continuation blocked".into());
+            }
+        }
         if let Some(content) = message.get("content").and_then(Value::as_str) {
             if pem_hold_start(content).is_some() {
                 return Err("model output ended inside an unterminated private key block".into());
@@ -632,6 +646,27 @@ mod tests {
             provider_from_base("http://127.0.0.1:8080/v1"),
             "127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn reasoning_history_is_inspected_before_acceptance() {
+        let mut cfg = Config::baseline();
+        cfg.api_base = "http://127.0.0.1:1/v1".into();
+        cfg.api_key = Some("fixture-key".into());
+        let g = governance();
+        let gateway = ModelGateway::new(
+            &cfg,
+            &ModelChoice::from_config(&cfg),
+            &g,
+            jani_core::authority::AuthorityWindow::default(),
+        )
+        .unwrap();
+        let safe = serde_json::json!({"role":"assistant","content":"","reasoning_content":"first second\n"});
+        assert_eq!(gateway.accept(safe.clone(), Stop::Complete).unwrap(), safe);
+        let secret = serde_json::json!({"role":"assistant","content":"","reasoning_content":"password=synthetic-test-value"});
+        assert!(gateway.accept(secret, Stop::Complete).is_err());
+        let incomplete = serde_json::json!({"role":"assistant","content":"","reasoning_content":"-----BEGIN PRIVATE KEY-----\nfixture"});
+        assert!(gateway.accept(incomplete, Stop::Complete).is_err());
     }
 
     #[test]
