@@ -43,6 +43,7 @@ Tested with scripted providers, a headless Chrome pass on Linux and the existing
 - **Goals resume.** Progress is saved after each part. `/goal resume` or **Resume goal** reads only what is left, including after a restart.
 - **Interrupted work is shown.** The web workspace lists turns and goals that stopped, with the reason, **Continue** or **Resume goal**, and **Dismiss**.
 - **Compatibility.** A failed turn's request and tool results can now appear in later requests to the model, after the same egress checks as any other history.
+- **Web workspace stack.** A turn in `jani ui` could overflow its thread's stack and end the server; the Windows debug build on CI did. Session threads now get 8 MiB, as the main thread has. Release builds were not checked for it.
 
 ## Unreleased: agent reliability and reach
 

@@ -1913,6 +1913,28 @@ fn goal_files(ui: &Ui) -> Vec<String> {
     files
 }
 
+/// A turn overflowed the 2 MiB a spawned thread gets by default, which took the
+/// server down on Windows. The session must not depend on that default.
+#[test]
+fn a_turn_survives_a_small_default_thread_stack() {
+    let base = scripted_provider(vec![reads(&["README.md".into()]), say("STILL-HERE")]);
+    let ui = start_with_env(
+        &[],
+        &[
+            ("JANI_API_BASE", base),
+            ("RUST_MIN_STACK", "1000000".to_string()),
+        ],
+    );
+    wait_for_session(&ui);
+    post(
+        &ui,
+        "/api/session/send",
+        json!({"text": "review the readme"}),
+    );
+    wait_for_entry(&ui, "STILL-HERE");
+    wait_until_idle(&ui);
+}
+
 #[test]
 fn a_stopped_goal_is_offered_after_a_restart_and_reads_only_what_is_left() {
     let files: Vec<String> = std::iter::once("README.md".to_string())

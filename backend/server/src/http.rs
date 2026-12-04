@@ -36,6 +36,10 @@ pub(crate) fn legacy_block_on<T>(future: impl Future<Output = JResult<T>>) -> JR
     let runtime = RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            // The web workspace runs whole turns on these threads. The 2 MiB a
+            // spawned thread gets by default overflowed on Windows (debug
+            // builds), so give them what the main thread has.
+            .thread_stack_size(8 * 1024 * 1024)
             .enable_all()
             .build()
             .map_err(|error| error.to_string())
