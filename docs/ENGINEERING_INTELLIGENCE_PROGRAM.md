@@ -108,5 +108,23 @@ workspace; it is not a per-file confinement boundary. SCIP coverage depends
 on the indexer and build configuration. Neural inference is an operator
 installed helper with separately provisioned weights. Live-model autonomous
 unfamiliar-repository acceptance, production isolation, broader language
-servers and OS qualification are not inferred from fixture success. Phase 2
-has not begun.
+servers and OS qualification are not inferred from fixture success.
+
+## Phases 2 and 3 — runtime and browser implementation
+
+See [local runtime and browser engineering](ENGINEERING_RUNTIME_BROWSER.md)
+for the opt-in Linux MCP service and exact operator configuration.
+The runtime path supervises named services with a separate liveness
+watchdog, bounded logs, local health and real GDB launch/backtrace, and
+consumes the existing exact-scope Edge summary/inspector contract.
+The browser path uses persistent Chromium contexts, governed navigation
+and interactions, DOM/ARIA observation, screenshots and digest-pinned
+visual comparisons. Explicit local MCP configuration now reaches delivery
+without enabling default local MCP for unattended delivery.
+
+A combined disposable fixture exercised the actual broker and a scripted
+diagnosis/repair, then independent host acceptance over real HTTP and
+Chromium at desktop and mobile widths. This establishes an end-to-end
+baseline for both phase gates, not broad autonomous live-model acceptance,
+production containment or a new native Edge collector qualification.
+Phase 4 has not begun.

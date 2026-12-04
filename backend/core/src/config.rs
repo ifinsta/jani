@@ -1084,7 +1084,11 @@ impl Config {
     /// none (they have their own signed gateway).
     fn resolve_mcp_servers(cfg: &mut Config, user: Option<PathBuf>) -> JResult<()> {
         let listing = cfg.command == "mcp" && cfg.sub.as_deref() == Some("servers");
+        // Deliver can use an explicitly configured MCP service; do not
+        // silently enable default local servers for unattended deliveries.
+        let explicit_delivery = cfg.command == "deliver" && cfg.mcp_config.is_some();
         if !listing
+            && !explicit_delivery
             && !matches!(
                 cfg.command.as_str(),
                 "run" | "resume" | "repl" | "ui" | "doctor"
@@ -2028,6 +2032,37 @@ mod tests {
                 )),
             );
         });
+    }
+
+    #[test]
+    fn delivery_only_loads_explicit_local_mcp_and_preserves_restrictions() {
+        let base =
+            std::env::temp_dir().join(format!("jani-deliver-mcp-{}", crate::process::unique_id()));
+        std::fs::create_dir_all(base.join("work")).unwrap();
+        let base = base.canonicalize().unwrap();
+        let config = base.join("mcp.json");
+        std::fs::write(
+            &config,
+            r#"{"version":1,"mcpServers":{"fixture":{"command":"fixture-mcp"}}}"#,
+        )
+        .unwrap();
+        let mut cfg = Config::baseline();
+        cfg.command = "deliver".into();
+        cfg.root = base.join("work");
+        Config::resolve_mcp_servers(&mut cfg, Some(base.join("settings.json"))).unwrap();
+        assert!(cfg.mcp_servers.is_empty());
+        cfg.mcp_config = Some(config);
+        Config::resolve_mcp_servers(&mut cfg, None).unwrap();
+        assert_eq!(cfg.mcp_servers.len(), 1);
+        cfg.mcp_servers.clear();
+        cfg.mcp_disabled = true;
+        Config::resolve_mcp_servers(&mut cfg, None).unwrap();
+        assert!(cfg.mcp_servers.is_empty());
+        cfg.mcp_disabled = false;
+        cfg.mode = RuntimeMode::Enterprise;
+        assert!(Config::resolve_mcp_servers(&mut cfg, None).is_err());
+        assert!(cfg.mcp_servers.is_empty());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

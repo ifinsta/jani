@@ -51,6 +51,8 @@ A model that says "all tests pass" without fixing anything is `failed`: the clai
 
 ## Limits
 
+- An explicitly supplied local MCP configuration is supported by delivery. Default local MCP services are not loaded automatically for unattended delivery; enterprise/signed gateway restrictions still apply. A workspace-bound local service must be configured for the actual delivery worktree. See [runtime and browser engineering](ENGINEERING_RUNTIME_BROWSER.md).
+
 - "Verified" means the commands exited 0. It is only as good as the checks.
 - Acceptance runs on the host's toolchain. If you use `--sandbox auto`, the worktree is read-only apart from the write scope and build output directories, and there is no network, so checks that write elsewhere or download will fail.
 - Python caches bytecode by source mtime (seconds) and size. A repair that rewrites a file within the same second and byte length can run stale code. Set `PYTHONDONTWRITEBYTECODE=1` for the checks if you hit this.
