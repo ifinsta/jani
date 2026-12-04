@@ -159,3 +159,25 @@ upstream. This is a verified WebOps lifecycle increment, not completion
 of the full Phase 4 gate: native cloud provision/release, Docker/SSH,
 production budget/confinement, GPU lifecycle and actual release rollback
 remain outstanding.
+
+## Phase 4 — remote execution qualification increment
+
+See [Governed remote execution](ENGINEERING_REMOTE_EXECUTION.md).
+RunPod REST v2 and operator-pinned SSH/Docker bridges, verified bounded
+artifact transfer, durable create/job/release reconciliation, separate
+expiry reaping and the WebOps GPU development bridge are implemented.
+Actual A40 provisioning, remote job and artifact verification, WebOps
+Qwen3 1.7B authenticated live inference and process shutdown, and exact
+cloud termination with independent absence observation passed. Actual
+SSH non-root execution and host-key refusal passed. The RunPod
+qualification used the connected provider via a fixture-only operator
+relay; direct credential-bearing REST transport is not live-qualified.
+
+The original scoped cloud workload acceptance lifecycle is satisfied.
+Positive nested Docker execution remains blocked by the host's mount
+namespace policy; only its fail-closed path was exercised. Production
+hard spending caps/TTL and credential isolation remain unqualified.
+Application promotion/rollback remain Phase 6 gates, and cross-provider
+mid-session migration remains unimplemented. Do not label the complete
+Phase 4 as fully qualified until the remaining Docker execution gate
+is exercised on a suitable host.

@@ -186,3 +186,13 @@ isolation, Docker/SSH remote execution and file transfer, autonomous GPU
 deployment management, mid-session safe model migration, actual executable
 application deployment and version rollback. Do not infer those capabilities
 from this development increment.
+
+### Subsequent remote-execution increment
+
+See [Governed remote execution](ENGINEERING_REMOTE_EXECUTION.md) for
+the subsequent RunPod, SSH, Docker and GPU implementation and actual
+A40 qualification. The development GPU lifecycle and authenticated
+inference passed, and the cloud workload was terminated. Docker
+positive execution remains host-blocked; hard provider TTL/spending
+caps, production isolation, executable release rollback and mid-session
+provider migration are not claimed.

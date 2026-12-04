@@ -29,6 +29,9 @@ jobs:
       - name: Verify WebOps bridge policy and recovery
         if: matrix.os == 'ubuntu-latest'
         run: python -m unittest discover -s tools -p 'test_jani_webops.py' -v
+      - name: Verify cloud remote policy and recovery
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m unittest discover -s tools -p 'test_jani_runpod.py' -v
       - name: Install release signing dependencies
         run: python -m pip install -r tools/requirements-release.txt
       - name: Verify native dependency intelligence before unrelated service suites

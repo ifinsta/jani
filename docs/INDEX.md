@@ -18,6 +18,8 @@ The documents below define Jani's implemented boundaries and forward-looking con
 
 - [README](../README.md) — what Jani is, quick start and the authority model
 - [ENGINEERING INTELLIGENCE PROGRAMME](ENGINEERING_INTELLIGENCE_PROGRAM.md) — phased extension of governed engineering capabilities
+- [GOVERNED REMOTE EXECUTION](ENGINEERING_REMOTE_EXECUTION.md) — RunPod, SSH, Docker and WebOps GPU boundaries
+- [GOVERNED WEBOPS INTEGRATION](ENGINEERING_WEBOPS.md) — reviewed deployment lifecycle and model routing
 - [PRODUCT EXECUTION PROGRAMME](PRODUCT_EXECUTION_PROGRAM.md) — phase gates, acceptance criteria and evidence
 - [COMPONENT CONTRACTS](COMPONENT_CONTRACTS.md)
 - [PROJECT CONTRACT](PROJECT_CONTRACT.md)
