@@ -14,7 +14,7 @@ class Engineering:
         return self.runtime.tools()+self.browser.tools()
     def call(self,op,args):
         require(isinstance(op,str),"invalid operation")
-        if op.startswith("runtime_"):return self.runtime.call(op,args)
+        if op.startswith(("runtime_","debug_")):return self.runtime.call(op,args)
         if op.startswith("browser_"):return self.browser.call(op,args)
         raise ValueError("unknown engineering operation")
     def close(self):

@@ -2288,7 +2288,10 @@ impl<'a> Broker<'a> {
                     .mcp
                     .as_deref_mut()
                     .ok_or("no MCP server is configured")?;
-                let (value, failed) = clients.call(name, &args["arguments"], cancelled)?;
+                let image_state = (!self.cfg.governed() && self.cfg.vision == Some(true))
+                    .then_some(self.cfg.state_dir.as_path());
+                let (value, failed) =
+                    clients.call(name, &args["arguments"], cancelled, image_state)?;
                 Ok((value, None, failed))
             }
             Tool::SkillRead => {
@@ -3923,6 +3926,7 @@ mod tests {
                 schema: json!({"type": "object"}),
                 read_only: false,
                 allowed: false,
+                image_allowed: false,
             });
             {
                 let mut broker = env.broker();

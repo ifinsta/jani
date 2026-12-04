@@ -50,6 +50,8 @@ pub struct McpServer {
     /// available in Plan mode. A server's own description of itself is not
     /// believed.
     pub read_only: Vec<String>,
+    /// Local operator-approved tools whose image blocks may reach a vision model.
+    pub image_tools: Vec<String>,
     pub timeout_secs: u64,
 }
 
@@ -80,6 +82,8 @@ struct Entry {
     allow: Vec<String>,
     #[serde(default)]
     read_only: Vec<String>,
+    #[serde(default)]
+    image_tools: Vec<String>,
     timeout_seconds: Option<u64>,
     #[serde(default)]
     disabled: bool,
@@ -186,6 +190,21 @@ fn server(name: &str, entry: Entry) -> JResult<Option<McpServer>> {
         }
         _ => return Err("give exactly one of command or url".into()),
     };
+    if !entry.image_tools.is_empty() && !matches!(transport, Transport::Stdio { .. }) {
+        return Err(
+            "imageTools is only available to explicitly configured local stdio servers".into(),
+        );
+    }
+    if entry.image_tools.iter().any(|name| {
+        name.is_empty()
+            || name.len() > 64
+            || entry
+                .tools
+                .as_ref()
+                .is_some_and(|only| !only.contains(name))
+    }) {
+        return Err("imageTools must name exposed tools".into());
+    }
     let timeout_secs = entry.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECS);
     if !(1..=MAX_TIMEOUT_SECS).contains(&timeout_secs) {
         return Err(format!("timeoutSeconds must be 1..{MAX_TIMEOUT_SECS}"));
@@ -199,6 +218,7 @@ fn server(name: &str, entry: Entry) -> JResult<Option<McpServer>> {
         tools: entry.tools,
         allow: entry.allow,
         read_only: entry.read_only,
+        image_tools: entry.image_tools,
         timeout_secs,
     }))
 }
@@ -217,6 +237,14 @@ fn environment_name(name: &str) -> JResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_tools_require_explicit_local_stdio_exposure() {
+        let servers = parse(r#"{"version":1,"mcpServers":{"local":{"command":"fixture","tools":["capture"],"imageTools":["capture"]}}}"#).unwrap();
+        assert_eq!(servers[0].image_tools, ["capture"]);
+        assert!(parse(r#"{"version":1,"mcpServers":{"remote":{"url":"https://example.com/mcp","imageTools":["capture"]}}}"#).is_err());
+        assert!(parse(r#"{"version":1,"mcpServers":{"local":{"command":"fixture","tools":["read"],"imageTools":["capture"]}}}"#).is_err());
+    }
 
     #[test]
     fn the_documented_example_loads() {

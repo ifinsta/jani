@@ -66,7 +66,7 @@ def load_config(path):
     return root, artifacts, cfg
 
 def clean_env():
-    allowed = ("PATH","LANG","LC_ALL","TZ","TMPDIR","SYSTEMROOT","WINDIR")
+    allowed = ("PATH","LANG","LC_ALL","TZ","TMPDIR","HOME","XDG_CACHE_HOME","XDG_CONFIG_HOME","SYSTEMROOT","WINDIR")
     return {k:v for k,v in os.environ.items() if k in allowed}
 
 def scrub(text):
@@ -126,7 +126,10 @@ def serve(adapter):
                     calls += 1
                     try:
                         data = adapter.call(req["params"]["name"], req["params"].get("arguments",{}))
-                        result = {"content":[{"type":"text","text":json.dumps(data,allow_nan=False)}],"isError":False}
+                        block=data.pop("_inline_image",None)
+                        blocks=[{"type":"text","text":json.dumps(data,allow_nan=False)}]
+                        if block is not None:blocks.append(block)
+                        result = {"content":blocks,"isError":False}
                     except Exception as exc:
                         result = {"content":[{"type":"text","text":json.dumps({"error":scrub(str(exc))})}],"isError":True}
                 else:
@@ -135,7 +138,7 @@ def serve(adapter):
             except (ValueError, KeyError, TypeError) as exc:
                 response = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":scrub(str(exc))}}
             encoded = json.dumps(response,allow_nan=False)
-            require(len(encoded.encode()) <= 100000, "response exceeds limit")
+            require(len(encoded.encode()) <= 800000, "response exceeds limit")
             print(encoded,flush=True)
     finally:
         adapter.close()

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from jani_engineering_common import *
 from edge_telemetry_summary import decode, inspect_local
+from jani_debugger import DebugSession
 
 def loopback_url(value):
     require(isinstance(value,str) and len(value)<=1024, "invalid URL")
@@ -66,7 +67,7 @@ class Service:
 class Runtime:
     def __init__(self,root,artifacts,cfg):
         require(sys.platform.startswith("linux"),"runtime supervisor currently requires Linux")
-        self.root=root;self.artifacts=artifacts;self.spec=cfg.get("services",{});self.live={}
+        self.root=root;self.artifacts=artifacts;self.spec=cfg.get("services",{});self.live={};self.debuggers={}
         require(isinstance(self.spec,dict) and len(self.spec)<=8,"service limit")
         for label,s in self.spec.items():
             name(label); exact(s,("argv","health"),("debugArgv","lifetimeSeconds"))
@@ -97,9 +98,37 @@ class Runtime:
             tool("runtime_logs","Read a bounded, redacted tail of owned service stdout/stderr.",{**service,"after":{"type":"integer","minimum":0}},("service",),True),
             tool("runtime_health","Probe the operator-configured local HTTP endpoint without redirects.",service,("service",),True),
             tool("runtime_debug","Launch a configured executable in GDB batch mode and collect a bounded backtrace. Never attaches to arbitrary processes.",service,("service",)),
+            tool("debug_open","Start persistent GDB/MI session for configured debug target.",service,("service",)),
+            tool("debug_breakpoint","Set function or workspace source-line breakpoint.",{**service,"function":STR,"path":STR,"line":{"type":"integer"}},("service",)),
+            tool("debug_remove","Remove owned breakpoint.",{**service,"number":STR},("service","number")),
+            tool("debug_resume","Run, next, step, finish or continue until next stop.",{**service,"action":{"type":"string","enum":["run","next","step","finish","continue"]}},("service","action")),
+            tool("debug_stack","Inspect bounded stopped stack frames.",service,("service",),True),
+            tool("debug_close","Close persistent debugger and terminate owned inferior.",service,("service",)),
             tool("runtime_edge","Read exact-scope counters from an operator-provisioned Edge summary.",{},(),True),
         ]
     def call(self,op,a):
+        if op.startswith("debug_"):
+            label=name(a.get("service"))
+            require(label in self.spec and "debugArgv" in self.spec[label],"debug target not configured")
+            current=self.debuggers.get(label)
+            if op=="debug_open":
+                exact(a,("service",))
+                require(current is None or current.state=="closed","debugger already open")
+                self.debuggers[label]=DebugSession(self.root,self.spec[label]["debugArgv"])
+                return {"state":"ready"}
+            require(current is not None and current.state!="closed","debugger not open")
+            if op=="debug_breakpoint":
+                exact(a,("service",),("function","path","line"))
+                return current.breakpoint(a.get("function"),a.get("path"),a.get("line"))
+            if op=="debug_remove":
+                exact(a,("service","number"));return current.remove(a["number"])
+            if op=="debug_resume":
+                exact(a,("service","action"));return current.resume(a["action"])
+            if op=="debug_stack":
+                exact(a,("service",));return current.stack()
+            if op=="debug_close":
+                exact(a,("service",));current.close();return {"closed":True}
+            raise ValueError("unknown debugger operation")
         if op=="runtime_edge":
             exact(a);require(self.edge is not None,"Edge summary not configured")
             e=self.edge
@@ -154,4 +183,8 @@ class Runtime:
             finally:conn.close()
         raise ValueError("unknown runtime operation")
     def close(self):
-        for svc in self.live.values():svc.close()
+        errors=[]
+        for resource in [*self.debuggers.values(),*self.live.values()]:
+            try:resource.close()
+            except Exception as exc:errors.append(scrub(str(exc)))
+        if errors:raise RuntimeError("cleanup requires reconciliation: "+"; ".join(errors))

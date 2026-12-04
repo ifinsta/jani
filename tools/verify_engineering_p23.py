@@ -80,6 +80,8 @@ def main():
             (d/"server.py").write_text(APP);(d/"app.json").write_text(json.dumps(conf)+"\n")
         (outer/"crash.c").write_text(CRASH)
         subprocess.run(["gcc","-g","-O0",str(outer/"crash.c"),"-o",str(outer/"crash")],check=True)
+        (root/"debug.c").write_text("__attribute__((noinline)) int add(int x){\n int y=x+1;\n return y;\n}\nint main(void){return add(2)==3?0:1;}\n")
+        subprocess.run(["gcc","-g","-O0",str(root/"debug.c"),"-o",str(outer/"debug")],check=True)
         refport=port();serviceport=port()
         refproc=subprocess.Popen([sys.executable,"server.py",str(refport)],cwd=ref,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         try:
@@ -101,17 +103,18 @@ def main():
         config=outer/"engineering.json"
         config.write_text(json.dumps({"version":1,"workspace":str(root),"artifacts":str(evidence),
           "services":{"app":{"argv":[sys.executable,"server.py",str(serviceport)],"health":f"http://127.0.0.1:{serviceport}/health",
-                            "debugArgv":[str(outer/"crash")],"lifetimeSeconds":120}},
+                            "debugArgv":[str(outer/"crash")],"lifetimeSeconds":120},
+                      "debug":{"argv":[str(outer/"debug")],"health":f"http://127.0.0.1:{serviceport}/health","debugArgv":[str(outer/"debug")]}},
           "browser":{"origin":f"http://127.0.0.1:{serviceport}","executable":chromium,
-                     "allowNoSandbox":True,"viewports":{"desktop":{"width":800,"height":600},"mobile":{"width":360,"height":640}},
+                     "allowNoSandbox":True,"allowInlineImages":True,"viewports":{"desktop":{"width":800,"height":600},"mobile":{"width":360,"height":640}},
                      "baselines":baselines},
           "edge":{"summary":str(edge),"tenant":"fixture","device":"device-a","stream":"runtime","epoch":1}}))
         # MCP entry explicitly authorized by the disposable fixture operator.
-        read_only=["runtime_status","runtime_logs","runtime_health","runtime_edge","browser_dom","browser_ax","browser_events"]
-        effects=["runtime_start","runtime_stop","runtime_debug","browser_open","browser_navigate","browser_click","browser_fill","browser_screenshot","browser_compare","browser_close"]
+        read_only=["runtime_status","runtime_logs","runtime_health","runtime_edge","browser_dom","browser_ax","browser_events","browser_view_capture","debug_stack"]
+        effects=["runtime_start","runtime_stop","runtime_debug","browser_open","browser_navigate","browser_click","browser_fill","browser_screenshot","browser_compare","browser_close","debug_open","debug_breakpoint","debug_resume","debug_remove","debug_close"]
         mcp=outer/"mcp.json";mcp.write_text(json.dumps({"version":1,"mcpServers":{"engineering":{
             "command":sys.executable,"args":[str(tools/"jani_engineering_mcp.py"),"--config",str(config),"--trusted-workspace"],
-            "runInWorktree":True,"tools":read_only+effects,"readOnly":read_only,"allow":effects,"timeoutSeconds":60}}}))
+            "runInWorktree":True,"tools":read_only+effects,"readOnly":read_only,"allow":effects,"imageTools":["browser_view_capture"],"timeoutSeconds":60}}}))
         preflight=subprocess.run([jani,"mcp","servers","--repo",str(root),"--state-dir",str(outer/"preflight"),"--mcp-config",str(mcp)],cwd=root,capture_output=True,text=True,timeout=30)
         assert preflight.returncode==0,(preflight.stdout,preflight.stderr)
         assert json.loads(preflight.stdout)["servers"][0]["connected"],preflight.stdout
@@ -169,8 +172,13 @@ finally:p.terminate();p.wait(timeout=5)
                   mc("browser_ax"),mc("browser_events"),mc("browser_close"),
                   mc("browser_open",{"viewport":"mobile"}),mc("browser_navigate",{"path":"/"}),
                   mc("browser_screenshot",{"label":"mobile"}),mc("browser_compare",{"capture":"mobile","baseline":"mobile","label":"mobile_diff"}),
-                  mc("browser_close"),mc("runtime_stop",service)]
-        observed=[];errors=[]
+                  mc("browser_close"),mc("runtime_stop",service),
+                  mc("debug_open",{"service":"debug"}),mc("debug_breakpoint",{"service":"debug","function":"add"}),
+                  mc("debug_resume",{"service":"debug","action":"run"}),mc("debug_resume",{"service":"debug","action":"next"}),
+                  mc("debug_stack",{"service":"debug"}),mc("debug_remove",{"service":"debug","number":"1"}),
+                  mc("debug_resume",{"service":"debug","action":"continue"}),mc("debug_close",{"service":"debug"}),
+                  mc("browser_view_capture",{"label":"fixed"})]
+        observed=[];errors=[];received_images=[]
         class Provider(BaseHTTPRequestHandler):
             def log_message(self,*_):pass
             def do_POST(self):
@@ -199,6 +207,22 @@ finally:p.terminate();p.wait(timeout=5)
                         if i==18:assert d["healthy"] and d["status"]==200,d
                         if i in (22,31):assert d["passed"] and d["changedPixels"]==0,d
                         if i==25:assert "Request checked: DEMO-42" in d["snapshot"],d
+                        if i==34:assert d["state"]=="ready",d
+                        if i==35:assert d["breakpoint"]=="1",d
+                        if i==36:assert d["state"]=="stopped" and 'reason="breakpoint-hit"' in d["stop"],d
+                        if i==37:assert 'reason="end-stepping-range"' in d["stop"],d
+                        if i==38:assert 'func="add"' in d["result"] and 'func="main"' in d["result"],d
+                        if i==40:assert d["state"]=="exited" and 'reason="exited-normally"' in d["stop"],d
+                        if i==41:assert d["closed"],d
+                        if i==len(sequence):
+                            import base64
+                            images=[part["image_url"]["url"] for msg in req["messages"] if isinstance(msg.get("content"),list)
+                                    for part in msg["content"] if part.get("type")=="image_url"]
+                            assert images and images[-1].startswith("data:image/jpeg;base64,"),images
+                            raw=base64.b64decode(images[-1].split(",",1)[1],validate=True)
+                            assert hashlib.sha256(raw).hexdigest()==d["imageSha256"]
+                            assert raw.startswith(b"\xff\xd8\xff")
+                            received_images.append({"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw),"mime":"image/jpeg"})
                     if i<len(sequence):
                         n,a=sequence[i];msg={"role":"assistant","content":None,"tool_calls":[{"id":f"call-{i}","type":"function","function":{"name":n,"arguments":json.dumps(a)}}]}
                     else:msg={"role":"assistant","content":"Fixture repair and browser checks completed; host acceptance is authoritative."}
@@ -214,7 +238,7 @@ finally:p.terminate();p.wait(timeout=5)
             proc=subprocess.run([jani,"deliver","Diagnose and repair the disposable service and browser fixture.",
                    "--repo",str(root),"--state-dir",str(outer/"state"),"--no-worktree","--no-commit",
                    "--allow-write","--write-path","app.json","--mcp-config",str(mcp),"--sandbox","off",
-                   "--max-steps","60","--repair-rounds","0","--accept",shlex.join(accept_argv)],
+                   "--vision","--max-steps","60","--repair-rounds","0","--accept",shlex.join(accept_argv)],
                    cwd=root,env=env,capture_output=True,text=True,timeout=180)
         finally:provider.shutdown();provider.server_close();thread.join(timeout=2)
         assert not errors,(errors,proc.stdout,proc.stderr,observed)
@@ -226,12 +250,12 @@ finally:p.terminate();p.wait(timeout=5)
         assert json.loads((root/"app.json").read_text())==GOOD
         # Evidence includes hashes and actual browser diffs, no source secret or screenshots published.
         result={"phase2":{"initialHealth":observed[1],"logEvidence":observed[2],"debugger":observed[3],
-                  "edge":observed[4],"repairedHealth":observed[17]},
+                  "edge":observed[4],"repairedHealth":observed[17],"interactiveDebugger":{"breakpoint":observed[34],"run":observed[35],"next":observed[36],"stack":observed[37],"removed":observed[38],"continued":observed[39],"closed":observed[40]}},
                 "phase3":{"initialDom":observed[7],"initialAx":observed[8],"badComparison":observed[10],
                   "redirectRefused":True,"desktopComparison":observed[21],"successAx":observed[24],
                   "mobileComparison":observed[30]},
                 "delivery":{"outcome":report["outcome"],"initialHostAcceptanceFailed":True,
-                  "checks":report["checks"],"scriptedModel":True,"toolCalls":len(sequence)},
+                  "checks":report["checks"],"scriptedModel":True,"toolCalls":len(sequence),"providerReceivedImages":received_images},
                 "artifacts":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in evidence.iterdir()},
                 "limitations":["trusted local MCP, not OS confinement","Chromium sandbox disabled only in disposable RunPod fixture","Edge summary fixture, not a new live Edge collector test","scripted known repair, not live model autonomy"]}
         if args.proof_dir:

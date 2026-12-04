@@ -1,6 +1,7 @@
 """P3: persistent Chromium session, bounded DOM/AX and visual evidence."""
 from pathlib import Path
 import io
+import base64
 import time
 from urllib.parse import urlsplit
 
@@ -13,7 +14,7 @@ class Browser:
         self.pw=self.browser=self.context=self.page=None
         self.events=[];self.blocked=0;self.baselines={};self.captures={}
         if self.cfg:
-            exact(self.cfg,("origin","executable","viewports"),("baselines","allowNoSandbox"))
+            exact(self.cfg,("origin","executable","viewports"),("baselines","allowNoSandbox","allowInlineImages"))
             u=loopback_url(self.cfg["origin"])
             require(u.path in ("","/"),"browser origin must not contain path")
             self.origin=f"http://{u.netloc}"
@@ -39,6 +40,7 @@ class Browser:
             tool("browser_fill","Fill a field selected by exact accessible label.",{"label":STR,"value":STR},("label","value")),
             tool("browser_events","Observe bounded page errors and HTTP failures.",{},(),True),
             tool("browser_screenshot","Capture a PNG into the operator evidence directory.",{"label":ID},("label",)),
+            tool("browser_view_capture","Return bounded screenshot pixels from a capture owned by this session, if explicitly enabled by the operator.",{"label":ID},("label",),True),
             tool("browser_compare","Compare a captured PNG with an operator-pinned baseline.",{"capture":ID,"baseline":ID,"label":ID},("capture","baseline","label")),
             tool("browser_close","Close the owned browser session.",{},()),
         ]
@@ -126,6 +128,21 @@ class Browser:
             exact(a,("viewport",));return self.open(name(a["viewport"]))
         if op=="browser_close":
             exact(a);self.close();return {"closed":True}
+        if op=="browser_view_capture":
+            exact(a,("label",));label=name(a["label"])
+            require(self.cfg.get("allowInlineImages") is True,"inline images not authorized by adapter operator")
+            require(label in self.captures,"capture not owned by this session")
+            raw=read_bytes(self.artifacts/(label+".png"),16*1024*1024)
+            require(digest(raw)==self.captures[label],"capture digest mismatch")
+            from PIL import Image
+            with Image.open(io.BytesIO(raw)) as source:
+                require(source.format=="PNG" and source.width*source.height<=1920*1920,"invalid capture")
+                source.thumbnail((1024,1024))
+                out=io.BytesIO();source.convert("RGB").save(out,format="JPEG",quality=80,optimize=True)
+            encoded=out.getvalue()
+            require(len(encoded)<=512*1024,"inline screenshot exceeds budget")
+            return {"captureSha256":digest(raw),"imageSha256":digest(encoded),
+                    "transcoded":True,"_inline_image":{"type":"image","mimeType":"image/jpeg","data":base64.b64encode(encoded).decode("ascii")}}
         if op=="browser_compare":
             exact(a,("capture","baseline","label"));return self.compare(a)
         require(self.page is not None and not self.page.is_closed(),"no browser session")

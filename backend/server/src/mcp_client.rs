@@ -65,6 +65,7 @@ pub struct McpTool {
     pub read_only: bool,
     /// The operator listed it as running without asking.
     pub allowed: bool,
+    pub image_allowed: bool,
 }
 
 type Outbound = Box<dyn FnMut(&Value) -> JResult<()> + Send>;
@@ -217,6 +218,7 @@ impl McpClients {
                 schema: input_schema(&entry["inputSchema"]),
                 read_only: listed_as(&server.read_only),
                 allowed: listed_as(&server.allow),
+                image_allowed: listed_as(&server.image_tools),
             });
         }
         if skipped > 0 {
@@ -272,6 +274,7 @@ impl McpClients {
         name: &str,
         arguments: &Value,
         cancelled: Option<&AtomicBool>,
+        image_state: Option<&Path>,
     ) -> JResult<(Value, Option<String>)> {
         let tool = self.tool(name).ok_or("unknown MCP tool")?.clone();
         let connection = self
@@ -287,17 +290,64 @@ impl McpClients {
         let text = result_text(&reply);
         let failed = reply["isError"].as_bool() == Some(true);
         let shown = truncate(&text, MAX_RESULT_BYTES);
+        let mut data = json!({
+            "server": tool.server,
+            "tool": tool.tool,
+            "untrusted": true,
+            "content": shown,
+            "truncated": shown.len() < text.len(),
+        });
+        if !failed && tool.image_allowed {
+            if let Some(directory) = image_state {
+                if let Some(image) = keep_mcp_image(&reply, directory)? {
+                    data["image"] = image;
+                    if let Some(content) = data["content"].as_str() {
+                        data["content"] = json!(content.replace("\n[image content omitted]", ""));
+                    }
+                }
+            }
+        }
         Ok((
-            json!({
-                "server": tool.server,
-                "tool": tool.tool,
-                "untrusted": true,
-                "content": shown,
-                "truncated": shown.len() < text.len(),
-            }),
+            data,
             failed.then(|| "the MCP server reported that the call failed".to_string()),
         ))
     }
+}
+
+// Only a single bounded inline PNG/JPEG block is accepted; never fetch a URL
+// or read a server-provided path. Store only a digest reference in the transcript.
+fn keep_mcp_image(reply: &Value, state: &Path) -> JResult<Option<Value>> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let Some(blocks) = reply["content"].as_array() else {
+        return Ok(None);
+    };
+    let mut blocks = blocks.iter().filter(|v| v["type"] == "image");
+    let Some(block) = blocks.next() else {
+        return Ok(None);
+    };
+    if blocks.next().is_some() {
+        return Err("only one MCP image per call".into());
+    }
+    let encoded = block["data"].as_str().ok_or("missing MCP image bytes")?;
+    if encoded.len() > 700_000 {
+        return Err("MCP image exceeds transport budget".into());
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "invalid MCP image base64")?;
+    if bytes.len() > 512 * 1024 {
+        return Err("MCP image exceeds 512 KiB limit".into());
+    }
+    let mime = block["mimeType"].as_str().ok_or("missing MCP image type")?;
+    let valid = match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        _ => false,
+    };
+    if !valid {
+        return Err("unsupported or mismatched MCP image type".into());
+    }
+    crate::images::keep(state, "MCP screenshot", &bytes).map(Some)
 }
 
 /// `jani mcp servers`: start the configured servers and show what they offer.
@@ -712,6 +762,25 @@ fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_image_validation_refuses_multiple_wrong_mime_and_oversize() {
+        let state =
+            std::env::temp_dir().join(format!("jani-mcp-image-{}", crate::process::unique_id()));
+        std::fs::create_dir_all(&state).unwrap();
+        let good = json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM0sAAAAASUVORK5CYII="});
+        assert!(keep_mcp_image(&json!({"content":[good.clone(),good.clone()]}), &state).is_err());
+        let mut wrong = good.clone();
+        wrong["mimeType"] = json!("image/jpeg");
+        assert!(keep_mcp_image(&json!({"content":[wrong]}), &state).is_err());
+        let mut large = good.clone();
+        large["data"] = json!("A".repeat(700_001));
+        assert!(keep_mcp_image(&json!({"content":[large]}), &state).is_err());
+        assert!(keep_mcp_image(&json!({"content":[good]}), &state)
+            .unwrap()
+            .is_some());
+        std::fs::remove_dir_all(state).unwrap();
+    }
 
     #[test]
     fn model_names_are_safe_for_both_providers() {

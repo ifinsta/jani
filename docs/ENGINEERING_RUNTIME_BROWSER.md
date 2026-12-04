@@ -6,10 +6,10 @@ local MCP server, not a second authorization system or OS sandbox.
 
 ## Install and configure
 
-Install trusted copies of the following six Python modules outside the
+Install trusted copies of the following seven Python modules outside the
 agent-writable worktree:
 `jani_engineering_mcp.py`, `jani_engineering_common.py`, `jani_runtime.py`,
-`jani_process_guard.py`, `jani_browser.py`, `edge_telemetry_summary.py`.
+`jani_process_guard.py`, `jani_browser.py`, `jani_debugger.py`, `edge_telemetry_summary.py`.
 Use an operator-owned Python 3.11+ environment. Jani canonicalizes executable
 paths; create a venv with `--copies` rather than a symlink-only interpreter.
 
@@ -108,7 +108,7 @@ bound to that actual worktree, not the operator's original checkout.
   process served a port; use a dedicated fixture port.
 - `runtime_debug`: fixed GDB batch launch, run and bounded thread backtrace
   of an operator-configured target. No arbitrary commands, expression
-  evaluation, attach or interactive stepping.
+  evaluation or attach. Persistent debugging is described below.
 - `runtime_edge`: read exact-scope summary counters via the existing Edge
   reader or configured local inspector. The summary is untrusted operational
   evidence, not an attestation.
@@ -143,8 +143,8 @@ browser internals, a hostile local application or deliberate process escape
 are not fully contained by Playwright routing. Run in independently isolated
 test infrastructure. Chromium sandbox is requested by default; an explicit
 `allowNoSandbox: true` is only for trusted isolated qualification.
-Screenshots remain operator evidence; the model receives artifact metadata,
-DOM/AX and comparison results, not inline image pixels. No automatic
+Screenshots remain operator evidence by default. Explicitly authorized local
+vision runs can also receive bounded inline screenshot pixels (see below). No automatic
 baseline updates, human approval, general web automation or WCAG certification.
 
 ## Reproduce the acceptance gate
@@ -169,3 +169,86 @@ Edge summary intake is exercised against a synthetic scope; the real native
 collector/inspector qualification remains separately documented in
 [Edge observability](EDGE_OBSERVABILITY.md). See the dated RunPod evidence
 for scope, limitations and actual measured results.
+
+## Follow-up: interactive debugger
+
+The operator-pinned debug executable can now be opened with `debug_open`.
+Use `debug_breakpoint` with a function symbol or canonical workspace source
+path and line, `debug_resume` with run/next/step/finish/continue,
+`debug_stack`, `debug_remove` and `debug_close`. The GDB/MI session is
+persistent and bounded, uses a separate liveness watchdog, suppresses
+inferior console output and frame argument values, and closes on transport
+failure or an eight-second operation timeout. No arbitrary MI, attach,
+expression evaluation, or memory writes. Add only authorized effectful
+operations to the MCP allowlist; stack is read-only. Real breakpoint hit,
+step, stack, removal and normal exit were exercised through Jani's broker.
+Process-group supervision is not an escape-proof process namespace.
+
+## Follow-up: screenshot pixels for a vision model
+
+The browser config may explicitly set `"allowInlineImages": true`. The
+MCP operator must additionally list `"imageTools": ["browser_view_capture"]`
+and expose that operation. Jani requires explicit `--vision`, and governed
+runs still refuse image egress. Only local stdio MCP servers can request this
+opt-in. The adapter verifies capture ownership and digest, transcodes the
+PNG to a bounded JPEG (at most 1024 pixels on the longest side, 512 KiB),
+and returns one MCP image block. Jani validates MIME and base64, stores
+digest-addressed bytes, and expands a reference into an image part of the
+next provider request. No server-provided path or remote URL is fetched.
+Screenshots are sensitive and not text-redactable; use only authorized
+content and a trusted vision provider. A live Qwen3-VL test read a random
+synthetic code from pixels with no DOM/AX tools exposed.
+
+## Follow-up: kernel confinement
+
+`jani_engineering_isolation.py` is an opt-in operator-owned MCP launcher;
+install it alongside the trusted modules. Run it under a dedicated
+non-root UID with an externally provisioned, reviewed configuration and
+profile. In the MCP server entry, replace the adapter args with
+`["/trusted/tools/jani_engineering_isolation.py", "--config",
+"/trusted/engineering.json", "--profile", "/trusted/isolation.json",
+"--mode", "landlock"]` (or explicitly select `namespace`). Keep the
+interpreter and all modules outside the agent-writable worktree. The
+profile has version 1, exact workspace, canonical absolute `readOnly`
+paths including the worktree and installed tool dependencies, owner-private
+`writable` directories including the configured artifacts and a separate
+`scratch` directory, and explicitly permitted `tcpPorts`. No writable
+scope may overlap trusted read paths. Review read paths carefully: an
+approved directory permits its subtree.
+
+Landlock mode requires Linux x86_64/aarch64 ABI 4 or newer and applies
+filesystem and TCP port rules, no-new-privileges, and a cleared environment
+before executing the adapter. The runtime and browser children inherit the
+kernel rules. This does **not** restrict destination addresses within an
+allowed TCP port, UDP, arbitrary IPC, or all special files/devices.
+It is not full production network or process confinement.
+
+Namespace mode requires working Bubblewrap user, mount, PID, network, IPC
+and UTS namespaces, a minimal read-only mount profile and private /proc,
+/dev and /tmp. It never falls back to an unconfined process. Chromium
+sandboxing remains independently configurable; do not disable it for
+untrusted production pages. On RunPod the host denied new user namespaces;
+strict mode refused to start. Landlock was independently exercised under a
+non-root UID with real runtime/browser processes, denied outside reads and
+writes, denied writes to the worktree, and denied unapproved TCP bind/connect.
+A real rendered screenshot and health 200 were obtained in the narrower
+profile. Full namespace and production-host qualification remain open.
+
+## Follow-up: independent live model and Edge qualification
+
+`tools/verify_engineering_p23_live.py` uses the operator-configured
+`JANI_API_BASE`, `JANI_MODEL` and provider credential environment.
+It does not script provider responses. The Qwen3 8B model, deployed via
+WebOps on an isolated GPU pod, completed the scoped repair and independent
+host acceptance in one round. This is a bounded synthetic task, not a
+general engineering benchmark. `tools/verify_engineering_vision_live.py`
+qualifies actual screenshot perception; `tools/verify_engineering_isolation.py`
+qualifies real kernel filesystem/TCP restrictions and checks strict-mode
+startup. Run the latter as a dedicated non-root fixture user, not root.
+
+The connected Edge native Rust collector, producer, ingest and inspector
+were built and exercised in a separate disposable test workspace. Seven
+native transport scenarios passed; a real collection run delivered two
+observations, and Jani's `runtime_edge` consumed the actual local
+inspector result. Edge remains the telemetry owner. No private Edge/IITF
+source or credentials are published in Jani. No production activation.

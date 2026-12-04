@@ -138,6 +138,13 @@ These are operator inputs only. No worktree or settings file can add to them. Th
 
 ### MCP servers
 
+Local stdio MCP entries may explicitly list `imageTools` to allow
+one bounded inline PNG/JPEG image block from each named tool. This requires
+explicit Jani `--vision`, remains unavailable in governed runs, and is
+not accepted for HTTP MCP servers. Images can contain sensitive content;
+use only approved sources and providers. See
+[engineering runtime/browser](ENGINEERING_RUNTIME_BROWSER.md).
+
 The file is strict JSON, at most 64 KB: `{"version": 1, "mcpServers": {NAME: {...}}}`, with at most 16 servers and names of 1 to 24 letters, digits or hyphens.
 
 | Field | Meaning |

@@ -128,3 +128,16 @@ Chromium at desktop and mobile widths. This establishes an end-to-end
 baseline for both phase gates, not broad autonomous live-model acceptance,
 production containment or a new native Edge collector qualification.
 Phase 4 has not begun.
+
+### P2/P3 follow-up — live qualification
+
+Persistent GDB/MI breakpoint and stepping operations, explicit local MCP
+vision output, optional Linux kernel isolation, and repeatable live-model
+acceptance are implemented. Real Edge native collection and direct
+inspector consumption passed. Live WebOps-hosted Qwen3 8B repaired the
+disposable service/browser fixture and independent acceptance passed;
+Qwen3-VL 8B read a screenshot-only randomized code. Landlock ABI 4
+filesystem/TCP-port confinement was exercised with actual non-root
+runtime/browser children. Full namespace confinement was blocked by
+RunPod host policy and remains unqualified; no automatic fallback or
+production certification. Phase 4 has not begun.

@@ -130,6 +130,55 @@ impl Fixture {
     }
 }
 
+#[test]
+fn inline_mcp_image_requires_both_local_tool_opt_in_and_vision() {
+    for (allow_image, vision, should_send) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let fixture = Fixture::new();
+        let Some(config) = fixture.local(json!({
+            "readOnly":["lookup"],
+            "imageTools":if allow_image {json!(["lookup"])} else {json!([])}
+        })) else {
+            return;
+        };
+        let code=SERVER.replace(
+            r#"[{"type": "text", "text": text}]"#,
+            r#"[{"type": "text", "text": text},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM0sAAAAASUVORK5CYII="}]"#);
+        std::fs::write(fixture.home.join("server.py"), code).unwrap();
+        let model = start(vec![
+            tool(1, "mcp__fix__lookup", json!({"query":"image"})),
+            say("done"),
+        ]);
+        ok(&fixture.jani(
+            &model,
+            &config,
+            &[
+                "--print",
+                "inspect image",
+                if vision { "--vision" } else { "--no-vision" },
+            ],
+        ));
+        let requests = model.requests.lock().unwrap();
+        let request = requests.last().unwrap();
+        let image_parts = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|p| p["type"] == "image_url")
+            .count();
+        assert_eq!(image_parts, usize::from(should_send));
+        assert_eq!(
+            request.to_string().contains("data:image/png;base64,"),
+            should_send
+        );
+    }
+}
+
 /// What the model was told by each tool call, in order.
 fn results(model: &Scripted) -> Vec<Value> {
     let requests = model.requests.lock().unwrap();
