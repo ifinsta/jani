@@ -1,0 +1,91 @@
+name: Engineering qualification
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/engineering-qualification.yml'
+      - 'tools/verify_engineering_docker.py'
+      - 'tools/qualification_summary.py'
+      - 'tools/test_qualification_summary.py'
+      - 'tools/jani_remote_targets.py'
+      - 'tools/jani_runpod.py'
+      - 'backend/server/src/eval.rs'
+      - 'eval/engineering/**'
+  workflow_dispatch:
+    inputs:
+      live_deepseek:
+        description: Run paid DeepSeek V4 Pro engineering baseline
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  host-qualification:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build Jani
+        run: cargo build --locked -p jani
+      - name: Validate independent acceptance harness
+        run: |
+          python3 -m unittest discover -s tools -p test_qualification_summary.py -v
+          target/debug/jani eval validate eval/engineering --sandbox off
+      - name: Qualify actual Docker lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull python:3.12-slim
+          image="$(docker image inspect python:3.12-slim --format '{{.Id}}')"
+          python3 tools/verify_engineering_docker.py --jani target/debug/jani --image "$image" --out "$RUNNER_TEMP/docker-qualification.json" --disposable
+          cat "$RUNNER_TEMP/docker-qualification.json" >> "$GITHUB_STEP_SUMMARY"
+  deepseek-baseline:
+    # Never expose paid credentials on a push, PR, or non-main ref.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.live_deepseek
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare isolated execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          JANI_REQUIRE_SANDBOX=1 cargo test --locked -p jani --test sandbox_confinement -- --nocapture
+          cargo build --locked -p jani
+          target/debug/jani eval validate eval/engineering --sandbox bwrap --sandbox-net loopback
+      - name: Run paid live model baseline
+        env:
+          JANI_API_KEY: ${{ secrets.JANI_DEEPSEEK_API_KEY }}
+          JANI_API_BASE: https://api.deepseek.com/v1
+          JANI_MODEL: deepseek-v4-pro
+          JANI_USER_SETTINGS: ${{ runner.temp }}/jani-live-settings.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$JANI_API_KEY" || { echo "Missing JANI_DEEPSEEK_API_KEY repository secret"; exit 1; }
+          # No raw provider output, prompts, journals or credential-bearing
+          # process environment is published to Actions artifacts.
+          target/debug/jani eval run eval/engineering --out "$RUNNER_TEMP/deepseek-results" --exec smart --sandbox bwrap --sandbox-net loopback --max-steps 18 --max-output-tokens 8192 --repair-rounds 1 >"$RUNNER_TEMP/deepseek-private.log" 2>&1
+      - name: Report independent acceptance
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/deepseek-results/results.json" || { echo "No completed live evaluation; gate not passed"; exit 1; }
+          rc=0
+          python3 tools/qualification_summary.py "$RUNNER_TEMP/deepseek-results/results.json" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/deepseek-summary.json" || rc=$?
+          if test -f "$RUNNER_TEMP/deepseek-summary.json"; then
+            printf '\n## DeepSeek independent baseline\n\n' >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/deepseek-summary.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+      - name: Remove private run data
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/deepseek-results" "$RUNNER_TEMP/deepseek-private.log" "$RUNNER_TEMP/jani-live-settings.json"
