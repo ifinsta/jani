@@ -1,0 +1,69 @@
+{
+  "phase": 0,
+  "status": "verified_local_linux_baseline",
+  "sourceCommit": "2bf33ed9a004106ab714ad7e4e86f7a7b0487d5c",
+  "sourceTree": "8bab73aeeb15cca087482b931c978d0c3ae45067",
+  "environment": {
+    "provider": "RunPod",
+    "image": "rust:1.95-bookworm",
+    "vCPU": 4,
+    "RAMGiB": 8,
+    "rustc": "1.95.0"
+  },
+  "workspaceTests": {
+    "passed": 1009,
+    "failed": 0,
+    "ignored": 1,
+    "targets": 34,
+    "ignoredTest": "plugins::tests::sidecar_bwrap_brokers_requests_inside_the_network_boundary",
+    "ignoreReason": "requires a working Linux Bubblewrap backend",
+    "logSha256": "8374d32878c51e76cc87f656bd011f3302d71ab02f570a5bbc9c3e2a8801a50c"
+  },
+  "nativeCliTests": {
+    "passed": 4,
+    "failed": 0
+  },
+  "clippy": {
+    "exitCode": 0,
+    "logSha256": "3edce4d809d4fbc36f004d45ee2a8abbe089fed2db444bd23555a464ec363bfc"
+  },
+  "formatCheck": "passed",
+  "architectureCheck": "passed",
+  "documentationCheck": {
+    "normativeDocuments": 63,
+    "coreContracts": 12
+  },
+  "claimsStrict": {
+    "unresolved": 0
+  },
+  "smoke": {
+    "catalogueFamilies": 12,
+    "registeredAdapter": "workspace.fingerprint",
+    "observation": {
+      "bytes": 13,
+      "doesNotProveOutcome": true,
+      "observation": "file_digest",
+      "path": "src/main.rs",
+      "sha256": "536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4"
+    },
+    "negativeCases": 7,
+    "journal": {
+      "events": 11,
+      "ok": true,
+      "last_digest": "441c86f5b723c15aae6575f3fed96818038cecdf95648a5ed0e9f8360b4f06ae"
+    }
+  },
+  "limitations": [
+    "Local worktree adapter only",
+    "Cooperative cancellation; blocked OS calls are not preempted",
+    "Legacy operations retain their implementations",
+    "Filesystem path checks are not atomic against hostile races",
+    "No live model provider or production certification",
+    "Bubblewrap isolation not exercised"
+  ],
+  "notes": [
+    "Initial audit assertion expected completed rather than executed; corrected to the existing broker event contract.",
+    "Claims register regenerated after adding programme documentation; strict check then passed.",
+    "Source tests preceded documentation claims register regeneration; Rust source tree unchanged."
+  ]
+}
