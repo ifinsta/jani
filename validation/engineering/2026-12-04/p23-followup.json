@@ -1,0 +1,546 @@
+{
+  "date": "2026-12-04",
+  "phases": [
+    2,
+    3
+  ],
+  "implementationCommit": "1a1901431575f6f902dd33022e321659aefeb27f",
+  "implementationTree": "a0a557d3be9c75f26cb500ef5dcd16bfa85a09e6",
+  "environment": {
+    "provider": "RunPod",
+    "gpu": "RTX 4090",
+    "gpuMemoryGiB": 24,
+    "rust": "1.95",
+    "chromium": "156.0.8078.114",
+    "gdb": "13.1",
+    "linux": "6.8.0-149-generic",
+    "landlockAbi": 4,
+    "webopsCommit": "1cde9b685767586efea680edfa5e5c0d175d4b78",
+    "ollama": "0.40.21",
+    "webopsPython": "3.12.16"
+  },
+  "regression": {
+    "rustPassed": 1023,
+    "rustFailed": 0,
+    "rustIgnored": 1,
+    "targets": 35,
+    "clippy": "passed",
+    "fmt": "passed",
+    "architecture": "passed",
+    "docs": "passed",
+    "claims": "passed",
+    "engineeringPythonPassed": 7,
+    "edgeSummaryPythonPassed": 6,
+    "edgeNativeTransportPassed": 7
+  },
+  "edgeSourceTree": "e5112244de0cf817580a08027c5358c9f2b632f4",
+  "iitfSourceTree": "11b8bbfa620d300ef3d94538415608fbd203367a",
+  "qualification": {
+    "scriptedExtensions": {
+      "phase2": {
+        "initialHealth": {
+          "status": 503,
+          "healthy": false,
+          "latencyMs": 3,
+          "redirectFollowed": false
+        },
+        "logEvidence": {
+          "entries": [
+            {
+              "sequence": 1,
+              "stream": "stdout",
+              "text": "CONFIG_NOT_READY: health configuration false"
+            },
+            {
+              "sequence": 2,
+              "stream": "stderr",
+              "text": "127.0.0.1 - - [04/Dec/2026 07:52:45] \"GET /health HTTP/1.1\" 503 -"
+            },
+            {
+              "sequence": 3,
+              "stream": "stdout",
+              "text": "CONFIG_NOT_READY: health configuration false"
+            },
+            {
+              "sequence": 4,
+              "stream": "stderr",
+              "text": "127.0.0.1 - - [04/Dec/2026 07:52:45] \"GET /health HTTP/1.1\" 503 -"
+            }
+          ],
+          "lastSequence": 4,
+          "truncated": false
+        },
+        "debugger": {
+          "exitCode": 0,
+          "backtrace": [
+            {
+              "sequence": 1,
+              "stream": "stderr",
+              "text": "warning: Error disabling address space randomization: Operation not permitted"
+            },
+            {
+              "sequence": 2,
+              "stream": "stdout",
+              "text": "[Thread debugging using libthread_db enabled]"
+            },
+            {
+              "sequence": 3,
+              "stream": "stdout",
+              "text": "Using host libthread_db library \"/lib/x86_64-linux-gnu/libthread_db.so.1\"."
+            },
+            {
+              "sequence": 4,
+              "stream": "stdout",
+              "text": ""
+            },
+            {
+              "sequence": 5,
+              "stream": "stdout",
+              "text": "Program received signal SIGABRT, Aborted."
+            },
+            {
+              "sequence": 6,
+              "stream": "stdout",
+              "text": "__pthread_kill_implementation (threadid=<optimized out>, signo=signo@entry=6, no_tid=no_tid@entry=0) at ./nptl/pthread_kill.c:44"
+            },
+            {
+              "sequence": 7,
+              "stream": "stderr",
+              "text": "44\t./nptl/pthread_kill.c: No such file or directory."
+            },
+            {
+              "sequence": 8,
+              "stream": "stdout",
+              "text": ""
+            },
+            {
+              "sequence": 9,
+              "stream": "stdout",
+              "text": "Thread 1 (Thread 0x7cd1795d9740 (LWP 18754) \"crash\"):"
+            },
+            {
+              "sequence": 10,
+              "stream": "stdout",
+              "text": "#0  __pthread_kill_implementation (threadid=<optimized out>, signo=signo@entry=6, no_tid=no_tid@entry=0) at ./nptl/pthread_kill.c:44"
+            },
+            {
+              "sequence": 11,
+              "stream": "stdout",
+              "text": "#1  0x00007cd179666f4f in __pthread_kill_internal (signo=6, threadid=<optimized out>) at ./nptl/pthread_kill.c:78"
+            },
+            {
+              "sequence": 12,
+              "stream": "stdout",
+              "text": "#2  0x00007cd179617fb2 in __GI_raise (sig=sig@entry=6) at ../sysdeps/posix/raise.c:26"
+            },
+            {
+              "sequence": 13,
+              "stream": "stdout",
+              "text": "#3  0x00007cd179602472 in __GI_abort () at ./stdlib/abort.c:79"
+            },
+            {
+              "sequence": 14,
+              "stream": "stdout",
+              "text": "#4  0x0000606c18d55142 in injected_fault () at /tmp/jani-p23-4ai0fq1h/crash.c:2"
+            },
+            {
+              "sequence": 15,
+              "stream": "stdout",
+              "text": "#5  0x0000606c18d5514b in main () at /tmp/jani-p23-4ai0fq1h/crash.c:3"
+            }
+          ],
+          "truncated": false,
+          "debugger": "gdb",
+          "target": "app",
+          "requiresVerification": true
+        },
+        "edge": {
+          "summary": {
+            "schema": "edge.telemetry.summary/1",
+            "scope": {
+              "tenant": "fixture",
+              "device": "device-a",
+              "stream": "runtime",
+              "epoch": 1
+            },
+            "accepted": 3,
+            "last_sequence": 3
+          },
+          "sha256": "22b9a1aa928e8a801866716b4ed3349e7012868ed595a92bc24fb41385da58ae",
+          "source": "operator_summary",
+          "sourceAuthenticated": false,
+          "remoteExecution": false
+        },
+        "repairedHealth": {
+          "status": 200,
+          "healthy": true,
+          "latencyMs": 1,
+          "redirectFollowed": false
+        },
+        "interactiveDebugger": {
+          "breakpoint": {
+            "state": "ready",
+            "result": "done,bkpt={number=\"1\",type=\"breakpoint\",disp=\"keep\",enabled=\"y\",addr=\"0x0000000000001130\",func=\"add\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"2\",thread-groups=[\"i1\"],times=\"0\",original-location=\"add\"}",
+            "stop": null,
+            "records": [
+              "6^done,bkpt={number=\"1\",type=\"breakpoint\",disp=\"keep\",enabled=\"y\",addr=\"0x0000000000001130\",func=\"add\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"2\",thread-groups=[\"i1\"],times=\"0\",original-location=\"add\"}"
+            ],
+            "breakpoint": "1"
+          },
+          "run": {
+            "state": "stopped",
+            "result": "running",
+            "stop": "*stopped,reason=\"breakpoint-hit\",disp=\"keep\",bkptno=\"1\",frame={addr=\"0x00005b8208ca5130\",func=\"add\",args=[{name=\"x\"}],file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"2\",arch=\"i386:x86-64\"},thread-id=\"1\",stopped-threads=\"all\",core=\"81\"",
+            "records": [
+              "=thread-group-started,id=\"i1\",pid=\"23709\"",
+              "=thread-created,id=\"1\",group-id=\"i1\"",
+              "=breakpoint-modified,bkpt={number=\"1\",type=\"breakpoint\",disp=\"keep\",enabled=\"y\",addr=\"0x00005b8208ca5130\",func=\"add\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"2\",thread-groups=[\"i1\"],times=\"0\",original-location=\"add\"}",
+              "=library-loaded,id=\"/lib64/ld-linux-x86-64.so.2\",target-name=\"/lib64/ld-linux-x86-64.so.2\",host-name=\"/lib64/ld-linux-x86-64.so.2\",symbols-loaded=\"0\",thread-group=\"i1\",ranges=[{from=\"0x0000705aac9a9060\",to=\"0x0000705aac9ce111\"}]",
+              "7^running",
+              "*running,thread-id=\"all\"",
+              "=library-loaded,id=\"/lib/x86_64-linux-gnu/libc.so.6\",target-name=\"/lib/x86_64-linux-gnu/libc.so.6\",host-name=\"/lib/x86_64-linux-gnu/libc.so.6\",symbols-loaded=\"0\",thread-group=\"i1\",ranges=[{from=\"0x0000705aac7e1380\",to=\"0x0000705aac93522d\"}]",
+              "=breakpoint-modified,bkpt={number=\"1\",type=\"breakpoint\",disp=\"keep\",enabled=\"y\",addr=\"0x00005b8208ca5130\",func=\"add\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"2\",thread-groups=[\"i1\"],times=\"1\",original-location=\"add\"}",
+              "*stopped,reason=\"breakpoint-hit\",disp=\"keep\",bkptno=\"1\",frame={addr=\"0x00005b8208ca5130\",func=\"add\",args=[{name=\"x\"}],file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"2\",arch=\"i386:x86-64\"},thread-id=\"1\",stopped-threads=\"all\",core=\"81\""
+            ]
+          },
+          "next": {
+            "state": "stopped",
+            "result": "running",
+            "stop": "*stopped,reason=\"end-stepping-range\",frame={addr=\"0x00005b8208ca5139\",func=\"add\",args=[{name=\"x\"}],file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"3\",arch=\"i386:x86-64\"},thread-id=\"1\",stopped-threads=\"all\",core=\"82\"",
+            "records": [
+              "8^running",
+              "*running,thread-id=\"all\"",
+              "*stopped,reason=\"end-stepping-range\",frame={addr=\"0x00005b8208ca5139\",func=\"add\",args=[{name=\"x\"}],file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"3\",arch=\"i386:x86-64\"},thread-id=\"1\",stopped-threads=\"all\",core=\"82\""
+            ]
+          },
+          "stack": {
+            "state": "stopped",
+            "result": "done,stack=[frame={level=\"0\",addr=\"0x00005b8208ca5139\",func=\"add\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"3\",arch=\"i386:x86-64\"},frame={level=\"1\",addr=\"0x00005b8208ca514c\",func=\"main\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"5\",arch=\"i386:x86-64\"}]",
+            "stop": null,
+            "records": [
+              "9^done,stack=[frame={level=\"0\",addr=\"0x00005b8208ca5139\",func=\"add\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"3\",arch=\"i386:x86-64\"},frame={level=\"1\",addr=\"0x00005b8208ca514c\",func=\"main\",file=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",fullname=\"/tmp/jani-p23-4ai0fq1h/work/debug.c\",line=\"5\",arch=\"i386:x86-64\"}]"
+            ]
+          },
+          "removed": {
+            "state": "stopped",
+            "result": "done",
+            "stop": null,
+            "records": [
+              "10^done"
+            ]
+          },
+          "continued": {
+            "state": "exited",
+            "result": "running",
+            "stop": "*stopped,reason=\"exited-normally\"",
+            "records": [
+              "11^running",
+              "*running,thread-id=\"all\"",
+              "=thread-exited,id=\"1\",group-id=\"i1\"",
+              "=thread-group-exited,id=\"i1\",exit-code=\"0\"",
+              "*stopped,reason=\"exited-normally\""
+            ]
+          },
+          "closed": {
+            "closed": true
+          }
+        }
+      },
+      "phase3": {
+        "initialDom": {
+          "elements": [
+            {
+              "tag": "a",
+              "role": null,
+              "label": null,
+              "text": "Skip to content",
+              "visible": true,
+              "x": 16,
+              "y": -80,
+              "width": 146,
+              "height": 43,
+              "disabled": false
+            },
+            {
+              "tag": "h1",
+              "role": null,
+              "label": null,
+              "text": "Request check",
+              "visible": true,
+              "x": 184,
+              "y": 75,
+              "width": 432,
+              "height": 34,
+              "disabled": false
+            },
+            {
+              "tag": "label",
+              "role": null,
+              "label": null,
+              "text": "Reference",
+              "visible": true,
+              "x": 184,
+              "y": 191,
+              "width": 432,
+              "height": 19,
+              "disabled": false
+            },
+            {
+              "tag": "input",
+              "role": null,
+              "label": null,
+              "text": "",
+              "visible": true,
+              "x": 184,
+              "y": 216,
+              "width": 432,
+              "height": 45,
+              "disabled": false
+            },
+            {
+              "tag": "button",
+              "role": null,
+              "label": null,
+              "text": "Check request",
+              "visible": true,
+              "x": 184,
+              "y": 277,
+              "width": 139,
+              "height": 44,
+              "disabled": true
+            },
+            {
+              "tag": "p",
+              "role": "status",
+              "label": null,
+              "text": "Ready for a reference.",
+              "visible": true,
+              "x": 184,
+              "y": 353,
+              "width": 432,
+              "height": 24,
+              "disabled": false
+            }
+          ],
+          "truncated": false,
+          "path": "/"
+        },
+        "initialAx": {
+          "snapshot": "- link \"Skip to content\":\n  - /url: \"#main\"\n- main:\n  - heading \"Request check\" [level=1]\n  - paragraph: Enter a test reference to confirm the service is responding.\n  - text: Reference\n  - textbox \"Reference\"\n  - button \"Check request\" [disabled]\n  - status: Ready for a reference.",
+          "truncated": false
+        },
+        "badComparison": {
+          "artifact": "bad_diff.png",
+          "sha256": "1aa0678cc6d0fcb3b749073b725494a2d52f83575884974558435d34d4a4ca79",
+          "bytes": 3782,
+          "baselineSha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+          "captureSha256": "0ad875b687c0cdedf67220f85b8687d963d38c66e2a27a45d17e44e836218456",
+          "changedPixels": 6096,
+          "changedRatio": 0.0127,
+          "maxChangedRatio": 0,
+          "passed": false,
+          "width": 800,
+          "height": 600,
+          "humanApproval": false
+        },
+        "redirectRefused": true,
+        "desktopComparison": {
+          "artifact": "fixed_diff.png",
+          "sha256": "0e78e1e00e1b64efefcadff280b26c47573f6b85aa1a36b6d7773abfbc2088f9",
+          "bytes": 1476,
+          "baselineSha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+          "captureSha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "maxChangedRatio": 0,
+          "passed": true,
+          "width": 800,
+          "height": 600,
+          "humanApproval": false
+        },
+        "successAx": {
+          "snapshot": "- link \"Skip to content\":\n  - /url: \"#main\"\n- main:\n  - heading \"Request check\" [level=1]\n  - paragraph: Enter a test reference to confirm the service is responding.\n  - text: Reference\n  - textbox \"Reference\": DEMO-42\n  - button \"Check request\"\n  - status: \"Request checked: DEMO-42\"",
+          "truncated": false
+        },
+        "mobileComparison": {
+          "artifact": "mobile_diff.png",
+          "sha256": "cc38350306ce3bfec74e918ce17e13e6f624c8c6dc5f7804da948c6db952d630",
+          "bytes": 750,
+          "baselineSha256": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437",
+          "captureSha256": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437",
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "maxChangedRatio": 0,
+          "passed": true,
+          "width": 360,
+          "height": 640,
+          "humanApproval": false
+        }
+      },
+      "delivery": {
+        "outcome": "verified",
+        "initialHostAcceptanceFailed": true,
+        "checks": [
+          {
+            "command": "/opt/jani-qa/bin/python /tmp/jani-p23-4ai0fq1h/accept.py 43661 /usr/bin/chromium /tmp/jani-p23-4ai0fq1h",
+            "error": null,
+            "exitCode": 0,
+            "millis": 1153,
+            "passed": true,
+            "round": 1,
+            "timedOut": false
+          }
+        ],
+        "scriptedModel": true,
+        "toolCalls": 42,
+        "providerReceivedImages": [
+          {
+            "sha256": "a25a3fa3d4e9ddd7ee74ef15f0487aa37fecec88fad34a659df53ea7f8382d6b",
+            "bytes": 16798,
+            "mime": "image/jpeg"
+          }
+        ]
+      },
+      "artifacts": {
+        "bad.png": "0ad875b687c0cdedf67220f85b8687d963d38c66e2a27a45d17e44e836218456",
+        "bad_diff.png": "1aa0678cc6d0fcb3b749073b725494a2d52f83575884974558435d34d4a4ca79",
+        "fixed.png": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+        "fixed_diff.png": "0e78e1e00e1b64efefcadff280b26c47573f6b85aa1a36b6d7773abfbc2088f9",
+        "mobile.png": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437",
+        "mobile_diff.png": "cc38350306ce3bfec74e918ce17e13e6f624c8c6dc5f7804da948c6db952d630"
+      },
+      "limitations": [
+        "trusted local MCP, not OS confinement",
+        "Chromium sandbox disabled only in disposable RunPod fixture",
+        "Edge summary fixture, not a new live Edge collector test",
+        "scripted known repair, not live model autonomy"
+      ]
+    },
+    "liveEngineering": {
+      "providerModel": "qwen3:8b",
+      "exitCode": 0,
+      "outcome": "verified",
+      "checks": [
+        {
+          "command": "/opt/jani-qa/bin/python /tmp/jani-live-p23-3gpob5pn/accept.py 45853 /usr/bin/chromium /tmp/jani-live-p23-3gpob5pn/ref",
+          "error": null,
+          "exitCode": 0,
+          "millis": 1203,
+          "passed": true,
+          "round": 1,
+          "timedOut": false
+        }
+      ],
+      "initialIndependentAcceptanceFailed": true,
+      "finalConfig": {
+        "healthy": true,
+        "accent": "#164e63",
+        "enabled": true
+      },
+      "journalEvents": 23,
+      "journalSha256": "fc908939693a8d30ac017d024a11217d3f64ba0a221a569c5701e99d4a261e69",
+      "journalActions": [
+        "acceptance.run",
+        "agent.mcp",
+        "agent.run",
+        "delivery.run",
+        "mcp.engineering.browser_close",
+        "mcp.engineering.browser_navigate",
+        "mcp.engineering.browser_open",
+        "mcp.engineering.runtime_start",
+        "repo.read",
+        "repo.search",
+        "repo.write"
+      ],
+      "artifacts": {},
+      "scriptedModel": false,
+      "hostSandbox": "trusted disposable RunPod, Chromium sandbox disabled"
+    },
+    "liveVision": {
+      "model": "qwen3-vl:8b",
+      "exitCode": 0,
+      "visualNonceMatched": true,
+      "expectedSyntheticCode": "VIZ-83D063",
+      "agentOutput": "The exact visual code shown in the image is:  \n`VIZ-83D063`  \n\nAll requested actions (service start, browser operations, screenshot capture, and cleanup) have been completed successfully as verified by the tool responses. The service has been stopped and the browser closed.\n",
+      "actions": [
+        "agent.mcp",
+        "agent.run",
+        "mcp.engineering.browser_close",
+        "mcp.engineering.browser_navigate",
+        "mcp.engineering.browser_open",
+        "mcp.engineering.browser_screenshot",
+        "mcp.engineering.browser_view_capture",
+        "mcp.engineering.runtime_start",
+        "mcp.engineering.runtime_stop"
+      ],
+      "imageCount": 1,
+      "imageSha256": [
+        "b446d4db9a3b7e217687c4df519dd505f1684f2aa1cbded8fa1641046c90c889"
+      ],
+      "noDomOrAxExposed": true,
+      "scriptedModel": false
+    },
+    "isolation": {
+      "kernelLandlockChildChecks": {
+        "outsideReadDenied": true,
+        "outsideWriteDenied": true,
+        "worktreeWriteDenied": true,
+        "otherTcpBindDenied": true,
+        "otherTcpConnectDenied": true,
+        "scratchWriteAllowed": true,
+        "allowedTcpBind": true
+      },
+      "runtimeHealth": {
+        "status": 200,
+        "healthy": true,
+        "latencyMs": 2,
+        "redirectFollowed": false
+      },
+      "browserScreenshot": {
+        "artifact": "isolated.png",
+        "sha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+        "bytes": 19582,
+        "path": "/",
+        "viewport": {
+          "width": 800,
+          "height": 600
+        },
+        "humanApproval": false
+      },
+      "namespaceExit": 1,
+      "namespaceStderr": "bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.\n",
+      "namespaceFullQualification": false,
+      "scope": "filesystem and TCP port only; no production or full network guarantee"
+    },
+    "edgeRuntime": {
+      "summary": {
+        "schema": "edge.telemetry.summary/1",
+        "scope": {
+          "tenant": "tenant",
+          "device": "device",
+          "stream": "metrics",
+          "epoch": 1
+        },
+        "accepted": 2,
+        "last_sequence": 2
+      },
+      "sha256": "d31c577612d054d5370d301428d58b3c0947d0895ff5181f2f796038bfae704b",
+      "source": "local_inspector",
+      "sourceAuthenticated": false,
+      "remoteExecution": false
+    },
+    "logDigests": {
+      "/tmp/p23-further-test.log": "4832ad6ff1f2052e498d0e9f7589307027f9d391355e3e54eef6b90f06764367",
+      "/tmp/p23-further-clippy.log": "053cafb7ea2c9c877e09c30763f1159d11d05e3a1fd905eb3e63b39745cd626b",
+      "/tmp/edge-live-tests.log": "86afe2057bba98181588cc39601f6cc3cc3d69a4111cd470535b3a1983086f01"
+    }
+  },
+  "limitations": [
+    "Strict Bubblewrap namespace creation rejected by RunPod host; no fallback. Landlock confines filesystem and TCP ports, not IP destinations, UDP or all IPC; production browser sandbox not qualified.",
+    "Live models deployed using WebOps' RunPod development adapter; inference used private loopback Ollama OpenAI-compatible endpoints, not the authenticated public gateway. Gateway credential operation was blocked; no credential retrieved or exposed.",
+    "Live engineering fixture completed independent acceptance on first round; bounded synthetic scenario, not a generalized engineering benchmark. Its journal includes runtime_start, browser_open/navigate/close and repo read/search/write; host acceptance performed actual health/visual and user-journey tests.",
+    "Interactive GDB MI supports bounded owned targets, no arbitrary attach, expressions or memory writes. Scripted qualification exercises breakpoint, run, next, stack, delete and continue.",
+    "Edge and IITF private source staged only in disposable Pod, exact selected blobs checked, IITF temporary workspace membership narrowed to needed crates. No private code or credentials published.",
+    "Windows/macOS and production isolation unqualified. One pre-existing Bubblewrap regression ignored. GitHub CI not checked. Phase 4 not started."
+  ]
+}
