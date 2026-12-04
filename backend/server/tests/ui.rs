@@ -2037,7 +2037,8 @@ fn a_stopped_goal_is_offered_after_a_restart_and_reads_only_what_is_left() {
 
 #[test]
 fn a_turn_cut_off_by_a_killed_process_is_offered_and_can_be_continued() {
-    let base = scripted_provider(vec![reads(&["README.md".into()]), json!({"hang": true})]);
+    let (base, first) =
+        recording_provider(vec![reads(&["README.md".into()]), json!({"hang": true})]);
     let ui = start_with_env(&[], &[("JANI_API_BASE", base)]);
     wait_for_session(&ui);
     post(
@@ -2045,18 +2046,13 @@ fn a_turn_cut_off_by_a_killed_process_is_offered_and_can_be_continued() {
         "/api/session/send",
         json!({"text": "review the readme"}),
     );
+    // The request that carries the file is sent only once the read is saved.
+    // Seeing the read on screen is not enough: it shows before it is stored.
     let deadline = Instant::now() + Duration::from_secs(20);
-    while get(&ui, "/api/session?after=-1").json()["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|e| e["kind"] != "tool")
-    {
-        assert!(Instant::now() < deadline, "the file was never read");
+    while first.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "the file was never sent back");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Wait for the request that carries the result: it is saved by then.
-    std::thread::sleep(Duration::from_millis(300));
     let (base, sent) = recording_provider(vec![say("CARRIED-ON")]);
     let ui = restart(ui, &[("JANI_API_BASE", base)]);
     wait_for_session(&ui);
