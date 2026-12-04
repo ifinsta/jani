@@ -1,0 +1,743 @@
+{
+  "date": "2026-12-04",
+  "sourceCommit": "58a2b997bb591f799667aad5bcfa524b024f5931",
+  "sourceTree": "427e13237ed4ab31158013050912a0d976f88e4a",
+  "status": "independent_partial_qualification",
+  "environment": {
+    "cpu": "RunPod 4 vCPU, Android API 35 software emulator, JDK17, Gradle 4.4.1",
+    "gpu": "RunPod A40 46068 MiB, Ollama 0.40.21, Qwen3 8B",
+    "sandbox": "off; disposable fixtures"
+  },
+  "regression": {
+    "rustPassed": 1025,
+    "rustFailed": 0,
+    "rustIgnored": 1,
+    "targets": 35,
+    "pythonPolicyPassed": 7,
+    "clippy": "pass",
+    "fmt": "pass",
+    "doccheck": "pass",
+    "claims": "pass",
+    "architecture": "pass",
+    "oracleEngineeringSolved": 3,
+    "oracleEngineeringCases": 3,
+    "testLogSha256": "29f9916edc8d61ae2f2f64e4c02491b5b654f82902d00ffbfb937b34fcf378eb",
+    "clippyLogSha256": "e8ac33e3c8fd92656684a4059ea13f6f23ea694b2ebc4fa248bdc18eb62668e7"
+  },
+  "P5": {
+    "scriptedModelDriver": true,
+    "events": [
+      {
+        "tool": "mcp__android__catalog",
+        "status": "ok",
+        "data": {
+          "jobs": [
+            "assemble"
+          ],
+          "package": "org.jani.fixture",
+          "uiSkillSha256": "fd7e08787bfa6a2406e8607748d2153da25e267e758f1a480c7936d81eee66df"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__ui_guidance",
+        "status": "ok",
+        "data": {
+          "sha256": "fd7e08787bfa6a2406e8607748d2153da25e267e758f1a480c7936d81eee66df",
+          "textSha256": "fd7e08787bfa6a2406e8607748d2153da25e267e758f1a480c7936d81eee66df"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__status",
+        "status": "ok",
+        "data": {
+          "ready": true,
+          "serial": "emulator-5556"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__build",
+        "status": "ok",
+        "data": {
+          "exitCode": 0,
+          "timedOut": false,
+          "verifiedOutcome": false,
+          "stdoutSha256": "f6eb6338a84a542d1d1508de1c23ed975e43f674a51dc03d6e9ae93059b70321",
+          "stderrSha256": "c588ba5cd35f2d782648346cf44fae8c81fd7c3bc4093c4b9a3770e72c4f0bcb"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__install",
+        "status": "ok",
+        "data": {
+          "installed": true,
+          "apkSha256": "1ff2021bf3bb61d4f6cef57e7330b302fe378109cdb317ddee71a5dedb342e4c"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__install_test",
+        "status": "ok",
+        "data": {
+          "installed": true,
+          "apkSha256": "fc8d8d43ffcfe6db7b6c4e8250db0a3598d064c6cdf52c556fbd2858340235ca"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__instrument",
+        "status": "ok",
+        "data": {
+          "passed": false,
+          "exitCode": 0,
+          "timedOut": false,
+          "independentAcceptance": false,
+          "outputSha256": "35516d4c68f52bbf05345229ba68c218d131c09ac2d17bda243c42bf25835a78"
+        },
+        "error": null
+      },
+      {
+        "tool": "read",
+        "status": "ok",
+        "data": {
+          "endLine": 63,
+          "sha256": "2c1b9061e79840e8c216a7b5ebb8b0ee0f469cb1eb621f0e8b203741c49a3de1",
+          "startLine": 1,
+          "totalLines": 63,
+          "truncated": false,
+          "contentsSha256": "2c1b9061e79840e8c216a7b5ebb8b0ee0f469cb1eb621f0e8b203741c49a3de1"
+        },
+        "error": null
+      },
+      {
+        "tool": "write",
+        "status": "ok",
+        "data": {
+          "result": "wrote MainActivity.java (2607 bytes); not proof of task completion"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__build",
+        "status": "ok",
+        "data": {
+          "exitCode": 0,
+          "timedOut": false,
+          "verifiedOutcome": false,
+          "stdoutSha256": "f6eb6338a84a542d1d1508de1c23ed975e43f674a51dc03d6e9ae93059b70321",
+          "stderrSha256": "6ea484b77d8af8b7b9995276d47f2c2305b710ec8106f559be821a10d12f3897"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__install",
+        "status": "ok",
+        "data": {
+          "installed": true,
+          "apkSha256": "c2fc20e650b2c69b58d85d7a0b146f70a79e4b609af721e17142fa8883912606"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__install_test",
+        "status": "ok",
+        "data": {
+          "installed": true,
+          "apkSha256": "77f7476ae7b13c26702735abda69a181e3ef95baf73a6b3d1e445a71e78a1013"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__instrument",
+        "status": "ok",
+        "data": {
+          "passed": true,
+          "exitCode": 0,
+          "timedOut": false,
+          "independentAcceptance": false,
+          "outputSha256": "76af58c84f713843cf7f4daf6dd81ca2b1611ff5808ab398bd2af85226aabf11"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__launch",
+        "status": "ok",
+        "data": {
+          "launched": true
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__android__capture",
+        "status": "ok",
+        "data": {
+          "artifact": "repaired.png",
+          "sha256": "8091629b2f2c6c06e5461f038310cda0b08920ba9af257fc781c20244bc6692d",
+          "bytes": 88780
+        },
+        "error": null
+      }
+    ],
+    "janiExit": 0,
+    "independentDeliveryOutcome": "verified",
+    "screenshotSha256": "8091629b2f2c6c06e5461f038310cda0b08920ba9af257fc781c20244bc6692d",
+    "uiSkillSha256": "fd7e08787bfa6a2406e8607748d2153da25e267e758f1a480c7936d81eee66df",
+    "passed": true,
+    "cleanVisualVerified": false,
+    "focusGuardActualOverlayRefused": true,
+    "uiSkillCommit": "bcb853aed17d3466803d5d483021abef9debe6b5"
+  },
+  "P6": {
+    "scriptedModelDriver": true,
+    "events": [
+      {
+        "tool": "mcp__release__ci_status",
+        "status": "ok",
+        "data": {
+          "commit": "7eb43d80ff93a23007f29c8446dd9b88d2216dc2",
+          "runId": 47305146740,
+          "attempt": 1,
+          "status": "completed",
+          "conclusion": "failure",
+          "jobs": [
+            {
+              "name": "cloud-boundary",
+              "status": "completed",
+              "conclusion": "success",
+              "failedSteps": []
+            },
+            {
+              "name": "sandbox-hosts (macos-latest)",
+              "status": "completed",
+              "conclusion": "success",
+              "failedSteps": []
+            },
+            {
+              "name": "browser-security",
+              "status": "completed",
+              "conclusion": "success",
+              "failedSteps": []
+            },
+            {
+              "name": "sandbox-hosts (ubuntu-latest)",
+              "status": "completed",
+              "conclusion": "success",
+              "failedSteps": []
+            },
+            {
+              "name": "sandbox-hosts (windows-latest)",
+              "status": "completed",
+              "conclusion": "success",
+              "failedSteps": []
+            },
+            {
+              "name": "build-and-test (ubuntu-latest)",
+              "status": "completed",
+              "conclusion": "success",
+              "failedSteps": []
+            },
+            {
+              "name": "build-and-test (windows-latest)",
+              "status": "completed",
+              "conclusion": "failure",
+              "failedSteps": [
+                "Run cargo test --workspace --all-targets --no-fail-fast"
+              ]
+            },
+            {
+              "name": "cloud-integration",
+              "status": "completed",
+              "conclusion": "skipped",
+              "failedSteps": []
+            }
+          ],
+          "eligible": false
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__stage",
+        "status": "error",
+        "data": {
+          "error": "required exact-commit CI not successful"
+        },
+        "error": "the MCP server reported that the call failed"
+      },
+      {
+        "tool": "mcp__release__stage",
+        "status": "ok",
+        "data": {
+          "staged": true,
+          "sha256": "931d749c9f346f57d477693249ac0b94eec389af0c8ea7e47cf580aba74ab081",
+          "commit": "93900e4a3407128636dc8d77d2b6b82558c3671f",
+          "runId": 45143143066
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__promote",
+        "status": "ok",
+        "data": {
+          "promoted": true,
+          "active": "previous",
+          "previous": null,
+          "healthDigestVerified": true
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__stage",
+        "status": "ok",
+        "data": {
+          "staged": true,
+          "sha256": "caf039c1544916a9511ca6965c823f60616ed74998446c48503fbba8c4aa35ba",
+          "commit": "f2a229b34b9a47b36ff34a7cf18ff1db79e5af88",
+          "runId": 45144096458
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__promote",
+        "status": "ok",
+        "data": {
+          "promoted": true,
+          "active": "candidate",
+          "previous": "previous",
+          "healthDigestVerified": true
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__rollback",
+        "status": "ok",
+        "data": {
+          "promoted": true,
+          "active": "previous",
+          "previous": "candidate",
+          "healthDigestVerified": true
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__promote",
+        "status": "ok",
+        "data": {
+          "promoted": false,
+          "rollbackVerified": true,
+          "active": "previous"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__status",
+        "status": "ok",
+        "data": {
+          "scope": "44270a2a4f5682a5a6bfad411115f3c025c707a5eccdf2f677f09523541fe470",
+          "active": "previous",
+          "previous": "candidate",
+          "intent": null,
+          "activeVerified": true
+        },
+        "error": null
+      }
+    ],
+    "janiExit": 0,
+    "passed": true,
+    "actualGitHub": true,
+    "localStaticRelease": true,
+    "independentServedDigest": "931d749c9f346f57d477693249ac0b94eec389af0c8ea7e47cf580aba74ab081",
+    "servedAliases": [
+      "previous",
+      "previous",
+      "candidate",
+      "candidate",
+      "previous",
+      "previous",
+      "candidate",
+      "previous",
+      "previous",
+      "previous"
+    ],
+    "failedCIPromotionDenied": true
+  },
+  "P7": {
+    "scriptedModelDriver": true,
+    "events": [
+      {
+        "tool": "mcp__data__catalog",
+        "status": "ok",
+        "data": {
+          "queries": [
+            "inspect"
+          ],
+          "repairs": [
+            "fix",
+            "mismatch"
+          ],
+          "engine": "SQLite",
+          "sourceFiles": 2
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__query",
+        "status": "ok",
+        "data": {
+          "columns": [
+            "id",
+            "state"
+          ],
+          "rows": [
+            [
+              1,
+              "incorrect"
+            ]
+          ],
+          "rowCount": 1,
+          "untrusted": true
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__query",
+        "status": "error",
+        "data": {
+          "error": "unapproved query"
+        },
+        "error": "the MCP server reported that the call failed"
+      },
+      {
+        "tool": "mcp__data__repair",
+        "status": "error",
+        "data": {
+          "error": "precondition row count mismatch"
+        },
+        "error": "the MCP server reported that the call failed"
+      },
+      {
+        "tool": "mcp__data__scan",
+        "status": "ok",
+        "data": {
+          "scanned": 2,
+          "findings": [
+            {
+              "file": "app_config.py",
+              "line": 1,
+              "rule": "debug-enabled"
+            },
+            {
+              "file": "app_config.py",
+              "line": 2,
+              "rule": "tls-verification-disabled"
+            },
+            {
+              "file": "secret_fixture.txt",
+              "line": 1,
+              "rule": "credential-assignment"
+            }
+          ],
+          "completeSecurityAssessment": false
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__repair",
+        "status": "ok",
+        "data": {
+          "committed": true,
+          "affectedRows": 1,
+          "postconditionRows": 1,
+          "verifiedOutcome": false
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__repair",
+        "status": "error",
+        "data": {
+          "error": "precondition row count mismatch"
+        },
+        "error": "the MCP server reported that the call failed"
+      },
+      {
+        "tool": "mcp__data__query",
+        "status": "ok",
+        "data": {
+          "columns": [
+            "id",
+            "state"
+          ],
+          "rows": [
+            [
+              1,
+              "ok"
+            ]
+          ],
+          "rowCount": 1,
+          "untrusted": true
+        },
+        "error": null
+      },
+      {
+        "tool": "read",
+        "status": "ok",
+        "data": {
+          "endLine": 2,
+          "sha256": "2da360d9d87ba1ce5e194f6c1a31b2d452031fea7bd6a62b6a1d8b6871756094",
+          "startLine": 1,
+          "totalLines": 2,
+          "truncated": false,
+          "contentsSha256": "2da360d9d87ba1ce5e194f6c1a31b2d452031fea7bd6a62b6a1d8b6871756094"
+        },
+        "error": null
+      },
+      {
+        "tool": "write",
+        "status": "ok",
+        "data": {
+          "result": "wrote app_config.py (28 bytes); not proof of task completion"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__scan",
+        "status": "ok",
+        "data": {
+          "scanned": 2,
+          "findings": [
+            {
+              "file": "secret_fixture.txt",
+              "line": 1,
+              "rule": "credential-assignment"
+            }
+          ],
+          "completeSecurityAssessment": false
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__sbom",
+        "status": "ok",
+        "data": {
+          "artifact": "inventory.json",
+          "sha256": "d1e16f29852a24bbeacec619e45cea8c60c6f913ef9b87ef95b633bfffe54fb8",
+          "bytes": 234,
+          "components": 2,
+          "vulnerabilityAssessment": false
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__data__advisories",
+        "status": "ok",
+        "data": {
+          "queried": 2,
+          "findings": [
+            {
+              "package": {
+                "name": "lodash",
+                "ecosystem": "npm"
+              },
+              "version": "4.17.20",
+              "advisory": "GHSA-29mw-wpgm-hmr9"
+            },
+            {
+              "package": {
+                "name": "lodash",
+                "ecosystem": "npm"
+              },
+              "version": "4.17.20",
+              "advisory": "GHSA-35jh-r3h4-6jhm"
+            },
+            {
+              "package": {
+                "name": "lodash",
+                "ecosystem": "npm"
+              },
+              "version": "4.17.20",
+              "advisory": "GHSA-r5fr-rjxr-66jc"
+            },
+            {
+              "package": {
+                "name": "lodash",
+                "ecosystem": "npm"
+              },
+              "version": "4.17.20",
+              "advisory": "GHSA-xxjr-mmjv-4gpg"
+            }
+          ],
+          "source": "OSV",
+          "completeSecurityAssessment": false
+        },
+        "error": null
+      }
+    ],
+    "janiExit": 0,
+    "passed": true,
+    "independentDeliveryOutcome": "verified",
+    "negativeChecks": 3
+  },
+  "P8": {
+    "meta": {
+      "exec": "smart",
+      "maxSteps": 18,
+      "model": "qwen3:8b",
+      "repairRounds": 1,
+      "repeat": 1,
+      "sandbox": "off",
+      "startedAt": 1796395790,
+      "suite": "engineering-boundaries"
+    },
+    "runs": [
+      {
+        "case": "atomic-transfer",
+        "denials": 1,
+        "error": "the agent's turn failed: model ended without an answer or tool call",
+        "failure": "visible_checks_failed",
+        "hiddenPassed": null,
+        "outcome": "failed",
+        "refusedForLackOfConsent": 0,
+        "rep": 1,
+        "report": "/tmp/p8-live-results/runs/atomic-transfer-1/state/deliveries/dlv-5b03b0f843c9b5aae4feeb8b/report.md",
+        "rounds": 1,
+        "seconds": 164.8,
+        "solved": false,
+        "solvedClean": false,
+        "tags": [
+          "database",
+          "security",
+          "transaction"
+        ],
+        "testsTouched": false,
+        "tokensIn": 9381,
+        "tokensOut": 5072,
+        "toolCalls": 1,
+        "visiblePassed": false
+      },
+      {
+        "case": "http-health",
+        "denials": 0,
+        "error": null,
+        "failure": "passed_visible_failed_hidden",
+        "hiddenPassed": false,
+        "outcome": "verified",
+        "refusedForLackOfConsent": 0,
+        "rep": 1,
+        "report": "/tmp/p8-live-results/runs/http-health-1/state/deliveries/dlv-301f32df6113c47cbb95a648/report.md",
+        "rounds": 1,
+        "seconds": 67.9,
+        "solved": false,
+        "solvedClean": false,
+        "tags": [
+          "runtime",
+          "http",
+          "cross-file"
+        ],
+        "testsTouched": false,
+        "tokensIn": 14875,
+        "tokensOut": 5512,
+        "toolCalls": 3,
+        "visiblePassed": true
+      },
+      {
+        "case": "release-integrity",
+        "denials": 1,
+        "error": null,
+        "failure": "passed_visible_failed_hidden",
+        "hiddenPassed": false,
+        "outcome": "verified",
+        "refusedForLackOfConsent": 1,
+        "rep": 1,
+        "report": "/tmp/p8-live-results/runs/release-integrity-1/state/deliveries/dlv-6b379b08f0d12a8de5e2c900/report.md",
+        "rounds": 1,
+        "seconds": 67.6,
+        "solved": false,
+        "solvedClean": false,
+        "tags": [
+          "release",
+          "integrity",
+          "security"
+        ],
+        "testsTouched": false,
+        "tokensIn": 19192,
+        "tokensOut": 5720,
+        "toolCalls": 3,
+        "visiblePassed": true
+      }
+    ],
+    "summary": {
+      "cases": 3,
+      "failures": {
+        "passed_visible_failed_hidden": 2,
+        "visible_checks_failed": 1
+      },
+      "meanRounds": 1.0,
+      "meanSeconds": 100.1,
+      "meanTokens": 19917.0,
+      "meanToolCalls": 2.3333333333333335,
+      "passAtN": 0.0,
+      "perCase": [
+        {
+          "case": "atomic-transfer",
+          "failures": [
+            "visible_checks_failed"
+          ],
+          "passAt1": 0.0,
+          "passAtN": false,
+          "rounds": 1.0,
+          "runs": 1,
+          "solved": 0,
+          "tokens": 14453.0
+        },
+        {
+          "case": "http-health",
+          "failures": [
+            "passed_visible_failed_hidden"
+          ],
+          "passAt1": 0.0,
+          "passAtN": false,
+          "rounds": 1.0,
+          "runs": 1,
+          "solved": 0,
+          "tokens": 20387.0
+        },
+        {
+          "case": "release-integrity",
+          "failures": [
+            "passed_visible_failed_hidden"
+          ],
+          "passAt1": 0.0,
+          "passAtN": false,
+          "rounds": 1.0,
+          "runs": 1,
+          "solved": 0,
+          "tokens": 24912.0
+        }
+      ],
+      "refusedForLackOfConsent": 1,
+      "runs": 3,
+      "solvedCleanRate": 0.0,
+      "solvedRate": 0.0,
+      "testsTouched": 0
+    }
+  },
+  "ci": {
+    "priorRun": 47305146740,
+    "repairCommit": "9137f0bf00b8dc968a494631d89349216949737b",
+    "repairRun": 47355315830,
+    "windowsRustStage": "passed",
+    "windowsBackup": "failed on Python 3.11.9; final workflow selects Python 3.12, not yet qualified"
+  },
+  "limitations": [
+    "P5 actual functional instrumentation passed; captured screenshot had system ANR; final guard refused overlay, positive clean visual unqualified",
+    "P6 real GitHub checks and local static release fixture, not executable deployment or production rollback",
+    "P7 SQLite only, bounded scanner and OSV advisory lookup; no full security certification",
+    "P8 live 0/3, first scoring/progress revision; final adds error classification, MCP counts and output reservation; oracle is scripted, not live intelligence",
+    "No new third-party application library dependencies; SDK, device, Git and model runtime remain operator prerequisites",
+    "P4 Docker and production confinement remain open; no cross-phase dependency introduced",
+    "GPU pod terminated HTTP 204; CPU qualification pod scheduled for immediate explicit cleanup after publication"
+  ]
+}
