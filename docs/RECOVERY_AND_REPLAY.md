@@ -3,7 +3,7 @@ id: JANI-OPS-001
 title: "Recovery and replay"
 status: implemented-partial
 owner: backend/server/src/agent.rs
-version: 1.1.0
+version: 1.2.0
 last-reviewed: 2026-12-04
 source:
   - backend/server/src/agent.rs
@@ -48,9 +48,24 @@ A turn saves the conversation when the model's reply arrives and after each tool
 - Nothing is run again. The first call without a result is answered as interrupted, with an unknown outcome; later calls in the same reply are answered as not run.
 - The model is told to look at the worktree before repeating anything. The earlier turn's journal run stays unfinished, and `jani recovery status` still lists it.
 - A lock held for the length of a turn tells a dead run from a live one: while another process holds it, resume refuses with `TASK_STILL_RUNNING`. The lock relies on the local filesystem.
-- A turn that failed or was cancelled by a living process still restores the context from before it.
+- A turn that failed or was stopped while the process lived is covered [below](#turns-that-stop-while-jani-is-running).
 
 This is for interactive and `run` tasks. Queued `work` tasks keep their [quarantine rules](#phase-10-conservative-lease-recovery), and restricted MCP runs keep their own boundaries.
+
+## Turns that stop while Jani is running
+
+A turn that ends without an answer either keeps what it did or is removed from the conversation. File and external effects remain in both cases, and nothing is run again.
+
+| The turn ended because | Conversation |
+| --- | --- |
+| it was stopped, the provider failed or rejected a later request, the reply could not be used, or a budget ran out | Kept. Unfinished calls are answered as interrupted, and a runtime note says why |
+| data policy, egress or output inspection refused it, or the kill switch halted it | Removed, back to before the prompt |
+| it never reached the model, or the provider rejected its first request outright | Removed |
+| the run is a restricted MCP agent, or the failure cannot be placed | Removed |
+
+If a kept turn is refused or blocked twice in a row before the model answers anything, it is removed as well, so one bad exchange cannot wedge a session. `jani run` and `jani resume` print the task to resume when steps were kept. `/new` drops an unfinished turn along with the conversation.
+
+`<state-dir>/stopped/` notes which tasks are waiting and why. `jani ui` lists them, with tasks whose process ended, as [interrupted work](WEB_WORKSPACE.md#work-that-stopped).
 
 ## Required recovery protocol
 1. Before any effect, persist a task/step identifier, operation digest, policy revision, identity, resource and optional source-issued idempotency key.

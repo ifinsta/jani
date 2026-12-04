@@ -3,7 +3,7 @@ id: JANI-GOV-002
 title: "Changelog"
 status: implemented-partial
 owner: project
-version: 1.5.0
+version: 1.6.0
 last-reviewed: 2026-12-04
 source:
   - README.md
@@ -27,6 +27,15 @@ Commit IDs in the documentation are the ones on `main` since its history was rew
 - **No Git tags exist.** The workspace version in `Cargo.toml` is `0.1.2`.
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `da7fb07` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `da7fb07` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
+
+## Unreleased: picking up stopped work
+
+Tested with scripted providers, a headless Chrome pass on Linux and the existing browser suite. No real-model run.
+
+- **Stopped and failed turns are kept.** Stop, a provider error, an unusable reply or a spent budget used to discard the whole turn. The completed steps now stay, unfinished calls are marked as unknown, and "proceed" continues. Turns that a data or security rule blocked, or the kill switch halted, are still removed. See [recovery](docs/RECOVERY_AND_REPLAY.md#turns-that-stop-while-jani-is-running).
+- **Goals resume.** Progress is saved after each part. `/goal resume` or **Resume goal** reads only what is left, including after a restart.
+- **Interrupted work is shown.** The web workspace lists turns and goals that stopped, with the reason, **Continue** or **Resume goal**, and **Dismiss**.
+- **Compatibility.** A failed turn's request and tool results can now appear in later requests to the model, after the same egress checks as any other history.
 
 ## Unreleased: agent reliability and reach
 

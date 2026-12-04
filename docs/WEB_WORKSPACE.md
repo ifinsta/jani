@@ -58,7 +58,12 @@ The Work page does not list calls. Each turn is shown as a line of thought: your
 `/goal TEXT` (web workspace only) is for work that has to cover everything, such as `/goal Review the entire project`. Jani lists the project's files with git, splits the source files into parts of at most 12 files, asks the model to read and report on each part, gives skipped files one more chance, then asks for one consolidated report. The panel shows files read out of files wanted.
 
 - **Measured, not claimed.** Only reads that succeeded count. The closing coverage note lists files not read, files only partly seen (over about 60 KB), files that were protected or over 180 KB, and how many files were left out as not source. A counted read is not proof of a good review.
-- **Cost and limits.** Each part is at least one model turn. One goal runs at most 40 parts. Stop ends it. A goal is not saved: resuming the task does not resume the goal.
+- **Cost and limits.** Each part is at least one model turn. One run of a goal takes at most 40 parts. Stop ends it.
+- **Saved progress.** After each part, `<state-dir>/goals/` keeps the goal, the part's notes with secrets scrubbed as in checkpoints, and a hash of each file read. **Resume goal** (or `/goal resume`) lists the project again, reads only what no saved note covers, including files that changed since, and writes the report from all the notes. A part that failed counts as unread. A report written with files still unread can be resumed from the conversation or the panel. Restricted MCP runs save nothing. A task keeps one goal: starting another replaces it.
+
+## Work that stopped
+
+When a turn stops and its steps are [kept](RECOVERY_AND_REPLAY.md#turns-that-stop-while-jani-is-running), the conversation says why and offers **Continue**. **Today** and an empty **Work** page list interrupted work in this worktree, including turns cut off when Jani's process ended and goals without a report: at most four, newest first, each with its reason and **Continue** or **Resume goal**, and **Dismiss**. Continuing sends "Continue from where you stopped." in that task. Dismissing hides the item and deletes nothing. The endpoints are `GET /api/interrupted`, `POST /api/interrupted/dismiss` and `POST /api/goal/resume`, each with `{taskId}` for the last two.
 
 ## Deciding, going back and saying what you think
 

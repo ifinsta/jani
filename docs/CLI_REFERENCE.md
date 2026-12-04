@@ -3,7 +3,7 @@ id: JANI-OPS-004
 title: "Command-line reference"
 status: implemented-partial
 owner: backend/server
-version: 1.5.0
+version: 1.6.0
 last-reviewed: 2026-12-04
 source:
   - backend/core/src/config.rs
@@ -88,7 +88,7 @@ See [Configuration reference](CONFIGURATION_REFERENCE.md) for the schema and [th
 - One task ID spans the session; every prompt typed in the session gets its own run ID and journal entry. A prompt argument or `--run` on the command line is rejected because those belong to `run`.
 - Policy, identity, contract, worktree, write scopes, executable programs, sandbox profile and network policy are loaded once. Slash commands cannot widen them; restart Jani to change authority.
 - History is kept within `--context-tokens` (default 65,536; `JANI_CONTEXT_TOKENS`). When it is full, Jani first clears the output of older tool calls and the file text they sent, then lets go of whole earlier requests, always keeping the system prompt and the newest turn, and says what it did. Tool output is clipped at 64,000 bytes.
-- A failed turn restores **model conversation context** to the checkpoint before that prompt; a failed turn and partial model tool results do not enter the next prompt context. This does **not** undo file changes, commands or external side effects already performed. The interface directs the operator to inspect the journal and worktree before retrying. History itself is process-local and is not persisted across restarts.
+- A turn that is stopped, or that the provider fails, keeps its completed steps in the conversation, so the next prompt can carry on. A turn that a data or security rule blocks is removed. The interface says which happened ([the rules](RECOVERY_AND_REPLAY.md#turns-that-stop-while-jani-is-running)). Neither undoes file changes, commands or external side effects, and nothing is run again. The conversation is checkpointed per task; `jani resume --task ID` continues it in a later process.
 - With redirected or piped stdin, `jani repl` warns that stdin is not a terminal and reads commands until EOF. Answers go to stdout; the banner and `jani> ` prompt go to stderr.
 
 On the initial empty full-screen view, `F1`–`F4` prefill read-only starter task drafts (repository map, change plan, security review, test coverage). Shortcuts never submit a prompt or execute a tool; review and press Enter to send. The terminal displays a configured sandbox **profile**, not proof of operating-system isolation. Use `jani sandbox doctor` for the actual backend capabilities.

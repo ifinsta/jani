@@ -70,7 +70,7 @@ Jani is **not** a production hosted control plane (`cloud/` is a one-container p
 
 - **Identity:** enterprise mode verifies signed identity assertions (issuer, tenant, principal, expiry, nonce replay protection), and the `cloud/` prototype signs people in through ifinsta-auth against ifinsta accounts. There is no qualified production identity provider integration and no external entitlement (Authority) service.
 - **Coordination:** state is local SQLite. There is no distributed coordinator and no cross-host lease or fencing.
-- **Checkpoints:** a task's conversation is saved during each turn, with secrets scrubbed, and `jani resume --task ID` continues it, including after the process died. Nothing is run again, and a call without a result is reported as having an unknown outcome. A queued `work` task whose worker died mid-way is quarantined, not replayed.
+- **Checkpoints:** a task's conversation is saved during each turn, with secrets scrubbed, and `jani resume --task ID` continues it, including after the process died. A stopped turn or a provider failure keeps the completed steps; a turn a rule blocked is removed. The web workspace lists what was interrupted, and a `/goal` resumes with the files it still has to read. Nothing is run again, and a call without a result is reported as having an unknown outcome. A queued `work` task whose worker died mid-way is quarantined, not replayed.
 - **Plugins:** only signed sidecar plugins can run, brokered through bubblewrap on Linux. WASM and builtin plugin types are declared but not executable. The end-to-end test of the sidecar path is skipped in CI because it needs a bubblewrap host. Plugins can be installed from a signed catalog (`--plugin-catalog`), switched on or off per person and team, and add declarative commands and panels to the workspace; see [Plugin runtime](docs/integrations/PLUGIN_RUNTIME.md).
 - **Unattended work:** `jani work run --watch` keeps polling the queue and runs tasks inside their granted authority with nobody present. It is a local worker, not a managed service.
 
@@ -254,7 +254,7 @@ Detailed contracts: [ARCHITECTURE](docs/ARCHITECTURE.md), [AUTHORIZATION MATRIX]
 - **Signatures are not RFC 8785/JCS.** They cover this binary's `serde_json` field order, and no issuer CLI ships.
 - **Allowlisted test commands are still code execution.** `cargo test`, `pytest`, `go test` or `npm test` can run malicious build scripts or test code. Use a container with restricted secrets and a disposable checkout.
 - **Path checks can lose a race.** A hostile process replacing files concurrently needs OS ACLs or a sandbox, not path checks alone.
-- **Resume is not replay.** A task whose process ended continues only when you ask, and nothing is run again. Alert leases are not process-ownership leases.
+- **Resume is not replay.** A turn that stopped, or whose process ended, continues only when you ask, and nothing is run again. Alert leases are not process-ownership leases.
 - **Budgets are ceilings, not billing.** `--max-steps` and persisted budgets bound what Jani attempts; the provider invoice remains authoritative.
 
 ## Repository map

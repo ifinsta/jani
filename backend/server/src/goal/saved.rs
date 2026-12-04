@@ -31,7 +31,8 @@ pub struct Saved {
     /// Why it stopped short of the report. Unset while it runs.
     pub why: Option<String>,
     pub updated_at: u64,
-    dismissed_at: u64,
+    /// The operator set it aside; running it again brings it back.
+    dismissed: bool,
 }
 
 /// The text without secrets, unless one survives redaction.
@@ -88,6 +89,7 @@ impl Saved {
 
     pub fn save(&mut self, cfg: &Config) -> JResult<()> {
         self.updated_at = now_unix();
+        self.dismissed = false;
         self.write(cfg)
     }
 
@@ -143,7 +145,7 @@ impl Saved {
         let Some(mut saved) = Self::load(cfg, tenant, task) else {
             return Ok(());
         };
-        saved.dismissed_at = now_unix().max(saved.updated_at);
+        saved.dismissed = true;
         saved.write(cfg)
     }
 
@@ -158,7 +160,7 @@ impl Saved {
             .filter(|saved| {
                 saved.belongs(cfg, tenant)
                     && !saved.reported
-                    && (saved.dismissed_at == 0 || saved.dismissed_at < saved.updated_at)
+                    && !saved.dismissed
                     && lock(cfg, tenant, &saved.task_id).is_ok()
             })
             .collect();
@@ -242,9 +244,10 @@ mod tests {
         assert_eq!(Saved::waiting(&cfg, "t")[0].reason(), PROCESS_ENDED);
         Saved::dismiss(&cfg, "t", "task").unwrap();
         assert!(Saved::waiting(&cfg, "t").is_empty());
+        // Running it again brings it back; a report ends the wait.
         let mut saved = Saved::load(&cfg, "t", "task").unwrap();
-        saved.updated_at = 0;
-        saved.dismissed_at = 0;
+        saved.save(&cfg).unwrap();
+        assert_eq!(Saved::waiting(&cfg, "t").len(), 1);
         saved.reported = true;
         saved.save(&cfg).unwrap();
         assert!(Saved::waiting(&cfg, "t").is_empty());

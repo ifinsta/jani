@@ -2170,7 +2170,10 @@ fn interrupted_work(shared: &Shared) -> Value {
         })
         .collect();
     for turn in crate::interrupted::pending(cfg, &tenant) {
-        if items.iter().any(|(_, item)| item["taskId"] == turn.task_id) {
+        // A goal still running elsewhere is between two of its turns.
+        if items.iter().any(|(_, item)| item["taskId"] == turn.task_id)
+            || crate::goal::saved::lock(cfg, &tenant, &turn.task_id).is_err()
+        {
             continue;
         }
         let item = json!({"taskId": turn.task_id, "kind": "turn",
@@ -2209,6 +2212,10 @@ fn resume_saved_goal(shared: &Shared, request: &Request) -> Reply {
     let tenant = own_tenant(&shared.cfg);
     if !Saved::load(&shared.cfg, &tenant, &task_id).is_some_and(|goal| goal.unfinished()) {
         return Err((404, "that task has no unfinished goal".into()));
+    }
+    // Checked before the task is taken over, which would cut a running goal off.
+    if crate::goal::saved::lock(&shared.cfg, &tenant, &task_id).is_err() {
+        return Err((409, "that goal is still running".into()));
     }
     dispatch_job(shared, Job::ResumeGoal { task_id })
 }
