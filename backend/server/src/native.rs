@@ -49,7 +49,10 @@ pub fn command(cfg: &Config) -> JResult<Value> {
         jani_native::capability::operation(tool, op).ok_or("unknown native operation")?;
     descriptor.validate(cfg.positional.len() - 1)?;
     if descriptor.scope == jani_native::capability::Scope::RepositoryFile
-        || (tool, op) == ("workspace", "capabilities")
+        || matches!(
+            (tool, op),
+            ("workspace", "capabilities") | ("index", "candidates")
+        )
     {
         let result = crate::plugin_host::native_read(cfg, tool, op, &cfg.positional[1..])?;
         if result.status != crate::types::tool_status::OK {

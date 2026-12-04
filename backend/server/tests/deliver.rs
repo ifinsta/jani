@@ -629,3 +629,71 @@ fn push_and_pull_request_go_where_the_operator_pointed_and_nowhere_else() {
     let _ = std::fs::remove_dir_all(remote);
     let _ = std::fs::remove_dir_all(bin);
 }
+
+#[test]
+fn syntax_intelligence_reaches_agent_and_host_acceptance_verifies_repair() {
+    use support::provider::tool;
+    let dir = fixture();
+    let model = start(vec![
+        tool(
+            0,
+            "native_tool",
+            json!({"tool":"index","operation":"syntax","args":["calc.py","add"]}),
+        ),
+        tool(
+            1,
+            "native_tool",
+            json!({"tool":"index","operation":"syntax","args":["test_calc.py","add"]}),
+        ),
+        overwrite(2, "calc.py", FIXED),
+        say("Fixed the implementation; host acceptance remains authoritative."),
+    ]);
+    let output = deliver(
+        &dir,
+        &model.base,
+        &["--accept", "python3 -m unittest -q"],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = summary(&output);
+    assert_eq!(result["outcome"], "verified");
+    assert!(result["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["passed"] == true));
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let messages = requests[2]["messages"].as_array().unwrap();
+    let observed: Vec<Value> = messages
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["content"].as_str())
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .filter(|v: &Value| v["data"]["syntax"].is_object())
+        .collect();
+    assert!(observed.iter().any(|v| v["data"]["path"] == "calc.py"
+        && v["data"]["syntax"]["definitions"][0]["name"] == "add"));
+    assert!(observed.iter().any(|v| v["data"]["path"] == "test_calc.py"
+        && !v["data"]["syntax"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .is_empty()));
+    assert_eq!(
+        run(
+            &dir,
+            "git",
+            &[
+                "show",
+                &format!("{}:calc.py", result["branch"].as_str().unwrap())
+            ]
+        ),
+        FIXED
+    );
+    drop(requests);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -168,6 +168,28 @@ impl State {
         }
         Ok(result)
     }
+    pub(crate) fn list_after(
+        &self,
+        kind: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, Value)>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT object_id,body FROM objects WHERE tenant=?1 AND task=?2 AND kind=?3 AND object_id>?4 ORDER BY object_id LIMIT ?5"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![self.tenant, self.task, kind, after, limit.min(1000) as i64],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (id, raw) = row.map_err(|e| e.to_string())?;
+            result.push((id, serde_json::from_str(&raw).map_err(|e| e.to_string())?));
+        }
+        Ok(result)
+    }
     pub fn count(&self, kind: &str) -> Result<usize, String> {
         self.conn
             .query_row(

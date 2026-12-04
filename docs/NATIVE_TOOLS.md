@@ -134,3 +134,53 @@ existing ToolResult envelope, budgets, egress checks and audit evidence.
 Legacy operations have not yet migrated to the typed adapter interface.
 External process/remote adapters and remote effect reconciliation are later
 programme phases.
+
+## Phase 1 increment: bounded syntax intelligence
+
+`jani native index syntax PATH [IDENTIFIER]` uses the compiled Tree-sitter
+grammars for Rust, Python, JavaScript/JSX, TypeScript, TSX, Go, Java, Kotlin,
+C and C++. It uses the same exact repository-file authorization, byte limit,
+deadline, cancellation and audit route as the fingerprint adapter. The result
+includes a source digest, syntax-error flag and bounded definition, import and
+identifier occurrence locations (1-based lines, zero-based UTF-8 byte columns).
+It never executes repository code or starts a language server.
+
+The existing index upgrades entries to version 2 on rebuild, stores bounded
+structural metadata without source bodies, and reuses unchanged entries.
+Supported parsed sources use AST-derived definitions; import hints retain
+legacy textual fallbacks. Impact analysis adds identifier-occurrence candidates
+and keeps its stale-source refusal. These are syntactic candidates, not
+compiler-resolved references; incomplete parses and bounded observations can
+miss relevant symbols. The brokered `index candidates IDENTIFIER [CURSOR]` operation returns bounded
+cross-file candidates from a page of the visible index, excludes stale entries,
+and reports stale/incomplete counts and a continuation cursor. It reads at
+most 256 indexed records and 64 MiB of source per call, with a cooperative
+five-second scan deadline. Structural metadata is stored separately so legacy
+index listing does not load every AST record. It does not discover new unindexed files.
+A per-file exact identifier query can retrieve locations
+omitted by the broad bounded index.
+
+An opt-in Rust executable, `jani-lsp`, provides bounded, one-shot stdio
+LSP sessions with operator-installed rust-analyzer. Install from the Jani
+source checkout with `cargo install --locked --path backend/native --bin jani-lsp`
+and install the rust-analyzer and rust-src components for the project's toolchain.
+Use the existing governed command broker with explicit operator authorization
+and appropriate sandbox/mount scope; no command allowlist was widened.
+The executable is not itself a sandbox and is not yet included in the default
+Jani release bundle. It must not be treated as an ordinary repo-read action.
+
+Supported commands are `jani-lsp symbols PATH`, `jani-lsp definition PATH LINE CHARACTER`,
+`jani-lsp references PATH LINE CHARACTER`, and
+`jani-lsp type-definition PATH LINE CHARACTER`. Positions are zero-based LSP
+UTF-16 coordinates. The client bounds frame sizes/count, output locations,
+and session time; primes conventional Cargo crate roots when a module is opened;
+refuses server-requested edits and commands; disables
+rust-analyzer build scripts/proc macros/check-on-save; and excludes
+non-worktree/protected/symlinked result paths. These measures do not replace
+process sandboxing. It terminates the language-server child on exit and
+does not maintain a cross-task cache. Empty results can reflect incomplete
+project initialization, and returned observations never assert completeness.
+
+Persistent/multi-language LSP lifecycle, full compiler-resolved graph
+construction, semantic retrieval, and independent live-agent task
+qualification remain open.

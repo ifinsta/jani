@@ -34,6 +34,17 @@ fn allowed(path: &Path) -> bool {
             || jani_core::config::protected_component(c)
     })
 }
+fn index_path(path: &Path) -> Option<String> {
+    let parts = path
+        .components()
+        .map(|component| {
+            let text = component.as_os_str().to_str()?;
+            (!text.contains(['\\', ':']) && !text.chars().any(char::is_control)).then_some(text)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join("/"))
+}
+
 fn visit(
     s: &State,
     dir: &Path,
@@ -43,7 +54,7 @@ fn visit(
     if found.len() > MAX_INDEX_ENTRIES {
         return Err("index file limit exceeded".into());
     }
-    let directory = dir.to_string_lossy().replace('\\', "/");
+    let directory = index_path(dir).ok_or("ambiguous index directory")?;
     if !s.dir_traversable(if directory.is_empty() {
         "."
     } else {
@@ -58,7 +69,10 @@ fn visit(
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let relative = dir.join(entry.file_name());
-        if skip == Some(relative.as_path()) || !allowed(&relative) {
+        if skip == Some(relative.as_path())
+            || !allowed(&relative)
+            || index_path(&relative).is_none()
+        {
             continue;
         }
         let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
@@ -67,7 +81,7 @@ fn visit(
         }
         let kind = metadata.file_type();
         if kind.is_dir() {
-            let name = relative.to_string_lossy().replace('\\', "/");
+            let name = index_path(&relative).ok_or("ambiguous index path")?;
             if s.dir_traversable(&name) {
                 visit(s, &relative, found, skip)?;
             }
@@ -84,6 +98,14 @@ fn visit(
                     | "c"
                     | "h"
                     | "cpp"
+                    | "cc"
+                    | "cxx"
+                    | "hpp"
+                    | "hh"
+                    | "kt"
+                    | "kts"
+                    | "mjs"
+                    | "cjs"
                     | "md"
                     | "toml"
                     | "json"
@@ -91,7 +113,7 @@ fn visit(
                     | "yaml"
             )
         {
-            let name = relative.to_string_lossy().replace('\\', "/");
+            let name = index_path(&relative).ok_or("ambiguous index path")?;
             if s.read_allowed(&name, false).is_ok() {
                 found.push(relative);
             }
@@ -168,7 +190,7 @@ pub fn build(s: &mut State) -> Result<Value, String> {
         let mut updated = 0;
         let mut unchanged = 0;
         for relative in &found {
-            let name = relative.to_string_lossy().replace('\\', "/");
+            let name = index_path(relative).ok_or("ambiguous index path")?;
             let bytes = match s.read_worktree_file(relative, MAX_FILE_BYTES) {
                 Ok(bytes) => bytes,
                 Err(_) => continue,
@@ -179,20 +201,48 @@ pub fn build(s: &mut State) -> Result<Value, String> {
             if let Some(old) = s.get("index", &id)? {
                 if old["sha256"].as_str() == Some(hash.as_str())
                     && old["dependencies"].is_array()
+                    && old["indexVersion"] == 2
+                    && old["syntaxStatus"] != "parse_unavailable"
                 {
                     unchanged += 1;
                     continue;
                 }
             }
-            let extracted = std::str::from_utf8(&bytes).map(symbols).unwrap_or_default();
-            let refs = std::str::from_utf8(&bytes)
-                .map(dependencies)
-                .unwrap_or_default();
+            let mut extracted = std::str::from_utf8(&bytes).map(symbols).unwrap_or_default();
+            let mut refs = std::str::from_utf8(&bytes).map(dependencies).unwrap_or_default();
+            let mut syntax_status = "unsupported";
+            let mut structure = Value::Null;
+            if crate::syntax::grammar(relative).is_some() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+                match crate::syntax::inspect(relative, &bytes, None, || std::time::Instant::now() >= deadline) {
+                    Ok(observation) => {
+                        syntax_status = if observation.has_syntax_errors { "syntax_errors" }
+                            else if observation.truncated { "bounded" } else { "parsed" };
+                        // Preserve legacy dependency hints for constructs not yet
+                        // extracted by the grammar (e.g. JS string imports).
+                        // Definitions on supported, parsed sources come from the AST.
+                        extracted = observation.definitions.iter().map(|l| l.name.clone())
+                            .collect::<BTreeSet<_>>().into_iter().take(MAX_SYMBOLS).collect();
+                        refs.extend(observation.imports.iter().map(|l| l.name.to_ascii_lowercase()));
+                        refs.sort();
+                        refs.dedup();
+                        refs.truncate(MAX_DEPENDENCIES);
+                        structure = serde_json::to_value(observation).map_err(|e| e.to_string())?;
+                    }
+                    Err(_) => syntax_status = "parse_unavailable",
+                }
+            }
+            if structure.is_null() {
+                s.delete("index_syntax", &id)?;
+            } else {
+                s.set("index_syntax", &id, &json!({"sha256":hash,"structure":structure}))?;
+            }
             s.set(
                 "index",
                 &id,
                 &json!({
-                    "path":name,"sha256":hash,"bytes":bytes.len(),"symbols":extracted,"dependencies":refs
+                    "path":name,"sha256":hash,"bytes":bytes.len(),"symbols":extracted,"dependencies":refs,
+                    "indexVersion":2,"syntaxStatus":syntax_status
                 }),
             )?;
             updated += 1;
@@ -202,6 +252,7 @@ pub fn build(s: &mut State) -> Result<Value, String> {
             for (id, _) in prev {
                 if !seen.contains(&id) {
                     removed += s.delete("index", &id)?;
+                    s.delete("index_syntax", &id)?;
                 }
             }
         }
@@ -256,6 +307,103 @@ pub fn search(s: &State, term: &str) -> Result<Value, String> {
         "results":matches.into_iter().take(MAX_SEARCH_RESULTS).map(|(_,r)|r).collect::<Vec<_>>(),
         "sourceBodiesDisclosed":false}))
 }
+pub fn candidates(
+    s: &State,
+    term: &str,
+    after: Option<&str>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value, String> {
+    if term.is_empty()
+        || term.len() > 96
+        || !term
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    {
+        return Err("candidate query must be a bounded identifier".into());
+    }
+    if after.is_some_and(|cursor| {
+        cursor.len() != 34
+            || !cursor.starts_with("f-")
+            || !cursor[2..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return Err("invalid candidate continuation cursor".into());
+    }
+    const FILES: usize = 256;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let records = s.list_after("index", after.unwrap_or(""), FILES + 1)?;
+    let more = records.len() > FILES;
+    let mut hits = Vec::new();
+    let mut incomplete = 0usize;
+    let mut stale = 0usize;
+    let mut matched = 0usize;
+    let mut scanned = 0usize;
+    let mut bytes_read = 0u64;
+    let mut last = after.map(str::to_owned);
+    let mut bounded = false;
+    for (id, record) in records.into_iter().take(FILES) {
+        if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err("syntax candidate scan cancelled".into());
+        }
+        if std::time::Instant::now() >= deadline || bytes_read > MAX_BYTES - MAX_FILE_BYTES {
+            bounded = true;
+            break;
+        }
+        last = Some(id.clone());
+        let path = record["path"].as_str().ok_or("index path missing")?;
+        if s.read_allowed(path, false).is_err() {
+            continue;
+        }
+        scanned += 1;
+        // Revalidate visible files on this page, including nonmatches.
+        let fresh = s
+            .read_worktree_file(Path::new(path), MAX_FILE_BYTES)
+            .ok()
+            .is_some_and(|bytes| {
+                bytes_read += bytes.len() as u64;
+                record["sha256"].as_str() == Some(digest(&bytes).as_str())
+            });
+        if !fresh {
+            stale += 1;
+            continue;
+        }
+        if record["syntaxStatus"] != "parsed" {
+            incomplete += 1;
+        }
+        let Some(entry) = s.get("index_syntax", &id)? else {
+            continue;
+        };
+        if entry["sha256"] != record["sha256"] {
+            stale += 1;
+            continue;
+        }
+        let structure = &entry["structure"];
+        for category in ["definitions", "occurrences", "imports"] {
+            for location in structure[category].as_array().into_iter().flatten() {
+                if location["name"].as_str() != Some(term) {
+                    continue;
+                }
+                matched += 1;
+                if hits.len() < MAX_IMPACT_RESULTS {
+                    hits.push(json!({"path":path,"sha256":record["sha256"],
+                        "category":category,"location":location}));
+                }
+            }
+        }
+    }
+    Ok(
+        json!({"query":term,"candidates":hits,"observedMatches":matched,
+        "truncated":matched > MAX_IMPACT_RESULTS || bounded || more,
+        "staleIndexedFiles":stale,"scannedIndexedFiles":scanned,
+        "incompleteIndexedFiles":incomplete,"semanticResolution":false,
+        "nextCursor":if bounded || more {last} else {None},
+        "scope":"visible_index_snapshot_page","newUnindexedFilesMayExist":true,
+        "requiresVerification":true}),
+    )
+}
+
 pub fn impact(s: &State, path: &str) -> Result<Value, String> {
     if path.contains("..")
         || path.starts_with('/')
@@ -293,10 +441,17 @@ pub fn impact(s: &State, path: &str) -> Result<Value, String> {
             return Err("index is stale; rebuild before impact analysis".into());
         }
     }
+    let source_symbols: BTreeSet<String> = source.1["symbols"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let mut affected = Vec::new();
     let mut tests = Vec::new();
     let mut evidence = Vec::new();
-    for (_, entry) in records {
+    for (id, entry) in records {
         let name = entry["path"].as_str().unwrap_or("");
         if name == path {
             continue;
@@ -313,7 +468,16 @@ pub fn impact(s: &State, path: &str) -> Result<Value, String> {
             .flatten()
             .any(|v| v.as_str().unwrap_or("").eq_ignore_ascii_case(&stem));
         let path_match = lower.contains(&stem);
-        if dependency_match || symbol_match || path_match {
+        let structural_match = s.get("index_syntax", &id)?.is_some_and(|syntax| {
+            syntax["sha256"] == entry["sha256"]
+                && syntax["structure"]["occurrences"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v["name"].as_str())
+                    .any(|name| source_symbols.contains(name))
+        });
+        if dependency_match || symbol_match || path_match || structural_match {
             if lower.contains("test") {
                 tests.push(name.to_owned());
             } else {
@@ -322,6 +486,7 @@ pub fn impact(s: &State, path: &str) -> Result<Value, String> {
             if evidence.len() < MAX_IMPACT_RESULTS {
                 evidence.push(json!({"path":name,
                     "reason":if dependency_match {"import-or-module-token"}
+                             else if structural_match {"syntax-identifier-occurrence"}
                              else if symbol_match {"symbol-name"} else {"path-name"},
                     "sha256":entry["sha256"]}));
             }
@@ -330,7 +495,7 @@ pub fn impact(s: &State, path: &str) -> Result<Value, String> {
     affected.truncate(MAX_IMPACT_RESULTS);
     tests.truncate(MAX_IMPACT_RESULTS);
     Ok(json!({"tool":"impact","source":path,
-        "heuristic":"bounded source-level import, module and symbol hints; not a compiler graph",
+        "heuristic":"bounded syntax identifier occurrences and source-level import, module and symbol hints; not a compiler graph",
         "affected":affected,"tests":tests,"evidence":evidence,
         "indexFresh":true,"semanticCompleteness":false,"requiresVerification":true}))
 }
@@ -392,6 +557,34 @@ pub fn verifier(s: &State, op: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn syntax_candidates_page_without_losing_indexed_files() {
+        let root = std::env::temp_dir().join(format!(
+            "jani-syntax-page-{}",
+            jani_core::process::unique_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        for i in 0..257 {
+            fs::write(root.join(format!("f{i}.rs")), "fn needle() {}").unwrap();
+        }
+        let mut state = State::open(&root, &root.join(".jani"), "tenant", "task").unwrap();
+        assert_eq!(build(&mut state).unwrap()["updated"], 257);
+        let first = candidates(&state, "needle", None, None).unwrap();
+        assert_eq!(first["scannedIndexedFiles"], 256);
+        assert_eq!(first["observedMatches"], 256);
+        assert_eq!(first["truncated"], true);
+        let next = first["nextCursor"].as_str().unwrap();
+        let second = candidates(&state, "needle", Some(next), None).unwrap();
+        assert_eq!(second["scannedIndexedFiles"], 1);
+        assert_eq!(second["observedMatches"], 1);
+        assert!(second["nextCursor"].is_null());
+        assert!(candidates(&state, "needle", Some("invalid"), None).is_err());
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(candidates(&state, "needle", None, Some(&cancelled)).is_err());
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn dependencies_are_deterministic_and_bounded() {
         let text = "use crate::payments::charge;\nmod receipt;\nfrom core.ledger import Entry\nimport os.path\nimport widget from './component.js';";

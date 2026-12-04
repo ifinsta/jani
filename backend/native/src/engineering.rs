@@ -132,7 +132,54 @@ impl Adapter for Fingerprint {
 
 // Runtime lookup of compiled, trusted implementations. No user-supplied code
 // is loaded here; signed plugins and MCP retain their existing broker routes.
-static ADAPTERS: &[&dyn Adapter] = &[&Fingerprint];
+struct Syntax;
+impl Adapter for Syntax {
+    fn id(&self) -> (&'static str, &'static str) {
+        ("index", "syntax")
+    }
+    fn metadata(&self) -> Value {
+        json!({
+            "adapterId":"index.syntax","version":1,"environment":"local_worktree",
+            "inputSchema":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string"}},
+            "outputSchema":{"type":"object","required":["path","sha256","syntax","requiresVerification"]},
+            "maxReadBytes":MAX_FILE_BYTES,"deadlineSeconds":TIMEOUT_SECS,
+            "cancellation":"parser_progress_and_boundary_checks",
+            "evidence":"syntax_observation","sideEffects":"none_on_source_or_external_systems"
+        })
+    }
+    fn execute(&self, env: &Environment<'_>, args: &[String]) -> Result<Value, AdapterError> {
+        env.check()?;
+        let descriptor = capability::operation("index", "syntax")
+            .ok_or_else(|| AdapterError::Invalid("missing descriptor".into()))?;
+        descriptor
+            .validate(args.len())
+            .map_err(AdapterError::Invalid)?;
+        let path = &args[0];
+        descriptor
+            .repository_resource(path)
+            .map_err(AdapterError::Invalid)?;
+        env.state
+            .read_allowed(path, false)
+            .map_err(AdapterError::Denied)?;
+        let bytes = env
+            .state
+            .read_worktree_file(Path::new(path), MAX_FILE_BYTES)
+            .map_err(AdapterError::Read)?;
+        let observed = crate::syntax::inspect(
+            Path::new(path),
+            &bytes,
+            args.get(1).map(String::as_str),
+            || env.check().is_err(),
+        );
+        env.check()?;
+        let observed = observed.map_err(AdapterError::Invalid)?;
+        Ok(
+            json!({"path":path,"sha256":digest(&bytes),"syntax":observed,"requiresVerification":true}),
+        )
+    }
+}
+
+static ADAPTERS: &[&dyn Adapter] = &[&Fingerprint, &Syntax];
 
 fn registered(tool: &str, op: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS

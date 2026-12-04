@@ -206,3 +206,96 @@ fn engineering_cli_uses_broker_contract_and_audit() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn syntax_adapter_and_incremental_impact_are_real_cli_paths() {
+    let root = workspace();
+    fs::write(
+        root.join("src/hello.rs"),
+        "pub fn greet() -> i32 { 1 }\n// fn fake() {}",
+    )
+    .unwrap();
+    fs::write(root.join("src/client.rs"), "fn consume() { greet(); }").unwrap();
+    fs::write(
+        root.join("src/other.py"),
+        "def greet():\n    return 1\ngreet()\n",
+    )
+    .unwrap();
+    let call = |tool: &str, args: &[&str]| -> Value {
+        let (ok, body) = invoke(&root, tool, args);
+        assert!(ok, "{tool} {args:?}: {body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let data = call("index", &["syntax", "src/hello.rs", "greet"]);
+    assert_eq!(data["syntax"]["language"], "rust");
+    assert_eq!(data["syntax"]["definitions"][0]["name"], "greet");
+    assert_eq!(data["syntax"]["definitions"][0]["line"], 1);
+    assert_eq!(data["syntax"]["semanticResolution"], false);
+    assert_eq!(data["requiresVerification"], true);
+    assert!(
+        call("index", &["syntax", "src/hello.rs", "fake"])["syntax"]["definitions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        call("index", &["syntax", "src/other.py", "greet"])["syntax"]["language"],
+        "python"
+    );
+    let first = call("index", &["build"]);
+    assert_eq!(first["updated"], 4);
+    let second = call("index", &["build"]);
+    assert_eq!(second["updated"], 0);
+    assert_eq!(second["unchanged"], 4);
+    let hits = call("index", &["search", "greet"]);
+    assert_eq!(hits["totalMatches"], 2);
+    assert!(hits["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["syntaxStatus"] == "parsed" && r.get("structure").is_none()));
+    let candidates = call("index", &["candidates", "greet"]);
+    assert_eq!(candidates["semanticResolution"], false);
+    assert_eq!(candidates["staleIndexedFiles"], 0);
+    assert!(candidates["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["path"] == "src/client.rs" && v["category"] == "occurrences"));
+    let impact = call("impact", &["analyze", "src/hello.rs"]);
+    assert!(impact["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["path"] == "src/client.rs" && v["reason"] == "syntax-identifier-occurrence"));
+    fs::write(root.join("src/client.rs"), "fn consume() {}").unwrap();
+    assert_eq!(
+        call("index", &["candidates", "greet"])["staleIndexedFiles"],
+        1
+    );
+    assert!(!invoke(&root, "impact", &["analyze", "src/hello.rs"]).0);
+    assert!(!invoke(&root, "index", &["syntax", "../outside.rs"]).0);
+    let contract = root.join("contract.json");
+    fs::write(
+        &contract,
+        json!({"apiVersion":"jani.dev/v1alpha1","kind":"WorkContract",
+        "metadata":{"taskId":"task-1","tenant":"team-1","principal":"local-operator"},
+        "spec":{"purpose":"SOFTWARE_DEV","capabilities":["native.read"]}})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        !invoke(
+            &root,
+            "index",
+            &[
+                "syntax",
+                "src/hello.rs",
+                "--contract",
+                contract.to_str().unwrap()
+            ]
+        )
+        .0
+    );
+    fs::remove_dir_all(root).unwrap();
+}

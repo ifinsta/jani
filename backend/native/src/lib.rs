@@ -6,6 +6,7 @@ mod memory;
 mod plans;
 mod repo;
 pub mod state;
+mod syntax;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -232,6 +233,9 @@ fn run_inner(
         "index" => match op {
             "build" => repo::build(&mut s),
             "search" => repo::search(&s, rest.first().ok_or("index search requires query")?),
+            "candidates" => {
+                repo::candidates(&s, &rest[0], rest.get(1).map(String::as_str), cancelled)
+            }
             "cargo-graph" => cargo_graph::import(
                 &s,
                 rest.first()

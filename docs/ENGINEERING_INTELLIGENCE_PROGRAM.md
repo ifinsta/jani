@@ -69,3 +69,22 @@ Verification: execute the workspace tests, format and lint gates, documentation
 checks and real Linux/RunPod qualification. The recorded qualification result
 must identify the tested revision or exact tree, not simply state that tests
 passed.
+
+## Phase 1 — first implementation increment
+
+Tree-sitter syntax observation and incremental AST-backed index metadata are
+implemented for the ten grammar variants documented in [native tools](NATIVE_TOOLS.md).
+The scope is deliberately restricted to syntax and heuristic impact candidates.
+An opt-in one-shot Rust LSP client is included for use through the separately
+authorized command path. Persistent and multi-language LSP lifecycle, a full
+compiler graph and independent live-agent qualification remain outstanding;
+Phase 1 is not yet delivered against its full acceptance gate.
+
+The repeatable Linux qualification script is
+[tools/verify_engineering_p1.py](../tools/verify_engineering_p1.py). It uses a
+real rust-analyzer process, disposable Cargo fixture, explicit command-broker
+approval and independent Cargo tests. The existing Rust delivery integration
+test exercises the syntax adapter with a scripted model and host acceptance.
+Neither is evidence of autonomous live-model reasoning. The unconfined
+command-broker smoke test is restricted to a disposable qualification
+environment and does not qualify production sandbox isolation.

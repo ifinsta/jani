@@ -85,6 +85,16 @@ const FAMILIES: &[Family] = &[
             op("build", "", 0, 0, None, true, false),
             op("search", "QUERY", 1, 1, None, false, false),
             op(
+                "candidates",
+                "IDENTIFIER [CURSOR]",
+                1,
+                2,
+                None,
+                false,
+                false,
+            ),
+            op("syntax", "PATH [IDENTIFIER]", 1, 2, Some(0), false, false).repository_file(),
+            op(
                 "cargo-graph",
                 "RELATIVE_METADATA_JSON",
                 1,
