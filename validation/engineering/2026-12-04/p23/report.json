@@ -1,0 +1,380 @@
+{
+  "phase": [
+    2,
+    3
+  ],
+  "status": "verified_scoped_end_to_end_baseline",
+  "date": "2026-12-04",
+  "implementationCommit": "8c43ea261be298cdae258c6be712e7759be650f2",
+  "implementationTree": "e68578b5b7ddc6f02b64fb49db9289e1e40f0ce2",
+  "environment": {
+    "provider": "RunPod",
+    "image": "rust:1.95-bookworm",
+    "cpu": 8,
+    "memoryGiB": 16,
+    "chromium": "156.0.8078.114",
+    "gdb": "13.1",
+    "playwright": "1.56.0",
+    "pillow": "12.0.0"
+  },
+  "rustRegression": {
+    "passed": 1020,
+    "failed": 0,
+    "ignored": 1,
+    "targets": 35,
+    "testLogSha256": "e93bd3a6f0dfdfcd179f009230eb8325fb8ccc0f825ac9edb2c06a3257b64ca9",
+    "clippyLogSha256": "59e339d2aa27cd2222fead9549dbc67b0a6e0d10e368fb0ddf49b9c9ba0ac0a3",
+    "clippyExit": 0,
+    "format": "passed",
+    "architecture": "passed",
+    "docs": "passed",
+    "claims": "passed"
+  },
+  "pythonTests": {
+    "engineering": 7,
+    "edgeSummary": 6,
+    "failed": 0,
+    "watchdogLostLease": "passed",
+    "watchdogDeadline": "passed",
+    "scopeMismatch": "rejected",
+    "artifactOverwrite": "rejected"
+  },
+  "uiSkill": {
+    "repository": "ifinsta/ui-skill",
+    "commit": "bcb853aed17d3466803d5d483021abef9debe6b5",
+    "sourceGate": "passed, zero errors/warnings; contrast checked separately",
+    "gradientGate": "passed",
+    "humanBriefStructuralGate": "passed",
+    "humanReview": "pending",
+    "contrastRatios": [
+      9.11,
+      15.55,
+      7.58
+    ],
+    "renderedProofInspected": true,
+    "keyboardJourneyAndNoHorizontalOverflow": "passed"
+  },
+  "qualification": {
+    "phase2": {
+      "initialHealth": {
+        "status": 503,
+        "healthy": false,
+        "latencyMs": 2,
+        "redirectFollowed": false
+      },
+      "logEvidence": {
+        "entries": [
+          {
+            "sequence": 1,
+            "stream": "stdout",
+            "text": "CONFIG_NOT_READY: health configuration false"
+          },
+          {
+            "sequence": 2,
+            "stream": "stderr",
+            "text": "127.0.0.1 - - [04/Dec/2026 07:15:59] \"GET /health HTTP/1.1\" 503 -"
+          },
+          {
+            "sequence": 3,
+            "stream": "stdout",
+            "text": "CONFIG_NOT_READY: health configuration false"
+          },
+          {
+            "sequence": 4,
+            "stream": "stderr",
+            "text": "127.0.0.1 - - [04/Dec/2026 07:15:59] \"GET /health HTTP/1.1\" 503 -"
+          }
+        ],
+        "lastSequence": 4,
+        "truncated": false
+      },
+      "debugger": {
+        "exitCode": 0,
+        "backtrace": [
+          {
+            "sequence": 1,
+            "stream": "stderr",
+            "text": "/usr/bin/gdb: warning: Couldn't determine a path for the index cache directory."
+          },
+          {
+            "sequence": 2,
+            "stream": "stderr",
+            "text": "warning: Error disabling address space randomization: Operation not permitted"
+          },
+          {
+            "sequence": 3,
+            "stream": "stdout",
+            "text": "[Thread debugging using libthread_db enabled]"
+          },
+          {
+            "sequence": 4,
+            "stream": "stdout",
+            "text": "Using host libthread_db library \"/lib/x86_64-linux-gnu/libthread_db.so.1\"."
+          },
+          {
+            "sequence": 5,
+            "stream": "stdout",
+            "text": ""
+          },
+          {
+            "sequence": 6,
+            "stream": "stdout",
+            "text": "Program received signal SIGABRT, Aborted."
+          },
+          {
+            "sequence": 7,
+            "stream": "stdout",
+            "text": "__pthread_kill_implementation (threadid=<optimized out>, signo=signo@entry=6, no_tid=no_tid@entry=0) at ./nptl/pthread_kill.c:44"
+          },
+          {
+            "sequence": 8,
+            "stream": "stderr",
+            "text": "44\t./nptl/pthread_kill.c: No such file or directory."
+          },
+          {
+            "sequence": 9,
+            "stream": "stdout",
+            "text": ""
+          },
+          {
+            "sequence": 10,
+            "stream": "stdout",
+            "text": "Thread 1 (Thread 0x72edd62aa740 (LWP 25368) \"crash\"):"
+          },
+          {
+            "sequence": 11,
+            "stream": "stdout",
+            "text": "#0  __pthread_kill_implementation (threadid=<optimized out>, signo=signo@entry=6, no_tid=no_tid@entry=0) at ./nptl/pthread_kill.c:44"
+          },
+          {
+            "sequence": 12,
+            "stream": "stdout",
+            "text": "#1  0x000072edd6337f4f in __pthread_kill_internal (signo=6, threadid=<optimized out>) at ./nptl/pthread_kill.c:78"
+          },
+          {
+            "sequence": 13,
+            "stream": "stdout",
+            "text": "#2  0x000072edd62e8fb2 in __GI_raise (sig=sig@entry=6) at ../sysdeps/posix/raise.c:26"
+          },
+          {
+            "sequence": 14,
+            "stream": "stdout",
+            "text": "#3  0x000072edd62d3472 in __GI_abort () at ./stdlib/abort.c:79"
+          },
+          {
+            "sequence": 15,
+            "stream": "stdout",
+            "text": "#4  0x0000575d79d08142 in injected_fault () at /tmp/jani-p23-ng4cgu_3/crash.c:2"
+          },
+          {
+            "sequence": 16,
+            "stream": "stdout",
+            "text": "#5  0x0000575d79d0814b in main () at /tmp/jani-p23-ng4cgu_3/crash.c:3"
+          }
+        ],
+        "truncated": false,
+        "debugger": "gdb",
+        "target": "app",
+        "requiresVerification": true
+      },
+      "edge": {
+        "summary": {
+          "schema": "edge.telemetry.summary/1",
+          "scope": {
+            "tenant": "fixture",
+            "device": "device-a",
+            "stream": "runtime",
+            "epoch": 1
+          },
+          "accepted": 3,
+          "last_sequence": 3
+        },
+        "sha256": "22b9a1aa928e8a801866716b4ed3349e7012868ed595a92bc24fb41385da58ae",
+        "source": "operator_summary",
+        "sourceAuthenticated": false,
+        "remoteExecution": false
+      },
+      "repairedHealth": {
+        "status": 200,
+        "healthy": true,
+        "latencyMs": 1,
+        "redirectFollowed": false
+      }
+    },
+    "phase3": {
+      "initialDom": {
+        "elements": [
+          {
+            "tag": "a",
+            "role": null,
+            "label": null,
+            "text": "Skip to content",
+            "visible": true,
+            "x": 16,
+            "y": -80,
+            "width": 146,
+            "height": 43,
+            "disabled": false
+          },
+          {
+            "tag": "h1",
+            "role": null,
+            "label": null,
+            "text": "Request check",
+            "visible": true,
+            "x": 184,
+            "y": 75,
+            "width": 432,
+            "height": 34,
+            "disabled": false
+          },
+          {
+            "tag": "label",
+            "role": null,
+            "label": null,
+            "text": "Reference",
+            "visible": true,
+            "x": 184,
+            "y": 191,
+            "width": 432,
+            "height": 19,
+            "disabled": false
+          },
+          {
+            "tag": "input",
+            "role": null,
+            "label": null,
+            "text": "",
+            "visible": true,
+            "x": 184,
+            "y": 216,
+            "width": 432,
+            "height": 45,
+            "disabled": false
+          },
+          {
+            "tag": "button",
+            "role": null,
+            "label": null,
+            "text": "Check request",
+            "visible": true,
+            "x": 184,
+            "y": 277,
+            "width": 139,
+            "height": 44,
+            "disabled": true
+          },
+          {
+            "tag": "p",
+            "role": "status",
+            "label": null,
+            "text": "Ready for a reference.",
+            "visible": true,
+            "x": 184,
+            "y": 353,
+            "width": 432,
+            "height": 24,
+            "disabled": false
+          }
+        ],
+        "truncated": false,
+        "path": "/"
+      },
+      "initialAx": {
+        "snapshot": "- link \"Skip to content\":\n  - /url: \"#main\"\n- main:\n  - heading \"Request check\" [level=1]\n  - paragraph: Enter a test reference to confirm the service is responding.\n  - text: Reference\n  - textbox \"Reference\"\n  - button \"Check request\" [disabled]\n  - status: Ready for a reference.",
+        "truncated": false
+      },
+      "badComparison": {
+        "artifact": "bad_diff.png",
+        "sha256": "1aa0678cc6d0fcb3b749073b725494a2d52f83575884974558435d34d4a4ca79",
+        "bytes": 3782,
+        "baselineSha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+        "captureSha256": "0ad875b687c0cdedf67220f85b8687d963d38c66e2a27a45d17e44e836218456",
+        "changedPixels": 6096,
+        "changedRatio": 0.0127,
+        "maxChangedRatio": 0,
+        "passed": false,
+        "width": 800,
+        "height": 600,
+        "humanApproval": false
+      },
+      "redirectRefused": true,
+      "desktopComparison": {
+        "artifact": "fixed_diff.png",
+        "sha256": "0e78e1e00e1b64efefcadff280b26c47573f6b85aa1a36b6d7773abfbc2088f9",
+        "bytes": 1476,
+        "baselineSha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+        "captureSha256": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+        "changedPixels": 0,
+        "changedRatio": 0,
+        "maxChangedRatio": 0,
+        "passed": true,
+        "width": 800,
+        "height": 600,
+        "humanApproval": false
+      },
+      "successAx": {
+        "snapshot": "- link \"Skip to content\":\n  - /url: \"#main\"\n- main:\n  - heading \"Request check\" [level=1]\n  - paragraph: Enter a test reference to confirm the service is responding.\n  - text: Reference\n  - textbox \"Reference\": DEMO-42\n  - button \"Check request\"\n  - status: \"Request checked: DEMO-42\"",
+        "truncated": false
+      },
+      "mobileComparison": {
+        "artifact": "mobile_diff.png",
+        "sha256": "cc38350306ce3bfec74e918ce17e13e6f624c8c6dc5f7804da948c6db952d630",
+        "bytes": 750,
+        "baselineSha256": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437",
+        "captureSha256": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437",
+        "changedPixels": 0,
+        "changedRatio": 0,
+        "maxChangedRatio": 0,
+        "passed": true,
+        "width": 360,
+        "height": 640,
+        "humanApproval": false
+      }
+    },
+    "delivery": {
+      "outcome": "verified",
+      "initialHostAcceptanceFailed": true,
+      "checks": [
+        {
+          "command": "/opt/jani-qa/bin/python-real /tmp/jani-p23-ng4cgu_3/accept.py 55437 /usr/bin/chromium /tmp/jani-p23-ng4cgu_3",
+          "error": null,
+          "exitCode": 0,
+          "millis": 1105,
+          "passed": true,
+          "round": 1,
+          "timedOut": false
+        }
+      ],
+      "scriptedModel": true,
+      "toolCalls": 33
+    },
+    "artifacts": {
+      "bad.png": "0ad875b687c0cdedf67220f85b8687d963d38c66e2a27a45d17e44e836218456",
+      "bad_diff.png": "1aa0678cc6d0fcb3b749073b725494a2d52f83575884974558435d34d4a4ca79",
+      "fixed.png": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+      "fixed_diff.png": "0e78e1e00e1b64efefcadff280b26c47573f6b85aa1a36b6d7773abfbc2088f9",
+      "mobile.png": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437",
+      "mobile_diff.png": "cc38350306ce3bfec74e918ce17e13e6f624c8c6dc5f7804da948c6db952d630",
+      "baseline_desktop.png": "0becc3151f4d317830915759ba3fd2dbc7d562e6959a78cad36d986f42c1b29a",
+      "baseline_mobile.png": "828b20310acb079196fda101d3aa4518d1fc6fafe0ecd2093ba1761ea9745437"
+    },
+    "limitations": [
+      "trusted local MCP, not OS confinement",
+      "Chromium sandbox disabled only in disposable RunPod fixture",
+      "Edge summary fixture, not a new live Edge collector test",
+      "scripted known repair, not live model autonomy"
+    ]
+  },
+  "rawQualificationSha256": "b55827d5e1b2efee257f182da18b3d33aa1246c2c904db56936dd3985d92247a",
+  "repeatableScript": "tools/verify_engineering_p23.py",
+  "limitations": [
+    "Scoped Linux fixture, not general live-model autonomous engineering or production certification.",
+    "Local MCP trusted operator process, not OS confinement. Chromium sandbox disabled for disposable qualification; one existing Bubblewrap test ignored.",
+    "Edge summary contract tested with synthetic input; new native collector/inspector test was not run in this turn; existing independently qualified direct inspector is reused.",
+    "Debugger batch launch/backtrace only, no interactive stepping or attach.",
+    "Model receives artifact metadata, DOM/AX and pixel comparison, not inline screenshot pixels; PNGs are operator evidence.",
+    "Windows/macOS, arbitrary web targets, and independent human review unqualified.",
+    "GitHub CI step added; CI execution not independently checked here. Phase 4 not started."
+  ]
+}

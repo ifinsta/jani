@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "designs": [
+    {
+      "path": "index.html",
+      "surface": "web",
+      "audience": {
+        "who": "Engineering operator using a disposable synthetic diagnostic page",
+        "job": "Exercise the request-check form and confirm an unambiguous result",
+        "constraints": "Desktop or narrow mobile viewport, keyboard use, no real user data"
+      },
+      "situation": {
+        "where": "Isolated engineering qualification environment",
+        "stakes": "low",
+        "initial_uncertainty": "Whether the local diagnostic interaction is usable"
+      },
+      "intent": {
+        "primary_action": "Enter a synthetic reference and activate Check request",
+        "desired_feeling": "Clear about the observed result and able to retry",
+        "avoid_feeling": "Falsely assured of production readiness"
+      },
+      "content": {
+        "first_use": "Explain that this is a test reference",
+        "waiting": "Do not invent a delay or progress state",
+        "failure_recovery": "Keep the entered reference and make the disabled/failure state observable",
+        "success": "Display the actual submitted test reference"
+      },
+      "visual": {
+        "presence": "none",
+        "reason": "A bounded synthetic diagnostic interaction needs legible text and no personal imagery",
+        "assets": []
+      },
+      "trust": {
+        "claims": "This fixture demonstrates local functionality only",
+        "privacy": "Use synthetic references only",
+        "uncertainty": "Never infer real transaction success or production readiness"
+      },
+      "evidence": {
+        "research_status": "not_conducted",
+        "research_refs": [],
+        "proofs": []
+      },
+      "review": {
+        "status": "pending",
+        "reviewer": "",
+        "date": "",
+        "scores": {},
+        "artifacts": {},
+        "notes": "No release or human approval claimed"
+      }
+    }
+  ]
+}
