@@ -1,0 +1,18 @@
+{
+  "prompt": "Repair next_action in recovery.py. Never create on an ambiguous response. Different resource name always escalates. create_intent binds only when remote state is running and a nonempty ID is present; otherwise escalate. Other phases require a nonempty exact recorded ID. release_intent marks released only for absent, retries release only for running, otherwise escalates. owned+running observes. All other cases escalate. Change only recovery.py.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "recovery.py"
+  ],
+  "repairRounds": 1,
+  "tags": [
+    "recovery",
+    "identity",
+    "infrastructure"
+  ]
+}

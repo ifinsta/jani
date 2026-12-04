@@ -51,7 +51,7 @@ class GitHub:
 
 class Release:
     def __init__(self,cfg,root,github=None):
-        exact(cfg,("version","workspace","repository","state","health","releases"))
+        exact(cfg,("version","workspace","repository","state","health","releases"),("activation",))
         require(cfg["version"]==1 and cfg["workspace"]==str(root),"workspace mismatch")
         self.cfg=cfg;self.root=root
         self.state=operator_path(cfg["state"],root,directory=True)
@@ -59,6 +59,12 @@ class Release:
         self.gh=github or GitHub(cfg["repository"],os.environ.get("JANI_GITHUB_READ_TOKEN"))
         u=urlsplit(cfg["health"]);require(u.scheme=="http" and u.hostname=="127.0.0.1" and u.port and u.path=="/release" and not u.query and not u.fragment and not u.username,"local release observer only")
         self.health=u
+        self.activation=cfg.get("activation")
+        if self.activation is not None:
+            exact(self.activation,("script","sha256"))
+            require(sha(self.activation["sha256"],64),"activation digest required")
+            operator_path(self.activation["script"],root)
+
         require(isinstance(cfg["releases"],dict) and 1<=len(cfg["releases"])<=8,"release limit")
         for k,r in cfg["releases"].items():
             name(k);exact(r,("commit","runId","workflowId","branch","requiredJobs","artifact","sha256"))
@@ -94,8 +100,21 @@ class Release:
         return r
     def point(self,alias):
         if alias is None:
-            self.write("active.json",b"null");return
-        r=self.staged(alias);self.write("active.json",json.dumps({"alias":alias,"commit":r["commit"],"sha256":r["sha256"]}).encode())
+            self.write("active.json",b"null")
+        else:
+            r=self.staged(alias);self.write("active.json",json.dumps({"alias":alias,"commit":r["commit"],"sha256":r["sha256"]}).encode())
+        if self.activation is not None:
+            script=operator_path(self.activation["script"],self.root)
+            require(digest(read_bytes(script,65536))==self.activation["sha256"],"activation script changed")
+            # Operator-reviewed hook receives only the fixed state directory.
+            # It is not a model-controlled command or an OS sandbox.
+            try:
+                result=subprocess.run(["/usr/bin/python3","-I",str(script),str(self.state)],
+                    cwd=self.state,env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"},
+                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    timeout=15,check=False)
+            except (OSError,subprocess.TimeoutExpired):raise ValueError("activation uncertain") from None
+            require(result.returncode==0,"activation failed")
     def verify(self,alias):
         c=http.client.HTTPConnection("127.0.0.1",self.health.port,timeout=5)
         try:
@@ -117,8 +136,12 @@ class Release:
         require(old!=alias and self.ledger["intent"] is None,"active or unresolved release")
         require(self.verify(old),"active release not independently observed")
         self.ledger["intent"]={"from":old,"to":alias,"previous":self.ledger["previous"]};self.save()
-        self.point(alias)
-        if not self.verify(alias):
+        try:
+            self.point(alias)
+            healthy=self.verify(alias)
+        except (ValueError,OSError):
+            healthy=False
+        if not healthy:
             result=self.recover()
             return {"promoted":False,"rollbackVerified":result["resolved"],"active":result["active"]}
         self.ledger["previous"]=old;self.ledger["active"]=alias;self.ledger["intent"]=None;self.save()

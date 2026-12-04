@@ -13,8 +13,7 @@ shared credential. From Actions → Engineering qualification → Run workflow,
 select main and enable live_deepseek. Only the manual main-branch job receives
 the credential. It requires a successful real Bubblewrap confinement test before
 making model requests. The model is deepseek-v4-pro at the official HTTPS
-OpenAI-compatible endpoint. The run is bounded to the three existing synthetic
-cases, one repetition, 18 turns per agent invocation, 8192 output tokens per
+OpenAI-compatible endpoint. The run is bounded to the selected three-case synthetic suite, one repetition, 18 turns per agent invocation, 8192 output tokens per
 reply, one case-configured repair round and a 35-minute job timeout. These are
 execution limits, not a provider billing cap. Set the provider account's own
 spending limit or use dedicated limited credit before dispatch.
@@ -28,3 +27,6 @@ production certification. Hosted runner Docker and confinement results are
 specific to that environment. Android visual, executable production rollback,
 additional database engines and broader real-repository workloads remain
 separate qualifications.
+
+The manual suite choice is baseline or extended. Both are separately
+validated and the summary rejects incomplete or mismatched case sets.

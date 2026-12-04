@@ -194,3 +194,13 @@ and broad security coverage remain open. P8 adds a three-case engineering
 suite, stricter independent acceptance and durable progress receipts.
 A live Qwen3 8B evaluation solved 0/3; autonomous model qualification
 did not pass. The increments do not depend on P4 or on each other.
+
+## P5–P8 qualification follow-up
+
+See [P5–P8 follow-up](ENGINEERING_P58_FOLLOWUP.md). Real executable
+activation and failed-candidate rollback passed with actual GitHub CI
+observations on RunPod. PostgreSQL and MariaDB repairs passed with five
+negative checks per engine. An independent KVM-hosted Android visual
+and semantics workflow and three additional engineering evaluation cases
+are implemented. Reference acceptance passed; new live DeepSeek results
+and positive hosted Android device qualification remain outstanding.

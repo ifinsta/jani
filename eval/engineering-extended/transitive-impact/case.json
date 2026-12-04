@@ -1,0 +1,17 @@
+{
+  "prompt": "Repair impact.affected. graph maps module name to imported module names. Return sorted unique known changed modules plus all transitive reverse dependents. Known means a graph key or a dependency name; ignore unknown changes. Handle cycles and duplicates, do not mutate inputs. The planner imports this function and produces test targets for graph keys only. Change only impact.py.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "impact.py"
+  ],
+  "repairRounds": 1,
+  "tags": [
+    "cross-file",
+    "dependency-graph"
+  ]
+}

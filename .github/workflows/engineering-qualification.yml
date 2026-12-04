@@ -11,12 +11,18 @@ on:
       - 'tools/jani_runpod.py'
       - 'backend/server/src/eval.rs'
       - 'eval/engineering/**'
+      - 'eval/engineering-extended/**'
   workflow_dispatch:
     inputs:
       live_deepseek:
         description: Run paid DeepSeek V4 Pro engineering baseline
         type: boolean
         default: false
+      suite:
+        description: Choose baseline or additional engineering recovery/authority cases
+        type: choice
+        options: [baseline, extended]
+        default: baseline
 permissions:
   contents: read
 jobs:
@@ -34,6 +40,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tools -p test_qualification_summary.py -v
           target/debug/jani eval validate eval/engineering --sandbox off
+          target/debug/jani eval validate eval/engineering-extended --sandbox off
       - name: Qualify actual Docker lifecycle
         shell: bash
         run: |
@@ -59,8 +66,10 @@ jobs:
           JANI_REQUIRE_SANDBOX=1 cargo test --locked -p jani --test sandbox_confinement -- --nocapture
           cargo build --locked -p jani
           target/debug/jani eval validate eval/engineering --sandbox bwrap --sandbox-net loopback
+          target/debug/jani eval validate eval/engineering-extended --sandbox bwrap --sandbox-net loopback
       - name: Run paid live model baseline
         env:
+          QUAL_SUITE: ${{ inputs.suite }}
           JANI_API_KEY: ${{ secrets.JANI_DEEPSEEK_API_KEY }}
           JANI_API_BASE: https://api.deepseek.com/v1
           JANI_MODEL: deepseek-v4-pro
@@ -72,15 +81,18 @@ jobs:
           test -n "$JANI_API_KEY" || { echo "Missing JANI_DEEPSEEK_API_KEY repository secret"; exit 1; }
           # No raw provider output, prompts, journals or credential-bearing
           # process environment is published to Actions artifacts.
-          target/debug/jani eval run eval/engineering --out "$RUNNER_TEMP/deepseek-results" --exec smart --sandbox bwrap --sandbox-net loopback --max-steps 18 --max-output-tokens 8192 --repair-rounds 1 >"$RUNNER_TEMP/deepseek-private.log" 2>&1
+          case "$QUAL_SUITE" in baseline) suite=eval/engineering ;; extended) suite=eval/engineering-extended ;; *) exit 2 ;; esac
+          target/debug/jani eval run "$suite" --out "$RUNNER_TEMP/deepseek-results" --exec smart --sandbox bwrap --sandbox-net loopback --max-steps 18 --max-output-tokens 8192 --repair-rounds 1 >"$RUNNER_TEMP/deepseek-private.log" 2>&1
       - name: Report independent acceptance
         if: always()
+        env:
+          QUAL_SUITE: ${{ inputs.suite }}
         shell: bash
         run: |
           set -euo pipefail
           test -f "$RUNNER_TEMP/deepseek-results/results.json" || { echo "No completed live evaluation; gate not passed"; exit 1; }
           rc=0
-          python3 tools/qualification_summary.py "$RUNNER_TEMP/deepseek-results/results.json" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/deepseek-summary.json" || rc=$?
+          python3 tools/qualification_summary.py "$RUNNER_TEMP/deepseek-results/results.json" --commit "$GITHUB_SHA" --suite "$QUAL_SUITE" --out "$RUNNER_TEMP/deepseek-summary.json" || rc=$?
           if test -f "$RUNNER_TEMP/deepseek-summary.json"; then
             printf '\n## DeepSeek independent baseline\n\n' >> "$GITHUB_STEP_SUMMARY"
             cat "$RUNNER_TEMP/deepseek-summary.json" >> "$GITHUB_STEP_SUMMARY"

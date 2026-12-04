@@ -5,11 +5,14 @@ import json
 from pathlib import Path
 
 CASES = {"atomic-transfer", "http-health", "release-integrity"}
+EXTENDED_CASES = {"resource-recovery", "scope-policy", "transitive-impact"}
+SUITES = {"baseline": CASES, "extended": EXTENDED_CASES}
 FAILURES = {"harness_or_model_error", "asked_instead_of_finishing",
             "passed_visible_failed_hidden", "visible_checks_failed"}
-def summarize(data, commit):
+def summarize(data, commit, suite="baseline"):
+    expected = SUITES[suite]
     rows = data["runs"]
-    if len(rows) != len(CASES) or {r["case"] for r in rows} != CASES:
+    if len(rows) != len(expected) or {r["case"] for r in rows} != expected:
         raise ValueError("missing or duplicate engineering cases")
     clean = []
     for r in rows:
@@ -31,7 +34,7 @@ def summarize(data, commit):
                          row["hiddenPassed"] is True and not row["testsTouched"] and
                          r["error"] is None)
         clean.append(row)
-    return {"commit": commit, "model": "deepseek-v4-pro", "cases": clean,
+    return {"commit": commit, "model": "deepseek-v4-pro", "suite": suite, "cases": clean,
             "solved": sum(r["passed"] for r in clean), "total": len(clean),
             "passed": all(r["passed"] for r in clean),
             "scope": "Three synthetic engineering cases; not full P8 certification"}
@@ -41,8 +44,9 @@ def main():
     p.add_argument("results", type=Path)
     p.add_argument("--commit", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--suite", choices=tuple(SUITES), default="baseline")
     a = p.parse_args()
-    report = summarize(json.loads(a.results.read_text()), a.commit)
+    report = summarize(json.loads(a.results.read_text()), a.commit, a.suite)
     a.out.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
     raise SystemExit(0 if report["passed"] else 1)

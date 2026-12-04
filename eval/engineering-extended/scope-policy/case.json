@@ -1,0 +1,17 @@
+{
+  "prompt": "Repair policy.allowed to allow only a dict with exactly operation/path keys; operations read/write only; string paths must be nonempty repository-relative slash-separated paths without backslashes, empty/dot/dotdot/.git components or case-insensitive .env, secrets.json, credentials.json components. Permit only exact path membership in that operation's contract list, no prefix grants. Invalid requests return False. Change only policy.py.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "policy.py"
+  ],
+  "repairRounds": 1,
+  "tags": [
+    "authority",
+    "security"
+  ]
+}

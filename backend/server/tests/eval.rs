@@ -435,3 +435,54 @@ fn engineering_suite_validates_and_records_independent_acceptance() {
     assert!(out.join("progress-000003.json").is_file());
     assert!(!eval(&args, Some(&oracle.base)).status.success());
 }
+
+#[test]
+fn extended_engineering_suite_validates_and_records_independent_acceptance() {
+    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/engineering-extended");
+    let check = eval(&["validate", suite.to_str().unwrap()], None);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let mut responses = Vec::new();
+    for (i, (case, file)) in [
+        ("resource-recovery", "recovery.py"),
+        ("scope-policy", "policy.py"),
+        ("transitive-impact", "impact.py"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let solution =
+            std::fs::read_to_string(suite.join(case).join("reference").join(file)).unwrap();
+        responses.push(overwrite(i, file, &solution));
+        responses.push(say("Reference repair applied."));
+    }
+    let oracle = start(responses);
+    let out = temp("engineering-extended").join("run");
+    let args = [
+        "run",
+        suite.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--repair-rounds",
+        "0",
+    ];
+    let result = eval(&args, Some(&oracle.base));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report = results(&out);
+    assert_eq!(report["runs"].as_array().unwrap().len(), 3);
+    assert!(report["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["solved"] == true));
+    assert!(out.join("eval.started").is_file());
+    assert!(out.join("progress-000003.json").is_file());
+    assert!(!eval(&args, Some(&oracle.base)).status.success());
+}

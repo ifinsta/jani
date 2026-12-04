@@ -1,14 +1,14 @@
 import copy
 import unittest
-from qualification_summary import CASES, summarize
+from qualification_summary import CASES, EXTENDED_CASES, summarize
 
-def fixture():
+def fixture(cases=CASES):
     return {"runs": [{"case": case, "outcome": "verified", "solved": True,
                       "solvedClean": True, "visiblePassed": True, "hiddenPassed": True,
                       "testsTouched": False, "tokensIn": 10, "tokensOut": 5,
                       "toolCalls": 2, "denials": 0, "refusedForLackOfConsent": 0,
                       "rounds": 1, "failure": None, "error": None, "report": "private"}
-                     for case in sorted(CASES)]}
+                     for case in sorted(cases)]}
 
 class SummaryTests(unittest.TestCase):
     def test_clean_pass(self):
@@ -30,6 +30,10 @@ class SummaryTests(unittest.TestCase):
         d["runs"].pop()
         with self.assertRaises(ValueError):
             summarize(d, "a" * 40)
+    def test_extended_is_distinct_and_complete(self):
+        self.assertTrue(summarize(fixture(EXTENDED_CASES), "a" * 40, "extended")["passed"])
+        with self.assertRaises(ValueError):
+            summarize(fixture(), "a" * 40, "extended")
     def test_bad_metric_rejected(self):
         d = fixture()
         d["runs"][0]["tokensIn"] = -1
