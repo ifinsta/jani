@@ -394,12 +394,12 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
                 }
             }
             Job::Resume { task_id, prompt } => {
-                if take_up(shared, &mut agent, &task_id) && !prompt.is_empty() {
+                if take_up(shared, &mut agent, &task_id, prompt.is_empty()) && !prompt.is_empty() {
                     run_prompt(shared, &mut agent, prompt).await;
                 }
             }
             Job::ResumeGoal { task_id } => {
-                if agent.task_id() == task_id || take_up(shared, &mut agent, &task_id) {
+                if agent.task_id() == task_id || take_up(shared, &mut agent, &task_id, false) {
                     resume_goal(shared, &mut agent).await;
                 }
             }
@@ -415,8 +415,9 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
     }
 }
 
-/// Make a saved task the session's conversation.
-fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str) -> bool {
+/// Make a saved task the session's conversation. With `offer`, nothing follows
+/// at once, so whatever it left unfinished is offered on screen.
+fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str, offer: bool) -> bool {
     // Asked before resuming, which settles what was left behind.
     let waiting = crate::interrupted::pending_one(&shared.cfg, agent.tenant(), task_id);
     match tokio::task::block_in_place(|| Agent::resume(&shared.cfg, &shared.catalog, task_id)) {
@@ -424,19 +425,32 @@ fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str) -> bool
             resumed.set_consent(shared.gate.clone());
             shared.set_mode_audit(resumed.mode_audit());
             *agent = resumed;
-            let goal = saved_goal(shared, agent.tenant(), task_id);
+            let saved = Saved::load(&shared.cfg, agent.tenant(), task_id);
+            let panel = saved.as_ref().map(saved_goal);
             shared.meta(|t| {
-                t.goal = goal;
+                t.goal = panel;
                 t.task_id = task_id.to_owned();
             });
             let mut note = format!("Resumed task {task_id} from persisted checkpoint.");
-            if let Some(item) = waiting {
+            if let (false, Some(item)) = (offer, &waiting) {
                 note.push_str(&format!(
                     " Its last turn had stopped because {}. Nothing is run again.",
                     item.cause.why()
                 ));
             }
             shared.push("note", note, json!({}));
+            if !offer {
+                return true;
+            }
+            match (saved.filter(|goal| !goal.reported), waiting) {
+                (Some(goal), _) => offer_goal(shared, &goal),
+                (None, Some(item)) => shared.push(
+                    "stopped",
+                    Interruption::Kept(item.cause).notice(),
+                    json!({"resume": "turn", "taskId": task_id}),
+                ),
+                (None, None) => {}
+            }
             true
         }
         Err(error) => {
@@ -450,17 +464,41 @@ fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str) -> bool
     }
 }
 
-/// The goal panel for a task whose goal was saved.
-fn saved_goal(shared: &Shared, tenant: &str, task: &str) -> Option<Value> {
-    let saved = Saved::load(&shared.cfg, tenant, task)?;
-    Some(json!({
+/// The goal panel for a saved goal.
+fn saved_goal(saved: &Saved) -> Value {
+    json!({
         "title": saved.goal,
         "read": saved.covered(),
         "total": saved.total,
         "state": if saved.reported { "done" } else { "stopped" },
         "why": (!saved.reported).then(|| saved.reason()),
         "resumable": saved.unfinished(),
-    }))
+    })
+}
+
+/// Say what a goal left unfinished, with the way to take it up.
+fn offer_goal(shared: &Shared, saved: &Saved) {
+    let left = format!("{} of {} files", saved.covered(), saved.total);
+    let (label, text) = if saved.reported {
+        (
+            "Incomplete",
+            format!("The report is written, but its notes cover only {left}. Resuming reads the rest and writes the report again."),
+        )
+    } else {
+        let why = match saved.reason() {
+            "it was stopped" => "The goal was stopped.".to_owned(),
+            why => format!("The goal stopped because {why}."),
+        };
+        (
+            "Stopped",
+            format!("{why} Its notes on {left} are saved, and resuming reads only the rest."),
+        )
+    };
+    shared.push(
+        "stopped",
+        text,
+        json!({"resume": "goal", "taskId": saved.task_id, "label": label}),
+    );
 }
 
 const MUSING_CHARS: usize = 600;
@@ -699,7 +737,7 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
     let why = (!finished).then(|| match trouble {
         _ if stopped(shared) => "it was stopped".to_owned(),
         Some(Interruption::Kept(cause)) => cause.why().to_owned(),
-        _ => "its parts could not be completed".to_owned(),
+        _ => "a request in it could not be completed".to_owned(),
     });
     saved.reported = finished;
     saved.why = why.clone();
@@ -717,16 +755,8 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
         report = format!("The goal stopped before its final report.\n{report}");
     }
     shared.push("coverage", report, json!({}));
-    if let (Some(why), true) = (why, keeping) {
-        shared.push(
-            "stopped",
-            format!(
-                "The goal stopped because {why}. Its notes on {} of {} files are saved, and resuming reads only the rest.",
-                saved.covered(),
-                saved.total
-            ),
-            json!({"resume": "goal", "taskId": task}),
-        );
+    if resumable {
+        offer_goal(shared, &saved);
     }
 }
 

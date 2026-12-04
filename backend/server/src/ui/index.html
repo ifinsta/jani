@@ -209,7 +209,7 @@ tbody tr:first-child td{border-top:0}
 .panel table.u td:first-child{font-weight:550}
 .tw{overflow:auto;max-height:calc(100vh - 220px)}
 .panel>.tw:last-child{border-radius:0 0 var(--r-l) var(--r-l)}
-.note{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--text-2);padding:11px 14px;border-radius:var(--r-m);background:var(--surface-2)}
+.note{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--text-2);padding:11px 14px;border-radius:var(--r-m);background:var(--surface-2);overflow-wrap:anywhere}
 .note svg{margin-top:2px}
 .note.warn{background:var(--warn-tint);color:var(--warn)}
 .note.bad{background:var(--bad-tint);color:var(--bad)}
@@ -335,6 +335,22 @@ pre.rawpre{margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);background
 .goal progress::-webkit-progress-value{background:var(--brand)}
 .goal progress::-moz-progress-bar{background:var(--brand)}
 .goal-part{font-size:13px;font-weight:600;color:var(--text-2);overflow-wrap:anywhere}
+.goal .btn{align-self:flex-start}
+/* ---------- work that stopped ---------- */
+.unfinished{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-m)}
+.unfinished p{flex:1 1 260px;min-width:0;font-size:13px;color:var(--text-2);overflow-wrap:anywhere}
+.unfinished .st{margin-right:6px}
+.interrupted{width:100%;text-align:left;margin-top:10px}
+.interrupted h2{font:450 14px/1.4 var(--font);color:var(--text-3);padding:0 2px 8px}
+.interrupted ul{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--r-l);background:var(--surface)}
+.interrupted li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 16px;border-top:1px solid var(--line)}
+.interrupted li:first-child{border-top:0}
+.interrupted .what{flex:1 1 260px;min-width:0;display:flex;flex-direction:column}
+.interrupted .what b{font-weight:550;overflow-wrap:anywhere}
+.interrupted .what span{font-size:12.5px;color:var(--text-3);overflow-wrap:anywhere}
+.interrupted .acts{display:flex;gap:6px}
+.interrupted .foot{font-size:12px;color:var(--text-3);padding:6px 2px 0;max-width:none}
+@media (pointer:coarse){.interrupted .btn,.unfinished .btn,.goal .btn{height:44px}}
 .note.cover{white-space:pre-wrap;overflow-wrap:anywhere}
 .skip{position:absolute;left:8px;top:-60px;z-index:100;padding:8px 14px;border-radius:var(--r-s);background:var(--accent);color:var(--on-accent)}
 .skip:focus{top:8px}
@@ -812,9 +828,10 @@ function st(w,cls){return '<span class="st '+(cls||'')+'">'+esc(w)+'</span>'}
 function stFor(s){var w=statusWord(s);return st(w[0],w[1])}
 
 /* ---------- state ---------- */
-var CMDS=[['help','','Show every command'],['status','','Show authority, task, model and history'],['goal','TEXT','Cover every source file, count what was read, then report'],['model','NAME','Switch model or profile for later turns'],['plugin','NAME ARGS','List plugins, run a plugin command or panel, or switch a plugin on or off'],['skills','','List the skills Jani knows'],['inspect','RUN_ID','Show what happened in a run'],['budget','','Show the limits and what is used'],['approvals','','List approval requests'],['approval','ID','Attach an approval someone already decided'],['new','','Start a new conversation'],['exit','','End the session']];
+var CMDS=[['help','','Show every command'],['status','','Show authority, task, model and history'],['goal','TEXT','Cover every source file, count what was read, then report. “/goal resume” takes up a stopped one'],['model','NAME','Switch model or profile for later turns'],['plugin','NAME ARGS','List plugins, run a plugin command or panel, or switch a plugin on or off'],['skills','','List the skills Jani knows'],['inspect','RUN_ID','Show what happened in a run'],['budget','','Show the limits and what is used'],['approvals','','List approval requests'],['approval','ID','Attach an approval someone already decided'],['new','','Start a new conversation'],['exit','','End the session']];
 var STARTERS=[['Map this project','Map the modules and how they depend on each other. Read only: do not edit files or run commands.'],['Plan the next piece of work','Propose phases and acceptance criteria for the next piece of work. Do not edit files or run commands.'],['Find the biggest risks','Look for security and quality risks and cite the files. Read only: do not make changes.'],['Find what is not tested','Find workflows that have no tests and the failures that are likely there. Do not edit files or run commands.']];
-var S={ov:null,runs:[],runId:null,run:null,approvals:[],journal:null,budgets:[],tasks:[],page:'home',tech:false,jf:'all',acct:null,approver:null,mapSel:null,insTab:'mirror',setTab:'system',ruleOpen:{},apDetail:{},verify:null,evidence:null,recovery:null,graphs:{}};
+var CARRY_ON='Continue from where you stopped.';
+var S={ov:null,interrupted:{items:[],more:0},runs:[],runId:null,run:null,approvals:[],journal:null,budgets:[],tasks:[],page:'home',tech:false,jf:'all',acct:null,approver:null,mapSel:null,insTab:'mirror',setTab:'system',ruleOpen:{},apDetail:{},verify:null,evidence:null,recovery:null,graphs:{}};
 var T={mode:null,planDone:-1,entries:[],last:-1,busy:false,step:'',ended:false,turns:0,model:'',taskId:'',fault:null,consent:null,question:null,follow:true,open:{},live:[],musing:'',draft:'',elapsed:0,elapsedAt:0,jopen:{},exploded:{},born:{}};
 var PAGES={home:['Today','What needs you, and what Jani is doing','home'],work:['Work','Ask Jani, watch it work, decide when it asks','chat'],tasks:['Tasks','Work in progress and work to pick back up','tasks'],map:['How it fits','Follow one piece of work from what it read to the proof it left','map'],proof:['Proof','A plain record of who did what','shield'],rules:['Rules','What Jani may do, what needs a person, and the limits','lock'],insights:['Insights','What the record suggests, and what is running','chart'],setup:['Setup','Safety, tools and updates','gear'],plugins:['Plugins','Connectors Jani can use, who signed them, and what each may do','plug'],panels:['Plugin panels','Views your plugins add to this workspace','plug'],approvals:['Approvals','Actions people are waiting to take, for you to decide','stamp'],org:['Organisation','Who this is for, what is in force, and the emergency stop','building'],about:['About','How this workspace behaves','info']};
 function hasPanels(){return (S.contrib||[]).some(function(c){return (c.panels||[]).length})}
@@ -1024,7 +1041,8 @@ function initAccount(){
 
 /* ---------- data loading ---------- */
 function loadAll(){
-  return Promise.all([api('/api/runs'),api('/api/approvals'),api('/api/budgets'),api('/api/tasks').catch(function(){return {tasks:[]}}),api('/api/plugins').catch(function(){return null}),api('/api/plugins/contributions').catch(function(){return null})]).then(function(r){
+  return Promise.all([api('/api/runs'),api('/api/approvals'),api('/api/budgets'),api('/api/tasks').catch(function(){return {tasks:[]}}),api('/api/plugins').catch(function(){return null}),api('/api/plugins/contributions').catch(function(){return null}),api('/api/interrupted').catch(function(){return null})]).then(function(r){
+    if(r[6]&&r[6].items)S.interrupted=r[6];
     S.contrib=(r[5]&&r[5].contributions)||[];
     S.runs=r[0];S.approvals=r[1];S.budgets=r[2];S.tasks=(r[3]&&r[3].tasks)||[];S.plugInfo=r[4];S.plugins=(r[4]&&r[4].plugins)||[];
     if(!S.runId||!S.runs.some(function(x){return x.runId===S.runId}))S.runId=S.runs.length?S.runs[0].runId:null;
@@ -1045,6 +1063,46 @@ function needsList(){
 }
 function needsHtml(){
   return needsList().map(function(n){return '<div class="t" data-need="'+n.k+'" role="button" tabindex="0"><div style="flex:1;min-width:0"><div class="tt">'+esc(n.title)+'</div><div class="tm">'+esc(n.sub)+'</div></div>'+st('Needs you','warn')+'</div>'}).join('');
+}
+
+/* ---------- work that stopped ---------- */
+function sentence(s){s=String(s||'');return s.charAt(0).toUpperCase()+s.slice(1)}
+/* `lead` marks the first action as the view's main one; a view that has its own leaves it off. */
+function interruptedHtml(lead){
+  var d=S.interrupted;if(!d.items.length||T.ended)return '';
+  return '<section class="interrupted" aria-labelledby="intH"><h2 id="intH">Interrupted work</h2><ul>'+d.items.map(function(x,i){
+    var goal=x.kind==='goal',name=clip(x.title||taskTitle(x.taskId),90);
+    var facts=[sentence(x.why),goal?x.read+' of '+x.total+' files covered':'',ago(x.at)].filter(Boolean).join(' · ');
+    return '<li><div class="what"><b>'+esc(name)+'</b><span>'+esc(facts)+'</span></div>'+st('Stopped','bad')+'<div class="acts"><button type="button" class="btn sm'+(lead&&!i?' primary':'')+'" data-int="'+(goal?'goal':'turn')+'" data-id="'+esc(x.taskId)+'">'+(goal?'Resume goal':'Continue')+'</button><button type="button" class="btn sm quiet" data-dismiss="'+esc(x.taskId)+'" aria-label="Dismiss '+esc(name)+'">Dismiss</button></div></li>';
+  }).join('')+'</ul><p class="foot">'+(d.more?plural(d.more,'older item')+' not shown. ':'')+'Nothing is run again unless you ask. Changes already made to files remain.</p></section>';
+}
+/* Carry on with a stopped turn or goal, here or in the task it belongs to. */
+function takeUp(kind,id){
+  if(T.busy){toast('Jani is already working. Wait for it, or stop it first.',true);return}
+  var go=kind==='goal'?api('/api/goal/resume',{taskId:id}):id===T.taskId?api('/api/session/send',{text:CARRY_ON}):api('/api/session/resume',{taskId:id,prompt:CARRY_ON});
+  T.busy=true;T.step='sending';T.follow=true;
+  go.then(function(){S.interrupted.items=S.interrupted.items.filter(function(x){return x.taskId!==id});sessionPoll()}).catch(function(e){T.busy=false;toast(e.message,true);if(S.page==='work')paintWork();loadAll()});
+  if(S.page!=='work')location.hash='#work';else paintWork();
+}
+function setAside(id){
+  api('/api/interrupted/dismiss',{taskId:id}).then(function(){return loadAll()}).then(function(){
+    S.interrupted.items=S.interrupted.items.filter(function(x){return x.taskId!==id});
+    if(S.page==='work')paintWork();else renderPage(true);
+    toast('Dismissed. The task is still listed under Tasks.');
+    var next=$('[data-int]')||$('#askIn')||$('#tIn');if(next)next.focus();
+  }).catch(function(e){toast(e.message,true)});
+}
+function onStoppedClick(e){
+  var t;
+  if(t=e.target.closest('[data-int]')){takeUp(t.getAttribute('data-int'),t.getAttribute('data-id'));return true}
+  if(t=e.target.closest('[data-dismiss]')){setAside(t.getAttribute('data-dismiss'));return true}
+  return false;
+}
+/* Only the latest offer of this conversation can still be taken. */
+function stoppedHtml(e,cls){
+  var open=!T.busy&&!T.ended&&e.taskId===T.taskId&&!T.entries.some(function(x){return x.n>e.n&&(x.kind==='you'||x.kind==='stopped')});
+  var label=e.label||'Stopped';
+  return '<div class="'+cls+'"><div class="b"><div class="unfinished"><p>'+st(label,label==='Stopped'?'bad':'warn')+' '+esc(e.text)+'</p>'+(open?'<button type="button" class="btn sm primary" data-int="'+(e.resume==='goal'?'goal':'turn')+'" data-id="'+esc(e.taskId)+'">'+(e.resume==='goal'?'Resume goal':'Continue')+'</button>':'')+'</div></div></div>';
 }
 
 /* ---------- home ---------- */
@@ -1078,6 +1136,7 @@ function homeHtml(){
   h+='<div class="under"><button type="button" class="u" data-nav="rules" title="What Jani may do here">'+ico('branch')+esc(projectName())+'</button><button type="button" class="u r" data-nav="rules" title="Model and permission mode">'+esc((o.model&&o.model.name)||'No model')+' <span class="faint">'+esc(modeLabel())+'</span></button></div>';
   h+='<div class="ask-row">'+STARTERS.map(function(s,i){return '<button type="button" class="chip" data-start="'+i+'">'+esc(s[0])+'</button>'}).join('')+'</div>';
   h+='<div class="needs" id="needs" aria-label="Needs you">'+needsHtml()+'</div>';
+  h+=interruptedHtml();
   if(cards)h+='<section class="shelf" aria-labelledby="shelfH"><header><h2 id="shelfH">Recent work</h2><a href="#tasks">View all</a></header><div class="cards">'+cards+'</div></section>';
   return h+'</div>';
 }
@@ -1090,6 +1149,7 @@ function loadRunNow(){return S.runId?api('/api/run?id='+encodeURIComponent(S.run
 function startWith(text){S.pendingSend=text;location.hash='#work'}
 function bindHome(){
   bindList(view);
+  $$('.interrupted',view).forEach(function(el){el.onclick=onStoppedClick});
   var f=$('#askForm'),a=$('#askIn');
   if(f){
     f.onsubmit=function(e){e.preventDefault();var v=a.value.trim();if(!v){a.focus();return}a.value='';startWith(v)};
@@ -1160,6 +1220,7 @@ function bubble(e){
   if(e.kind==='you')return '<div class="'+cls+' me"><div class="b"><div class="bubble me t-txt">'+rich(e.text)+'</div></div></div>';
   if(e.kind==='jani')return '<div class="'+cls+'"><div class="b"><div class="bubble t-txt md">'+(e._md||(e._md=md(e.text,{id:e.n})))+'</div>'+replyActs(e)+'</div></div>';
   if(e.kind==='goal')return '<div class="'+cls+'"><div class="b"><h3 class="goal-part">'+esc(e.text)+'</h3></div></div>';
+  if(e.kind==='stopped')return stoppedHtml(e,cls);
   if(e.kind==='coverage')return '<div class="'+cls+'"><div class="b"><div class="note cover">'+esc(e.text)+'</div></div></div>';
   if(e.kind==='error')return '<div class="'+cls+'"><div class="b"><div class="note bad">'+ico('alert')+' '+esc(e.text)+'</div></div></div>';
   if(e.kind==='command')return '<div class="'+cls+'"><div class="b"><div class="note">'+ico('info')+' <code>'+esc(e.text)+'</code></div></div></div>';
@@ -1452,6 +1513,7 @@ function startVoice(SR){
 document.addEventListener('click',function(){if(S.page==='work')closeMenus()});
 function onWorkClick(e){
   var t;
+  if(onStoppedClick(e))return;
   if(t=e.target.closest('[data-plango]')){planGo(t.getAttribute('data-plango'));return}
   if(t=e.target.closest('[data-consent]')){var c=T.consent;if(!c)return;api('/api/consent',{id:c.id,answer:t.getAttribute('data-consent')}).then(function(){T.consent=null;paintWork();paintTitle();sessionPoll()}).catch(function(x){toast(x.message,true);sessionPoll()});return}
   if(t=e.target.closest('[data-qa]')){answerQ(T.question.options[+t.getAttribute('data-qa')]);return}
@@ -1530,7 +1592,7 @@ function paintWork(full){
   if(held){var again=rs.querySelector(held);if(again&&document.activeElement!==again)again.focus({preventScroll:true})}
   paintExplorer();
   var st=$('#rstart');
-  setHtml(st,(!T.entries.length&&!T.busy)?'<div class="start"><h2>Ready when you are.</h2><p class="muted">Describe the job. Jani reads what it needs, shows you what it finds, and stops to ask before it changes or runs anything. You can stop it at any time.</p><div class="ask-row" style="justify-content:center">'+STARTERS.map(function(s,i){return '<button class="chip" data-starter="'+i+'">'+esc(s[0])+'</button>'}).join('')+'</div></div>':'');
+  setHtml(st,(!T.entries.length&&!T.busy)?'<div class="start"><h2>Ready when you are.</h2><p class="muted">Describe the job. Jani reads what it needs, shows you what it finds, and stops to ask before it changes or runs anything. You can stop it at any time.</p>'+interruptedHtml(true)+'<div class="ask-row" style="justify-content:center">'+STARTERS.map(function(s,i){return '<button class="chip" data-starter="'+i+'">'+esc(s[0])+'</button>'}).join('')+'</div></div>':'');
   var w2=$('.work2'),want=panelOpen()?'open':'closed';if(w2&&w2.getAttribute('data-panel')!==want){w2.setAttribute('data-panel',want);renderTop();setTimeout(drawJourneys,0)}
   setHtml($('#rctx'),'<div class="ctxhead"><span>This session</span><button class="ibtn" id="ctxClose" aria-label="Hide progress" title="Hide progress (Ctrl+J)">'+ico('x')+'</button></div>'+progressHtml()+ctxHtml());
   paintTimer();paintAges();
@@ -1562,7 +1624,8 @@ if(window.speechSynthesis)speechSynthesis.onvoiceschanged=function(){if(S.page==
 function goalHtml(){
   var g=T.goal;if(!g)return '';
   var state=g.state==='done'?'Done':g.state==='stopped'?'Stopped':!T.busy?'Stopped':g.state==='writing'?'Writing the report':'Part '+g.part+' of '+g.parts;
-  return '<section class="goal" aria-label="Goal"><h3>Goal</h3><p>'+esc(clip(g.title,120))+'</p><progress max="'+g.total+'" value="'+g.read+'" aria-label="Files read"></progress><p class="faint num">'+g.read+' of '+g.total+' files read · '+esc(state)+'</p></section>';
+  var again=g.resumable&&!T.busy&&!T.ended?(g.why?'<p class="faint">'+esc(sentence(g.why))+'.</p>':'')+'<button type="button" class="btn sm" data-goalresume>Resume goal</button>':'';
+  return '<section class="goal" aria-label="Goal"><h3>Goal</h3><p>'+esc(clip(g.title,120))+'</p><progress max="'+g.total+'" value="'+g.read+'" aria-label="Files read"></progress><p class="faint num">'+g.read+' of '+g.total+' files read · '+esc(state)+'</p>'+again+'</section>';
 }
 function progressHtml(){
   var all=turns(),waiting=T.consent||T.question,h=goalHtml()+'<section class="prog" aria-label="Progress"><h3>Progress</h3>';
@@ -1598,6 +1661,7 @@ function progressHtml(){
 function onPanelClick(e){
   var t;
   if(e.target.closest('#ctxClose')){setPref('panel',false);return}
+  if(e.target.closest('[data-goalresume]')){takeUp('goal',T.taskId);return}
   if(t=e.target.closest('[data-goto]')){var n=t.getAttribute('data-goto'),key='j'+n+'-0';T.follow=false;if(S.graphs[key]){T.jopen[key]=true;paintWork()}var at=$('#rs .evw[data-k="e'+n+'"]');if(at)at.scrollIntoView({block:'start'});return}
   if(t=e.target.closest('[data-used]')){var id='d'+t.getAttribute('data-used'),found=Object.keys(S.graphs).filter(function(k){return findNode(k,id)})[0];if(found)openExplorer(found,id)}
 }
@@ -2805,7 +2869,7 @@ window.addEventListener('resize',function(){if(S.page==='map')renderMap();if(S.p
 window.addEventListener('hashchange',function(){closeExplorer()});
 (function(){var th=store('jani.theme');if(th==='dark'||th==='light')document.documentElement.setAttribute('data-theme',th);S.tech=store('jani.tech')==='1';applyPrefs()})();
 loadOverview().then(function(){return loadAll()}).then(function(){route();sessionPoll()});
-setInterval(function(){if(document.hidden||T.busy)return;loadAll().then(function(){renderRail();if(S.page==='home')renderPage(true)})},8000);
+setInterval(function(){if(document.hidden||T.busy)return;loadAll().then(function(){renderRail();if(S.page==='home')renderPage(true);else if(S.page==='work'&&!T.entries.length)paintWork()})},8000);
 
 })();
 </script>

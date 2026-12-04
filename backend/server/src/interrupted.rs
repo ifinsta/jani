@@ -60,10 +60,13 @@ pub enum Interruption {
 impl Interruption {
     pub fn notice(self) -> String {
         match self {
-            Self::Kept(cause) => format!(
-                "Stopped before finishing because {}. The steps that completed are kept, so you can continue from here. Nothing is run again; file and external effects remain.",
-                cause.why()
-            ),
+            Self::Kept(cause) => {
+                let how = match cause {
+                    Cause::Stopped => "This was stopped before it finished.".to_owned(),
+                    cause => format!("Stopped before finishing because {}.", cause.why()),
+                };
+                format!("{how} The steps that completed are kept, so you can continue from here. Nothing is run again; file and external effects remain.")
+            }
             Self::Removed { earlier: false } => "This turn was removed from the conversation, so the next one starts from before it. File and external effects may remain; inspect the audit journal and worktree.".into(),
             Self::Removed { earlier: true } => "The conversation could not be sent with the interrupted turn in it, so that turn was removed as well. File and external effects may remain; inspect the audit journal and worktree.".into(),
         }
