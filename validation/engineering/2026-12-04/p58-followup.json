@@ -1,0 +1,375 @@
+{
+  "date": "2026-12-04",
+  "status": "increment_verified_android_hosted_live_model_pending",
+  "sourceCommit": "70499a14ca66b255a12499e3a02aabe085e39614",
+  "sourceTree": "e71f8e1f1773a27467910d801589d7ccb6d790e0",
+  "baseCommit": "904bccd6bb12524463830b233bb49fb0c3f4b637",
+  "environment": {
+    "provider": "RunPod",
+    "cpu": 4,
+    "memoryGiB": 8,
+    "image": "rust:1.95-bookworm",
+    "rateUsdPerHour": 0.12,
+    "sandbox": "off; dedicated disposable fixtures",
+    "uiSkillCommit": "bcb853aed17d3466803d5d483021abef9debe6b5"
+  },
+  "regression": {
+    "baseRustPassed": 1025,
+    "baseRustFailed": 0,
+    "baseRustIgnored": 1,
+    "baseRustTargets": 35,
+    "finalEvalTestsPassed": 9,
+    "extendedOracleSolved": 3,
+    "extendedOracleCases": 3,
+    "pythonExistingPolicyPassed": 7,
+    "summaryPolicyPassed": 5,
+    "clippy": "passed",
+    "fmt": "passed",
+    "doccheck": "passed",
+    "claims": "passed",
+    "architecture": "passed",
+    "gradientGate": "passed"
+  },
+  "P5": {
+    "workflow": "android-device-qualification.yml",
+    "positiveDeviceRun": "pending",
+    "noKvmOnRunPod": true,
+    "humanApproval": false
+  },
+  "P6": {
+    "scriptedModelDriver": true,
+    "events": [
+      {
+        "tool": "mcp__release__stage",
+        "status": "ok",
+        "data": {
+          "staged": true,
+          "sha256": "d66e134b0bea33d8bc58ba4c713b43b6d8425f16c625a53dbd12d89995cc4ecf",
+          "commit": "93900e4a3407128636dc8d77d2b6b82558c3671f",
+          "runId": 45143143066
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__promote",
+        "status": "ok",
+        "data": {
+          "promoted": true,
+          "active": "previous",
+          "previous": null,
+          "healthDigestVerified": true
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__stage",
+        "status": "ok",
+        "data": {
+          "staged": true,
+          "sha256": "6363bb631dbcd54dd0221d09907273e2cf6140dd009b742f50cde76744f7fed8",
+          "commit": "f2a229b34b9a47b36ff34a7cf18ff1db79e5af88",
+          "runId": 45144096458
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__promote",
+        "status": "ok",
+        "data": {
+          "promoted": false,
+          "rollbackVerified": true,
+          "active": "previous"
+        },
+        "error": null
+      },
+      {
+        "tool": "mcp__release__status",
+        "status": "ok",
+        "data": {
+          "scope": "30931e6e3a552fd3b9969ff5a8dc80cced74d4ba85719381b64b166c78695ede",
+          "active": "previous",
+          "previous": null,
+          "intent": null,
+          "activeVerified": true
+        },
+        "error": null
+      }
+    ],
+    "janiExit": 0,
+    "passed": true,
+    "actualGitHub": true,
+    "actualExecutable": true,
+    "processStarts": [
+      {
+        "alias": "previous",
+        "pid": 18564
+      },
+      {
+        "alias": "candidate",
+        "pid": 18574
+      },
+      {
+        "alias": "previous",
+        "pid": 18576
+      }
+    ],
+    "allProcessesReaped": true,
+    "rollbackVerified": true
+  },
+  "P7": {
+    "postgresql": {
+      "scriptedModelDriver": true,
+      "events": [
+        {
+          "tool": "mcp__sql__catalog",
+          "status": "ok",
+          "data": {
+            "engine": "postgresql",
+            "queries": [
+              "inspect",
+              "coerce"
+            ],
+            "repairs": [
+              "fix",
+              "wrong",
+              "trigger"
+            ]
+          },
+          "error": null
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "ok",
+          "data": {
+            "columns": [
+              "id",
+              "state"
+            ],
+            "rows": [
+              [
+                1,
+                "bad"
+              ]
+            ],
+            "rowCount": 1,
+            "untrusted": true
+          },
+          "error": null
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "error",
+          "data": {
+            "error": "unapproved operation"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "error",
+          "data": {
+            "error": "precondition mismatch"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "error",
+          "data": {
+            "error": "unsupported schema: plain single-key table required"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "error",
+          "data": {
+            "error": "primary key identity mismatch"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "ok",
+          "data": {
+            "committed": true,
+            "affectedRows": 1,
+            "verifiedOutcome": false
+          },
+          "error": null
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "error",
+          "data": {
+            "error": "precondition mismatch"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "ok",
+          "data": {
+            "columns": [
+              "id",
+              "state"
+            ],
+            "rows": [
+              [
+                1,
+                "ok"
+              ]
+            ],
+            "rowCount": 1,
+            "untrusted": true
+          },
+          "error": null
+        }
+      ],
+      "janiExit": 0,
+      "passed": true,
+      "engine": "postgresql",
+      "serverVersion": "PostgreSQL 15.20 (Debian 15.20-0+deb12u1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit",
+      "independentRowsVerified": true,
+      "negativeChecks": 5
+    },
+    "mariadb": {
+      "scriptedModelDriver": true,
+      "events": [
+        {
+          "tool": "mcp__sql__catalog",
+          "status": "ok",
+          "data": {
+            "engine": "mysql",
+            "queries": [
+              "inspect",
+              "coerce"
+            ],
+            "repairs": [
+              "fix",
+              "wrong",
+              "trigger"
+            ]
+          },
+          "error": null
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "ok",
+          "data": {
+            "columns": [
+              "id",
+              "state"
+            ],
+            "rows": [
+              [
+                1,
+                "bad"
+              ]
+            ],
+            "rowCount": 1,
+            "untrusted": true
+          },
+          "error": null
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "error",
+          "data": {
+            "error": "unapproved operation"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "error",
+          "data": {
+            "error": "precondition mismatch"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "error",
+          "data": {
+            "error": "triggers unsupported"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "error",
+          "data": {
+            "error": "primary key identity mismatch"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "ok",
+          "data": {
+            "committed": true,
+            "affectedRows": 1,
+            "verifiedOutcome": false
+          },
+          "error": null
+        },
+        {
+          "tool": "mcp__sql__repair",
+          "status": "error",
+          "data": {
+            "error": "precondition mismatch"
+          },
+          "error": "the MCP server reported that the call failed"
+        },
+        {
+          "tool": "mcp__sql__query",
+          "status": "ok",
+          "data": {
+            "columns": [
+              "id",
+              "state"
+            ],
+            "rows": [
+              [
+                1,
+                "ok"
+              ]
+            ],
+            "rowCount": 1,
+            "untrusted": true
+          },
+          "error": null
+        }
+      ],
+      "janiExit": 0,
+      "passed": true,
+      "engine": "mysql",
+      "serverVersion": "10.11.19-MariaDB-0+deb12u1",
+      "independentRowsVerified": true,
+      "negativeChecks": 5
+    }
+  },
+  "P8": {
+    "extendedReferenceValidated": true,
+    "extendedScriptedBrokerAcceptance": true,
+    "liveDeepSeek": "not run; secure secret required"
+  },
+  "sha256": {
+    "rust": "a2dfc6326065dc8b21512e6f470f2b5686b846926e3725913037f08fdb322d65",
+    "eval": "d676b3593220c01540a21f98b8e129f91c156c8829452a7b9ccba0fc401a528d",
+    "clippy": "e5655b0ea13b23fe5901a190a4d30014d7bb51159093cbed75b527ea9d8e34ca",
+    "pg": "6854f2f1be239caf788c79a05d20ed38de9592e064f0b61bb9af96f4c50e6f52",
+    "mariadb": "1f6a37ecfe58f6f76bbeaa41572be0501960ae4dad982f26d5dfa1b4d6acad70",
+    "release": "67d98b93d088138a8d41c2bc8ee21cb5c8058ef1e13918592bac030b94ad0cab"
+  },
+  "limitations": [
+    "Actual executable rollback used two historic successful GitHub CI commits; candidate intentionally incompatible; no successful compatible binary upgrade or production rollout.",
+    "SQL tests used real PostgreSQL and MariaDB with local sockets, approved fixture schema and principals. Oracle MySQL, remote TLS and production schema authorization remain unqualified.",
+    "Scripted driver selected tools; real SQL and executable effects independently verified. P8 reference acceptance is not autonomous model performance.",
+    "Android workflow authored and syntax/gradient checks passed locally; hardware-accelerated device and visual approval not yet observed.",
+    "Full Rust regression ran on base with Rust source unchanged; final changed eval integration tests and workspace Clippy passed.",
+    "Provider APIs not supplied with the previously shared DeepSeek credential. No new live model results."
+  ]
+}
+
