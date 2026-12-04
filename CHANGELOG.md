@@ -3,7 +3,7 @@ id: JANI-GOV-002
 title: "Changelog"
 status: implemented-partial
 owner: project
-version: 1.6.0
+version: 1.7.0
 last-reviewed: 2026-12-04
 source:
   - README.md
@@ -27,6 +27,13 @@ Commit IDs in the documentation are the ones on `main` since its history was rew
 - **No Git tags exist.** The workspace version in `Cargo.toml` is `0.1.2`.
 - `releases/` is a commit-based channel, not a tagged release feed. `releases/agent/windows/v0.1.2/` contains the Windows binary built from commit `da7fb07` with clean build inputs (SHA-256 `5c11ec31…`, 9,818,112 bytes); the installed copy at `%LOCALAPPDATA%\Jani\bin\jani.exe` has the same digest.
 - This page describes commit `da7fb07` (2026-10-27). Later documentation, probe and evidence changes are listed under Unreleased.
+
+## Unreleased: the browser tab
+
+Tested in headless Chrome on Linux with a scripted provider. Firefox, Safari and Edge were not checked.
+
+- **Tab icon.** Jani now uses the ifinsta mark as its favicon, in the workspace and on the pages `jani-cloud` writes. It replaces the black "j" tile.
+- **Status on the icon.** A badge shows working, needs you, done, stopped or not responding, and the title says the same in words, with the part number during a goal. Done and stopped appear only if you were away, and clear when you look.
 
 ## Unreleased: picking up stopped work
 

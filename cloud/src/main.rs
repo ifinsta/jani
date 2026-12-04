@@ -455,6 +455,7 @@ async fn shutdown_signal() {
 fn managed_routes(auth: Arc<AccountsClient>) -> Router<AppState> {
     Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/favicon.svg", get(asset_favicon))
         .route("/cloud.css", get(asset_css))
         .route("/cloud.js", get(asset_js))
         .route("/", get(organisation::root))
@@ -518,6 +519,7 @@ fn router(state: AppState) -> Router {
     }
     Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/favicon.svg", get(asset_favicon))
         .route("/cloud.css", get(asset_css))
         .route("/cloud.js", get(asset_js))
         .route("/cloud/stop", post(stop))
@@ -545,6 +547,7 @@ fn router(state: AppState) -> Router {
 const LOGIN: &str = r##"<!doctype html>
 <html lang="en" data-density="comfortable"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jani</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <script src="/auth/ifinsta/theme.js"></script>
 <link rel="stylesheet" href="/auth/ifinsta/ui.css">
 <link rel="stylesheet" href="/cloud.css">
@@ -614,6 +617,12 @@ async fn asset(body: &'static str, kind: &'static str) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     r
+}
+/// The ifinsta mark, as the tab icon of every page the gateway serves itself. The
+/// workspace page carries its own copy, with a status badge drawn on it.
+const FAVICON: &str = include_str!("../../design/brand/ifinsta-favicon.svg");
+async fn asset_favicon() -> Response {
+    asset(FAVICON, "image/svg+xml").await
 }
 async fn asset_css() -> Response {
     asset(CLOUD_CSS, "text/css; charset=utf-8").await
@@ -697,7 +706,7 @@ pub fn failure_response(f: &Failure, html: bool) -> Response {
             let mut response = if html {
                 headers(
                     Html(format!(
-                        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workspace queue</title><link rel=\"stylesheet\" href=\"/cloud.css\"></head><body><main class=\"c-cloud\"><div><h1>Waiting for a workspace</h1><p>Queue position: {position}. No task has started.</p><p><a href=\"/\">Check again</a> within two minutes to keep your place.</p></div></main></body></html>"
+                        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workspace queue</title><link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\"><link rel=\"stylesheet\" href=\"/cloud.css\"></head><body><main class=\"c-cloud\"><div><h1>Waiting for a workspace</h1><p>Queue position: {position}. No task has started.</p><p><a href=\"/\">Check again</a> within two minutes to keep your place.</p></div></main></body></html>"
                     ))
                     .into_response(),
                     None,
@@ -750,6 +759,7 @@ impl WithStatus for Response {
 const STORAGE_PAGE: &str = r##"<!doctype html>
 <html lang="en" data-density="comfortable"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Storage full</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <script src="/auth/ifinsta/theme.js"></script>
 <link rel="stylesheet" href="/auth/ifinsta/ui.css"><link rel="stylesheet" href="/cloud.css">
 <script type="module" src="/cloud-storage.js"></script>
@@ -919,6 +929,7 @@ async fn approver_page(
 const APPROVER_PAGE: &str = r##"<!doctype html>
 <html lang="en" data-density="comfortable"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Approvals</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <script src="/auth/ifinsta/theme.js"></script>
 <link rel="stylesheet" href="/auth/ifinsta/ui.css"><link rel="stylesheet" href="/cloud.css">
 <script type="module" src="/cloud-approver.js"></script>
@@ -1086,6 +1097,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_page_the_gateway_writes_names_the_tab_icon() {
+        const LINK: &str = r#"<link rel="icon" type="image/svg+xml" href="/favicon.svg">"#;
+        for page in [
+            LOGIN,
+            STORAGE_PAGE,
+            APPROVER_PAGE,
+            include_str!("organisation_dashboard.html"),
+        ] {
+            assert!(page.contains(LINK), "{}", &page[..200]);
+        }
+        assert!(FAVICON.starts_with("<svg ") && !FAVICON.contains("<text"));
+    }
+
     mod managed_http {
         use super::*;
         use sha2::{Digest, Sha256};
@@ -1185,6 +1210,22 @@ mod tests {
                 status,
                 serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
             )
+        }
+
+        #[tokio::test]
+        async fn the_tab_icon_needs_no_sign_in() {
+            let (router, dir) = app(None);
+            let resp = router
+                .oneshot(req("GET", "/favicon.svg", None, ""))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/svg+xml");
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            assert_eq!(body, FAVICON.as_bytes());
+            std::fs::remove_dir_all(dir).unwrap();
         }
 
         #[tokio::test]

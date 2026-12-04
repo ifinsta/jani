@@ -197,6 +197,17 @@ fn the_page_is_served_with_a_nonce_csp_and_no_token_in_it() {
     );
     assert!(!reply.body.contains("__NONCE__"));
     assert!(!reply.body.contains("https://"), "no third-party hosts");
+    // The tab icon is the ifinsta mark, carried in the page itself.
+    let mark = include_str!("../../../design/brand/ifinsta-favicon.svg")
+        .trim()
+        .replace('%', "%25")
+        .replace('"', "'")
+        .replace('#', "%23")
+        .replace('<', "%3C")
+        .replace('>', "%3E");
+    assert!(reply.body.contains(&format!(
+        r#"<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,{mark}">"#
+    )));
 }
 
 #[test]

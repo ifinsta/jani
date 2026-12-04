@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Jani</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230B0B0C'/%3E%3Cg fill='%23FFFFFF'%3E%3Cpath d='M21.24 11.41V21.56A7.45 7.45 0 0 1 13.79 29.01H10.33V24.26H13.79A2.7 2.7 0 0 0 16.49 21.56V11.41Z'/%3E%3Crect x='16.05' y='2.99' width='5.62' height='5.62' rx='1.51'/%3E%3C/g%3E%3C/svg%3E">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Jani</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 1024 1024'%3E%3Cpath fill='%232563EB' transform='matrix(12.274549 0 0 12.25353 -100.886728 -98.995077)' d='M90 22.919V77.081C90 84.211 84.221 90 77.103 90H22.897C15.779 90 10 84.211 10 77.081V22.919C10 15.789 15.779 10 22.897 10H77.103C84.221 10 90 15.789 90 22.919Z'/%3E%3Cpath fill='%23FFFFFF' transform='matrix(10.904 0 0 10.904 -76.96 -66.93)' d='M32.92 37.32V27.91H43.1V37.32ZM32.92 81V42.54H43.1V81ZM49.07 42.54H54.72V39.64Q54.72 34.79 55.76 32.4Q56.79 30.01 59.56 28.5Q62.33 27 66.57 27Q70.91 27 75.08 28.3L73.7 35.4Q71.28 34.82 69.03 34.82Q66.82 34.82 65.86 35.86Q64.9 36.89 64.9 39.82V42.54H72.51V50.54H64.9V81H54.72V50.54H49.07Z'/%3E%3C/svg%3E">
 <style nonce="__NONCE__">
 /* Jani workspace: a quiet room with one thing to do in it.
    Warm paper, ink for actions, ifinsta blue for identity and the live point, and a small set of
@@ -832,7 +832,7 @@ var CMDS=[['help','','Show every command'],['status','','Show authority, task, m
 var STARTERS=[['Map this project','Map the modules and how they depend on each other. Read only: do not edit files or run commands.'],['Plan the next piece of work','Propose phases and acceptance criteria for the next piece of work. Do not edit files or run commands.'],['Find the biggest risks','Look for security and quality risks and cite the files. Read only: do not make changes.'],['Find what is not tested','Find workflows that have no tests and the failures that are likely there. Do not edit files or run commands.']];
 var CARRY_ON='Continue from where you stopped.';
 var S={ov:null,interrupted:{items:[],more:0},runs:[],runId:null,run:null,approvals:[],journal:null,budgets:[],tasks:[],page:'home',tech:false,jf:'all',acct:null,approver:null,mapSel:null,insTab:'mirror',setTab:'system',ruleOpen:{},apDetail:{},verify:null,evidence:null,recovery:null,graphs:{}};
-var T={mode:null,planDone:-1,entries:[],last:-1,busy:false,step:'',ended:false,turns:0,model:'',taskId:'',fault:null,consent:null,question:null,follow:true,open:{},live:[],musing:'',draft:'',elapsed:0,elapsedAt:0,jopen:{},exploded:{},born:{}};
+var T={mode:null,planDone:-1,entries:[],last:-1,busy:false,step:'',ended:false,turns:0,model:'',taskId:'',fault:null,consent:null,question:null,follow:true,open:{},live:[],musing:'',draft:'',elapsed:0,elapsedAt:0,jopen:{},exploded:{},born:{},lost:0,unseen:null,idleMark:-1};
 var PAGES={home:['Today','What needs you, and what Jani is doing','home'],work:['Work','Ask Jani, watch it work, decide when it asks','chat'],tasks:['Tasks','Work in progress and work to pick back up','tasks'],map:['How it fits','Follow one piece of work from what it read to the proof it left','map'],proof:['Proof','A plain record of who did what','shield'],rules:['Rules','What Jani may do, what needs a person, and the limits','lock'],insights:['Insights','What the record suggests, and what is running','chart'],setup:['Setup','Safety, tools and updates','gear'],plugins:['Plugins','Connectors Jani can use, who signed them, and what each may do','plug'],panels:['Plugin panels','Views your plugins add to this workspace','plug'],approvals:['Approvals','Actions people are waiting to take, for you to decide','stamp'],org:['Organisation','Who this is for, what is in force, and the emergency stop','building'],about:['About','How this workspace behaves','info']};
 function hasPanels(){return (S.contrib||[]).some(function(c){return (c.panels||[]).length})}
 function isApprover(){return !!(S.approver&&S.approver.approver)}
@@ -940,11 +940,70 @@ function themePref(){var t=store('jani.theme');return t==='dark'||t==='light'?t:
 function setThemePref(t){if(t==='system'){document.documentElement.removeAttribute('data-theme');store('jani.theme','system')}else{document.documentElement.setAttribute('data-theme',t);store('jani.theme',t)}}
 function theme(){var t=document.documentElement.getAttribute('data-theme');if(t)return t;return window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}
 function toggleTheme(){var n=theme()==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',n);store('jani.theme',n)}
-/* A person in another tab should know whether Jani is working or waiting for them. */
-function paintTitle(){
-  var t=PAGES[S.page]||PAGES.home,w=needsCount()?'(Needs you) ':(T.busy?'(Working) ':'');
-  var next=w+t[0]+' · Jani';if(document.title!==next)document.title=next;
+/* A person in another tab should know whether Jani is working or waiting for them: the
+   tab icon carries a badge and the title carries the same status in words. */
+var TAB_WORDS={working:'Working',needs:'Needs you',done:'Done',stopped:'Stopped',lost:'Not responding'};
+var TAB=(function(){
+  var link=document.querySelector('link[rel="icon"]');if(!link)return null;
+  var t={link:link,img:new Image(),ready:false,shown:null,drawn:{}};
+  t.img.onload=function(){t.ready=true;paintIcon()};t.img.src=link.getAttribute('href');
+  return t;
+})();
+function tabState(){
+  if(T.lost&&Date.now()-T.lost>=5000)return 'lost';
+  if(needsCount())return 'needs';
+  if(T.busy)return 'working';
+  return T.unseen?T.unseen.state:'';
 }
+function tabWord(state){
+  var g=T.goal;
+  if(state==='working'&&g&&g.state==='reading'&&g.parts)return 'Working '+g.part+'/'+g.parts;
+  if(state==='working'&&g&&g.state==='writing')return 'Writing report';
+  if(state==='stopped'&&T.unseen&&T.unseen.word)return T.unseen.word;
+  return TAB_WORDS[state]||'';
+}
+/* Each state has its own shape as well as its own colour. */
+function drawBadge(x,state){
+  var look={working:['#0F2B5B','#FFFFFF','#0F2B5B'],needs:['#FFFFFF','#FFB020','#1F1300'],done:['#FFFFFF','#146C43','#FFFFFF'],stopped:['#FFFFFF','#B42318','#FFFFFF'],lost:['#FFFFFF','#55585E','#FFFFFF']}[state];
+  function disc(cx,cy,r,c){x.fillStyle=c;x.beginPath();x.arc(cx,cy,r,0,2*Math.PI);x.fill()}
+  function line(p){x.beginPath();x.moveTo(p[0],p[1]);for(var i=2;i<p.length;i+=2)x.lineTo(p[i],p[i+1]);x.stroke()}
+  disc(43,43,21,look[0]);disc(43,43,18,look[1]);
+  x.fillStyle=x.strokeStyle=look[2];x.lineWidth=6;x.lineCap='round';x.lineJoin='round';
+  if(state==='working'){x.beginPath();x.moveTo(37,32);x.lineTo(56,43);x.lineTo(37,54);x.closePath();x.fill()}
+  else if(state==='needs'){line([43,33,43,45]);disc(43,54,3.5,look[2])}
+  else if(state==='done')line([34,44,40,50,52,36]);
+  else if(state==='stopped'){line([36,36,50,50]);line([50,36,36,50])}
+  else line([34,43,52,43]);
+}
+function paintIcon(){
+  if(!TAB||!TAB.ready)return;
+  var state=tabState();if(state===TAB.shown)return;
+  try{
+    if(!TAB.drawn[state]){
+      var c=document.createElement('canvas');c.width=c.height=64;var x=c.getContext('2d');
+      x.drawImage(TAB.img,0,0,64,64);if(state)drawBadge(x,state);
+      TAB.drawn[state]=c.toDataURL('image/png');
+    }
+    TAB.link.type='image/png';TAB.link.href=TAB.drawn[state];
+    TAB.link.setAttribute('data-state',state||'idle');TAB.shown=state;
+  }catch(e){/* The plain icon stays, and the title still says the status. */}
+}
+function paintTitle(){
+  var t=PAGES[S.page]||PAGES.home,word=tabWord(tabState());
+  var next=(word?'('+word+') ':'')+t[0]+' · Jani';if(document.title!==next)document.title=next;
+  paintIcon();
+}
+/* How the work that just finished ended, for a person who was not looking. */
+function workOutcome(){
+  for(var i=T.entries.length-1;i>=0;i--){
+    var e=T.entries[i];if(e.n<=T.idleMark)break;
+    if(e.kind==='stopped')return {state:'stopped',word:e.label==='Incomplete'?'Incomplete':''};
+    if(e.kind==='error')return {state:'stopped',word:''};
+    if(e.kind==='you'||e.kind==='goal'||e.kind==='command')break;
+  }
+  return {state:'done',word:''};
+}
+document.addEventListener('visibilitychange',function(){if(document.hidden)return;T.unseen=null;paintTitle();sessionPoll()});
 function renderTop(){
   paintTitle();
   if(setHtml($('#top'),'<button class="ibtn navbtn" id="navBtn" aria-label="Open the sidebar">'+ico('menu')+'</button>'))$('#navBtn').onclick=function(){var h=document.documentElement;if(h.getAttribute('data-nav')==='open'){h.removeAttribute('data-nav');$('#scrim').hidden=true}else{h.setAttribute('data-nav','open');$('#scrim').hidden=false}};
@@ -1192,6 +1251,7 @@ function sessionPoll(){
     (s.entries||[]).forEach(function(e){T.entries.push(e);T.last=Math.max(T.last,e.n)});
     var liveWas=liveKey(),draftWas=T.draft;T.live=s.live||[];T.elapsed=s.elapsed||0;T.elapsedAt=Date.now();T.musing=s.musing||'';T.goal=s.goal||null;T.draft=s.draft||'';T.busy=s.busy;T.memory=s.memory||null;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
     var pm=T.mode&&T.mode.id;T.mode=s.mode||T.mode;if((T.mode&&T.mode.id)!==pm){renderModeBar();if(S.page==='work')paintWork();renderStatus()}
+    T.lost=0;if(s.busy)T.unseen=null;else{if(wasBusy&&document.hidden)T.unseen=workOutcome();T.idleMark=T.last}
     paintTitle();
     var ch=added||liveKey()!==liveWas||T.draft!==draftWas||s.busy!==wasBusy||(T.consent&&T.consent.id)!==prevC||(T.question&&T.question.id)!==prevQ;
     if(ch){renderRail();if(S.page==='work')paintWork();else if(S.page==='home'){var nd=$('#needs');if(nd&&setHtml(nd,needsHtml()))bindList(nd)}}
@@ -1199,7 +1259,7 @@ function sessionPoll(){
     if((T.consent||T.question)&&!(T._noted)){T._noted=1;if(S.page!=='work')toast('Jani needs you. Open Work to answer.')}
     if(!T.consent&&!T.question)T._noted=0;
     if(wasBusy&&!s.busy)refresh();
-  }).catch(function(){}).then(function(){sessionPoll.t=setTimeout(sessionPoll,T.busy?400:(S.page==='work'?1200:3000))});
+  },function(){T.lost=T.lost||Date.now();paintTitle()}).catch(function(){}).then(function(){sessionPoll.t=setTimeout(sessionPoll,T.busy?400:(S.page==='work'?1200:3000))});
 }
 function sendText(text){
   text=String(text).replace(/\s+$/,'');if(!text||T.ended)return;

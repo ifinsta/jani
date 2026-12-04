@@ -43,7 +43,7 @@ A sidebar (New, Search, Today, Work, Tasks, Approvals, More, recent tasks and yo
 
 ## Following the work
 
-The Work page does not list calls. Each turn is shown as a line of thought: your request, the reasoning the provider sends, each finished step with what it found, the step under way, and where it landed. What the model says on the way is shown as ordinary text, and the work before it folds into one line. While work runs, the headline is the plan step under way, with the current action and its own running time below; the tab title says when Jani is working or needs you.
+The Work page does not list calls. Each turn is shown as a line of thought: your request, the reasoning the provider sends, each finished step with what it found, the step under way, and where it landed. What the model says on the way is shown as ordinary text, and the work before it folds into one line. While work runs, the headline is the plan step under way, with the current action and its own running time below; the browser tab shows the status too ([below](#the-browser-tab)).
 
 - **What a point says.** A read names the file, its length and what it defines or covers. A listing says how many files and folders and of what kind. A search says how many matches in how many files. A command says whether it passed. A failed step stays on the line, in words, with its reason.
 - **Progress.** The panel lists each request with its state in words. The one under way shows its latest steps, what is happening now and a running timer. Selecting a request scrolls to it and opens it. **Used in this session** lists the files read or changed and the commands run; selecting one opens its point.
@@ -52,6 +52,21 @@ The Work page does not list calls. Each turn is shown as a line of thought: your
 - **Explore.** Spreads one turn out as connected points you can pan, zoom and select. A selected point opens into its parts. Arrow keys move along the line, Escape steps back out. On a narrow screen it runs top to bottom.
 - **Honesty.** Points come only from what this session recorded. Findings are derived by the server (`backend/server/src/insight.rs`) from the step's own result and pass the same output inspection as what the model reads; restricted content is named as withheld. A dashed line means two points share a file or a name, and says which. With **Show technical details** on, an opened point also names the call and its duration.
 - **Limits.** The line of thought belongs to the live session; the durable record is still **Proof**. Text the model shares as reasoning appears only if the provider sends it. A part list holds at most eight entries and an excerpt at most 24 lines.
+
+## The browser tab
+
+The tab icon is the ifinsta mark ([`design/brand/ifinsta-favicon.svg`](../design/brand/ifinsta-favicon.svg)). While there is something to say, a badge is drawn in its lower corner and the title starts with the same status in words. Each badge has its own shape, so colour is never the only difference. Nothing is animated.
+
+| Badge | Title starts with | When |
+|---|---|---|
+| White with a triangle | `(Working)`; for a goal, `(Working 3/40)` or `(Writing report)` | A turn or goal is running |
+| Amber with `!` | `(Needs you)` | A question, a consent request or a pending approval is waiting |
+| Green with a tick | `(Done)` | Work finished while the tab was hidden |
+| Red with a cross | `(Stopped)` or `(Incomplete)` | Work stopped, failed or ended short while the tab was hidden |
+| Grey with a bar | `(Not responding)` | The page has had no answer from `jani ui` for five seconds or more |
+| None | The page name | Nothing is waiting |
+
+**Done**, **Stopped** and **Incomplete** clear when you look at the tab. The page asks for no news while it is hidden and idle, so work started somewhere else does not show until you return. Browsers may slow a hidden tab, which delays a change of badge. Checked in headless Chrome on Linux, with the hidden tab simulated; Firefox, Safari, Edge and a long-hidden real tab were not checked.
 
 ## Goals: covering the whole project
 
