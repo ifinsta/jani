@@ -941,7 +941,7 @@ function setThemePref(t){if(t==='system'){document.documentElement.removeAttribu
 function theme(){var t=document.documentElement.getAttribute('data-theme');if(t)return t;return window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}
 function toggleTheme(){var n=theme()==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',n);store('jani.theme',n)}
 /* A person in another tab should know whether Jani is working or waiting for them: the
-   tab icon carries a badge and the title carries the same status in words. */
+   tab icon carries a dot and the title carries the same status in words. */
 var TAB_WORDS={working:'Working',needs:'Needs you',done:'Done',stopped:'Stopped',lost:'Not responding'};
 var TAB=(function(){
   var link=document.querySelector('link[rel="icon"]');if(!link)return null;
@@ -962,18 +962,11 @@ function tabWord(state){
   if(state==='stopped'&&T.unseen&&T.unseen.word)return T.unseen.word;
   return TAB_WORDS[state]||'';
 }
-/* Each state has its own shape as well as its own colour. */
-function drawBadge(x,state){
-  var look={working:['#0F2B5B','#FFFFFF','#0F2B5B'],needs:['#FFFFFF','#FFB020','#1F1300'],done:['#FFFFFF','#146C43','#FFFFFF'],stopped:['#FFFFFF','#B42318','#FFFFFF'],lost:['#FFFFFF','#55585E','#FFFFFF']}[state];
-  function disc(cx,cy,r,c){x.fillStyle=c;x.beginPath();x.arc(cx,cy,r,0,2*Math.PI);x.fill()}
-  function line(p){x.beginPath();x.moveTo(p[0],p[1]);for(var i=2;i<p.length;i+=2)x.lineTo(p[i],p[i+1]);x.stroke()}
-  disc(43,43,21,look[0]);disc(43,43,18,look[1]);
-  x.fillStyle=x.strokeStyle=look[2];x.lineWidth=6;x.lineCap='round';x.lineJoin='round';
-  if(state==='working'){x.beginPath();x.moveTo(37,32);x.lineTo(56,43);x.lineTo(37,54);x.closePath();x.fill()}
-  else if(state==='needs'){line([43,33,43,45]);disc(43,54,3.5,look[2])}
-  else if(state==='done')line([34,44,40,50,52,36]);
-  else if(state==='stopped'){line([36,36,50,50]);line([50,36,36,50])}
-  else line([34,43,52,43]);
+/* One round dot, a different colour for each status, ringed dark so it stands clear of the
+   blue tile. The title beside it says the status in words. */
+var TAB_DOT={working:'#22D3EE',needs:'#FFB020',done:'#22C55E',stopped:'#EF4444',lost:'#9CA3AF'};
+function drawDot(x,state){
+  [[18,'#0B1220'],[14,TAB_DOT[state]]].forEach(function(d){x.fillStyle=d[1];x.beginPath();x.arc(46,46,d[0],0,2*Math.PI);x.fill()});
 }
 function paintIcon(){
   if(!TAB||!TAB.ready)return;
@@ -981,7 +974,7 @@ function paintIcon(){
   try{
     if(!TAB.drawn[state]){
       var c=document.createElement('canvas');c.width=c.height=64;var x=c.getContext('2d');
-      x.drawImage(TAB.img,0,0,64,64);if(state)drawBadge(x,state);
+      x.drawImage(TAB.img,0,0,64,64);if(state)drawDot(x,state);
       TAB.drawn[state]=c.toDataURL('image/png');
     }
     TAB.link.type='image/png';TAB.link.href=TAB.drawn[state];

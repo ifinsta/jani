@@ -49,7 +49,7 @@ try:
                 p.wait_for_selector('[data-qa]', timeout=20000); check('Jani asks a question card', True)
                 tab = lambda: p.evaluate('(()=>{const l=document.querySelector(\'link[rel="icon"]\');return [l.getAttribute("data-state"),l.type,document.title]})()')
                 p.wait_for_function('()=>document.querySelector(\'link[rel="icon"]\').getAttribute("data-state")==="needs"', timeout=10000)
-                check('a waiting question shows on the tab, as a badge on the icon and in words', tab()[:2] == ['needs', 'image/png'] and tab()[2].startswith('(Needs you) '), str(tab()))
+                check('a waiting question shows on the tab, as a dot on the icon and in words', tab()[:2] == ['needs', 'image/png'] and tab()[2].startswith('(Needs you) '), str(tab()))
                 p.click('[data-qa="0"]')
                 p.wait_for_selector('[data-consent]', timeout=20000); check('command consent card appears before anything runs', not os.path.exists(os.path.join(repo, 'out/notes.txt')))
                 p.wait_for_selector('.jr.live .gn-g', timeout=10000)

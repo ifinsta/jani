@@ -3,7 +3,7 @@ id: JANI-GOV-002
 title: "Changelog"
 status: implemented-partial
 owner: project
-version: 1.7.0
+version: 1.7.1
 last-reviewed: 2026-12-04
 source:
   - README.md
@@ -33,7 +33,7 @@ Commit IDs in the documentation are the ones on `main` since its history was rew
 Tested in headless Chrome on Linux with a scripted provider. Firefox, Safari and Edge were not checked.
 
 - **Tab icon.** Jani now uses the ifinsta mark as its favicon, in the workspace and on the pages `jani-cloud` writes. It replaces the black "j" tile.
-- **Status on the icon.** A badge shows working, needs you, done, stopped or not responding, and the title says the same in words, with the part number during a goal. Done and stopped appear only if you were away, and clear when you look.
+- **Status on the icon.** A round dot, in a colour for each status, shows working, needs you, done, stopped or not responding, and the title says the same in words, with the part number during a goal. Done and stopped appear only if you were away, and clear when you look.
 
 ## Unreleased: picking up stopped work
 

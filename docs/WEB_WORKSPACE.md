@@ -55,18 +55,18 @@ The Work page does not list calls. Each turn is shown as a line of thought: your
 
 ## The browser tab
 
-The tab icon is the ifinsta mark ([`design/brand/ifinsta-favicon.svg`](../design/brand/ifinsta-favicon.svg)). While there is something to say, a badge is drawn in its lower corner and the title starts with the same status in words. Each badge has its own shape, so colour is never the only difference. Nothing is animated.
+The tab icon is the ifinsta mark ([`design/brand/ifinsta-favicon.svg`](../design/brand/ifinsta-favicon.svg)). While there is something to say, a round dot is drawn in its lower corner, in a colour for each status, and the title starts with the same status in words. On the icon alone, as in a pinned tab, colour is the only difference between dots. Nothing is animated.
 
-| Badge | Title starts with | When |
+| Dot | Title starts with | When |
 |---|---|---|
-| White with a triangle | `(Working)`; for a goal, `(Working 3/40)` or `(Writing report)` | A turn or goal is running |
-| Amber with `!` | `(Needs you)` | A question, a consent request or a pending approval is waiting |
-| Green with a tick | `(Done)` | Work finished while the tab was hidden |
-| Red with a cross | `(Stopped)` or `(Incomplete)` | Work stopped, failed or ended short while the tab was hidden |
-| Grey with a bar | `(Not responding)` | The page has had no answer from `jani ui` for five seconds or more |
+| Cyan | `(Working)`; for a goal, `(Working 3/40)` or `(Writing report)` | A turn or goal is running |
+| Amber | `(Needs you)` | A question, a consent request or a pending approval is waiting |
+| Green | `(Done)` | Work finished while the tab was hidden |
+| Red | `(Stopped)` or `(Incomplete)` | Work stopped, failed or ended short while the tab was hidden |
+| Grey | `(Not responding)` | The page has had no answer from `jani ui` for five seconds or more |
 | None | The page name | Nothing is waiting |
 
-**Done**, **Stopped** and **Incomplete** clear when you look at the tab. The page asks for no news while it is hidden and idle, so work started somewhere else does not show until you return. Browsers may slow a hidden tab, which delays a change of badge. Checked in headless Chrome on Linux, with the hidden tab simulated; Firefox, Safari, Edge and a long-hidden real tab were not checked.
+**Done**, **Stopped** and **Incomplete** clear when you look at the tab. The page asks for no news while it is hidden and idle, so work started somewhere else does not show until you return. Browsers may slow a hidden tab, which delays a change of dot. Checked in headless Chrome on Linux, with the hidden tab simulated; Firefox, Safari, Edge and a long-hidden real tab were not checked.
 
 ## Goals: covering the whole project
 

@@ -20,9 +20,9 @@ product it is: `ifinsta-favicon.svg`, the white "if" on a blue (`#2563EB`) tile.
 web favicon of the main ifinsta application, with the letters converted to paths so no font is
 needed. It is used only as the browser icon; inside the pages the name remains the only mark.
 
-- The workspace page carries it as a `data:` address and draws a status badge over it
-  ([what each badge means](../../docs/WEB_WORKSPACE.md#the-browser-tab)).
-- The pages `jani-cloud` writes itself load it from `/favicon.svg`, without a badge.
+- The workspace page carries it as a `data:` address and draws a status dot over it
+  ([what each dot means](../../docs/WEB_WORKSPACE.md#the-browser-tab)).
+- The pages `jani-cloud` writes itself load it from `/favicon.svg`, without a dot.
 - Change the file and the copy in `backend/server/src/ui/index.html` together;
   `backend/server/tests/ui.rs` fails if they differ.
 
