@@ -9,7 +9,10 @@ on:
       - 'tools/test_qualification_summary.py'
       - 'tools/jani_remote_targets.py'
       - 'tools/jani_runpod.py'
-      - 'backend/server/src/eval.rs'\n      - 'backend/server/src/model.rs'\n      - 'backend/server/src/gateway.rs'\n      - 'backend/server/tests/eval.rs'
+      - 'backend/server/src/eval.rs'
+      - 'backend/server/src/model.rs'
+      - 'backend/server/src/gateway.rs'
+      - 'backend/server/tests/eval.rs'
       - 'eval/engineering/**'
       - 'eval/engineering-extended/**'
   workflow_dispatch:
@@ -38,7 +41,10 @@ jobs:
         run: cargo build --locked -p jani
       - name: Validate independent acceptance harness
         run: |
-          python3 -m unittest discover -s tools -p test_qualification_summary.py -v\n          cargo test --locked -p jani --bin jani deepseek_stream_replays_exact_reasoning_on_next_request\n          cargo test --locked -p jani --bin jani reasoning_history_is_inspected_before_acceptance\n          cargo test --locked -p jani --test eval engineering_suite_validates_and_records_independent_acceptance
+          python3 -m unittest discover -s tools -p test_qualification_summary.py -v
+          cargo test --locked -p jani --bin jani deepseek_stream_replays_exact_reasoning_on_next_request
+          cargo test --locked -p jani --bin jani reasoning_history_is_inspected_before_acceptance
+          cargo test --locked -p jani --test eval engineering_suite_validates_and_records_independent_acceptance
           target/debug/jani eval validate eval/engineering --sandbox off
           target/debug/jani eval validate eval/engineering-extended --sandbox off
       - name: Qualify actual Docker lifecycle
