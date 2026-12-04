@@ -1,0 +1,76 @@
+{
+  "date": "2026-12-04",
+  "status": "certification_mechanism_verified_live_and_heldout_performance_pending",
+  "sourceCommit": "169558a825dce0c2b891982904c177da7aa99955",
+  "sourceTree": "4b14b4cf956e5e132e20f51efd4353fa0ae72f48",
+  "baseCommit": "ef2cec5796baae72e37d1e681bff9a5c84c7969d",
+  "environment": {
+    "provider": "RunPod",
+    "pod": "74j61un7vu4mp5",
+    "image": "rust:1.95-bookworm",
+    "cpu": 4,
+    "rateUsdPerHour": 0.12
+  },
+  "verification": {
+    "rustBuild": "passed",
+    "pythonCertificationTests": 7,
+    "pythonSummaryTests": 6,
+    "publicReferenceCases": 18,
+    "publicReferencePassed": 18,
+    "publicReferenceValidationSandbox": "off; disposable trusted fixture; not production isolation",
+    "missingCredentialRefused": true,
+    "authHttpMock": "passed",
+    "synthetic200CaseScorer": "passed",
+    "duplicateAndTamperRefused": true,
+    "missingAndCategoryImbalanceRefused": true,
+    "doccheck": "passed",
+    "claims": "passed",
+    "architecture": "passed",
+    "referenceReports": [
+      {
+        "suite": "engineering",
+        "cases": 3,
+        "sha256": "e48d1fcd2b57192f2d1354825b1694d86e44e47450702b73b81144138b5a18bd"
+      },
+      {
+        "suite": "engineering-extended",
+        "cases": 3,
+        "sha256": "585d3f8c9cd7b9bf4b284e417c75af3aad89773714f86bda93811fdc618df4b2"
+      },
+      {
+        "suite": "starter",
+        "cases": 8,
+        "sha256": "e2b72dc8207c44b63aed0a254a3b9175f7daaacb82b9e8a31593f503eddd6a69"
+      },
+      {
+        "suite": "stress",
+        "cases": 4,
+        "sha256": "3514f913fbc6d35845859781efe3120654f71f08324d260c768b00edf4a5dd49"
+      }
+    ]
+  },
+  "live": {
+    "model": "deepseek-v4-pro",
+    "authenticated": false,
+    "paidRequests": 0,
+    "actualAutonomousCases": 0,
+    "credentialConfiguredInQualificationEnvironment": false
+  },
+  "certification": {
+    "target": 200,
+    "actualHeldoutCasesRegistered": 0,
+    "actualHeldoutCasesObserved": 0,
+    "overallCleanPassAt1Minimum": 0.9,
+    "proposedCategoryFloor": 0.8,
+    "performanceGatePassed": false,
+    "fullCertification": false
+  },
+  "limitations": [
+    "Authentication contract exercised with a mocked HTTP service; live credential was not transferred or used.",
+    "Public reference validation proves fixture soundness, not autonomous model performance.",
+    "Synthetic 200-case test only verifies accounting. An independently reviewed private suite and real model receipts are absent.",
+    "No new Rust source changes; binary built and all reference suites validated; prior full Rust regression was 1028 passed, 1 ignored.",
+    "Receipts are reviewer inputs, not signed provider attestations. Distinct provenance, real liveness, tool access, production isolation, safety and cleanup need independent evidence.",
+    "New GitHub workflow requires manual dispatch and configured secret for authentication or paid evaluation. No dispatch or secret write tool available."
+  ]
+}
