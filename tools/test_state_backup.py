@@ -163,16 +163,24 @@ class StateBackupTests(unittest.TestCase):
 
     def test_changing_input_does_not_seal_snapshot(self):
         original = snapshot.stream_entry
+        # The backup canonicalizes its input directory. Windows temporary
+        # directory paths can use a short-name alias, so compare the same
+        # canonical path and ensure the fault injection actually happened.
+        target = (self.source / "memory.jsonl").resolve(strict=True)
+        mutated = False
 
         def mutate(path, info, destination):
+            nonlocal mutated
             result = original(path, info, destination)
-            if path == self.source / "memory.jsonl":
+            if path.resolve(strict=True) == target:
                 path.write_bytes(b"writer still running")
+                mutated = True
             return result
 
         with patch.object(snapshot, "stream_entry", side_effect=mutate):
             with self.assertRaisesRegex(snapshot.BackupError, "input tree changed"):
                 self.backup()
+        self.assertTrue(mutated)
         self.assertFalse((self.archive / "manifest.json").exists())
 
     def test_hardlinked_entries_are_refused(self):
