@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-04",
+  "status": "protocol_verified_live_model_qualification_pending",
+  "sourceCommit": "8e7a9dd953b8b425cbdc200e71f8928fd4e34d86",
+  "sourceTree": "7774fd27a87505a98273c88533b65943539a8627",
+  "baseCommit": "af338ecf1f70b9e95947eba28c4378c445867ccc",
+  "environment": {
+    "provider": "RunPod",
+    "pod": "1zw13tm0awthlc",
+    "image": "rust:1.95-bookworm",
+    "cpu": 4,
+    "rateUsdPerHour": 0.12
+  },
+  "verification": {
+    "rustPassed": 1028,
+    "rustFailed": 0,
+    "rustIgnored": 1,
+    "rustTargets": 35,
+    "pythonSummaryTests": 5,
+    "referenceEngineeringCases": 6,
+    "referenceEngineeringPassed": 6,
+    "exactReasoningReplay": true,
+    "streamFragmentReplay": true,
+    "governanceRefusal": true,
+    "clippy": "passed",
+    "fmt": "passed",
+    "doccheck": "passed",
+    "claims": "passed",
+    "architecture": "passed",
+    "logSha256": {
+      "test": "8119af2fd5ac967a6f7af03414cf1109cd029eb0988397d8cc4dfb64e17a99e8",
+      "clippy": "b22ac238fbaf01787edeaeeb9ba3610889925819f42b730150408f3a097a3061"
+    }
+  },
+  "providerContract": {
+    "base": "https://api.deepseek.com",
+    "model": "deepseek-v4-pro",
+    "docs": [
+      "https://api-docs.deepseek.com/guides/thinking_mode/",
+      "https://api-docs.deepseek.com/api/list-models/"
+    ],
+    "credential": "not transferred",
+    "liveRequests": 0,
+    "modelDiscovery": "implemented, not executed live"
+  },
+  "limitations": [
+    "Six cases used scripted reference solutions over actual HTTP transport, not live autonomous model reasoning.",
+    "Authenticated DeepSeek evaluation requires the approved repository secret and manual dispatch; no secret availability was assumed.",
+    "No claim of completion of the broader P8 autonomy acceptance gate."
+  ]
+}
