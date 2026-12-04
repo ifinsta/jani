@@ -1,0 +1,630 @@
+{
+  "date": "2026-12-04",
+  "phase": 4,
+  "status": "cloud_lifecycle_gate_passed_docker_positive_qualification_blocked",
+  "implementationCommit": "270270a41f7e2e070764e320a0b8da18347d1499",
+  "implementationTree": "6dabe86389f696dc9843bfcb2d21137d4530438f",
+  "webopsCommit": "1cde9b685767586efea680edfa5e5c0d175d4b78",
+  "environment": {
+    "provider": "RunPod",
+    "controller": {
+      "image": "rust:1.95-bookworm",
+      "cpu": 4,
+      "memoryGiB": 8,
+      "costPerHourUsd": 0.12
+    },
+    "worker": {
+      "id": "340c9o0n1ozn6l",
+      "gpu": "NVIDIA A40",
+      "memoryMiB": 46068,
+      "costPerHourUsd": 0.59,
+      "terminationHttp": 204,
+      "independentGetHttp": 404
+    },
+    "rust": "1.95",
+    "webopsPython": "3.12.16",
+    "ollama": "0.40.21",
+    "docker": "20.10.24"
+  },
+  "regression": {
+    "rustPassed": 1023,
+    "rustFailed": 0,
+    "rustIgnored": 1,
+    "targets": 35,
+    "clippy": "passed",
+    "fmt": "passed",
+    "architecture": "passed",
+    "docs": "passed",
+    "claims": "passed",
+    "newPolicyTests": 8,
+    "webopsRegression": 7,
+    "engineeringRegression": 7
+  },
+  "qualification": {
+    "remoteResume": {
+      "scriptedModelDriver": true,
+      "realProviderViaOperatorRelay": true,
+      "events": [
+        {
+          "tool": "status",
+          "args": {
+            "alias": "worker"
+          },
+          "denied": false,
+          "data": {
+            "pod": {
+              "id": "340c9o0n1ozn6l",
+              "name": "jani-9e40ae7f7486ad4c109c",
+              "image": "rust:1.95-bookworm",
+              "cloud": "SECURE",
+              "status": "RUNNING",
+              "cost": 0.59,
+              "cpu": null,
+              "gpu": {
+                "count": 1,
+                "id": "NVIDIA A40",
+                "memory": 50,
+                "vcpuCount": 9
+              },
+              "disk": 20
+            },
+            "expired": false,
+            "phase": "owned"
+          }
+        },
+        {
+          "tool": "upload",
+          "args": {
+            "alias": "worker",
+            "label": "input"
+          },
+          "denied": false,
+          "data": {
+            "bytes": 32,
+            "sha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf"
+          }
+        },
+        {
+          "tool": "run_job",
+          "args": {
+            "alias": "worker",
+            "label": "compute"
+          },
+          "denied": false,
+          "data": {
+            "exitCode": 0,
+            "timedOut": false,
+            "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "verifiedOutcome": false
+          }
+        },
+        {
+          "tool": "job_result",
+          "args": {
+            "alias": "worker",
+            "label": "compute"
+          },
+          "denied": false,
+          "data": {
+            "exitCode": 0,
+            "timedOut": false,
+            "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "verifiedOutcome": false
+          }
+        },
+        {
+          "tool": "run_job",
+          "args": {
+            "alias": "worker",
+            "label": "compute"
+          },
+          "denied": true,
+          "data": {}
+        },
+        {
+          "tool": "download",
+          "args": {
+            "alias": "worker",
+            "label": "result"
+          },
+          "denied": false,
+          "data": {
+            "artifact": "worker-result.artifact",
+            "sha256": "5141ba636be157db49141ff623d7a3251fefa5224e077d47f1b80f7895a46a40",
+            "bytes": 97,
+            "untrusted": true
+          }
+        },
+        {
+          "tool": "run_job",
+          "args": {
+            "alias": "worker",
+            "label": "gpu"
+          },
+          "denied": false,
+          "data": {
+            "exitCode": 0,
+            "timedOut": false,
+            "stdoutSha256": "d5dd8887250339c8520dc3a7ddb1215abe35087c956a1c678a6117e52d62da2f",
+            "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "verifiedOutcome": false
+          }
+        },
+        {
+          "tool": "download",
+          "args": {
+            "alias": "worker",
+            "label": "gpu"
+          },
+          "denied": false,
+          "data": {
+            "artifact": "worker-gpu.artifact",
+            "sha256": "d5dd8887250339c8520dc3a7ddb1215abe35087c956a1c678a6117e52d62da2f",
+            "bytes": 22,
+            "untrusted": true
+          }
+        },
+        {
+          "tool": "budget",
+          "args": {},
+          "denied": false,
+          "data": {
+            "reservedMilliUsd": 175,
+            "budgetMilliUsd": 200,
+            "remainingMilliUsd": 25,
+            "entries": [
+              {
+                "alias": "worker",
+                "expires": 1796375620,
+                "id": "340c9o0n1ozn6l",
+                "jobs": {
+                  "compute": {
+                    "exitCode": 0,
+                    "phase": "observed",
+                    "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "timedOut": false
+                  },
+                  "gpu": {
+                    "exitCode": 0,
+                    "phase": "observed",
+                    "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "stdoutSha256": "d5dd8887250339c8520dc3a7ddb1215abe35087c956a1c678a6117e52d62da2f",
+                    "timedOut": false
+                  }
+                },
+                "name": "jani-9e40ae7f7486ad4c109c",
+                "phase": "owned",
+                "reservedMilliUsd": 175,
+                "uploads": {
+                  "input": {
+                    "bytes": 32,
+                    "sha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf"
+                  }
+                }
+              }
+            ],
+            "providerHardCap": false
+          }
+        }
+      ],
+      "errors": [],
+      "janiExit": 0,
+      "independentAcceptance": {
+        "value": 42,
+        "inputSha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf",
+        "outputSha256": "5141ba636be157db49141ff623d7a3251fefa5224e077d47f1b80f7895a46a40"
+      },
+      "gpuObservation": "NVIDIA A40, 46068 MiB",
+      "ledger": {
+        "entries": {
+          "worker": {
+            "alias": "worker",
+            "expires": 1796375620,
+            "id": "340c9o0n1ozn6l",
+            "jobs": {
+              "compute": {
+                "exitCode": 0,
+                "phase": "observed",
+                "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "timedOut": false
+              },
+              "gpu": {
+                "exitCode": 0,
+                "phase": "observed",
+                "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stdoutSha256": "d5dd8887250339c8520dc3a7ddb1215abe35087c956a1c678a6117e52d62da2f",
+                "timedOut": false
+              }
+            },
+            "name": "jani-9e40ae7f7486ad4c109c",
+            "phase": "owned",
+            "reservedMilliUsd": 175,
+            "uploads": {
+              "input": {
+                "bytes": 32,
+                "sha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf"
+              }
+            }
+          }
+        },
+        "scope": "9eb4d59ebf354b035a8d3b9626369547cc2d50ffb9dac49e6d31f0a67215429c"
+      },
+      "passed": true
+    },
+    "remoteRelease": {
+      "scriptedModelDriver": true,
+      "realProviderViaOperatorRelay": true,
+      "events": [
+        {
+          "tool": "release",
+          "args": {
+            "alias": "worker"
+          },
+          "denied": false,
+          "data": {
+            "released": true,
+            "id": "340c9o0n1ozn6l",
+            "absenceObserved": true
+          }
+        },
+        {
+          "tool": "status",
+          "args": {
+            "alias": "worker"
+          },
+          "denied": false,
+          "data": {
+            "released": true,
+            "id": "340c9o0n1ozn6l"
+          }
+        },
+        {
+          "tool": "budget",
+          "args": {},
+          "denied": false,
+          "data": {
+            "reservedMilliUsd": 175,
+            "budgetMilliUsd": 200,
+            "remainingMilliUsd": 25,
+            "entries": [
+              {
+                "alias": "worker",
+                "expires": 1796375620,
+                "id": "340c9o0n1ozn6l",
+                "jobs": {
+                  "compute": {
+                    "exitCode": 0,
+                    "phase": "observed",
+                    "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "timedOut": false
+                  },
+                  "gpu": {
+                    "exitCode": 0,
+                    "phase": "observed",
+                    "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "stdoutSha256": "d5dd8887250339c8520dc3a7ddb1215abe35087c956a1c678a6117e52d62da2f",
+                    "timedOut": false
+                  }
+                },
+                "name": "jani-9e40ae7f7486ad4c109c",
+                "phase": "released",
+                "reservedMilliUsd": 175,
+                "uploads": {
+                  "input": {
+                    "bytes": 32,
+                    "sha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf"
+                  }
+                }
+              }
+            ],
+            "providerHardCap": false
+          }
+        }
+      ],
+      "errors": [],
+      "janiExit": 0,
+      "independentAcceptance": {
+        "value": 42,
+        "inputSha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf",
+        "outputSha256": "5141ba636be157db49141ff623d7a3251fefa5224e077d47f1b80f7895a46a40"
+      },
+      "gpuObservation": "NVIDIA A40, 46068 MiB",
+      "ledger": {
+        "entries": {
+          "worker": {
+            "alias": "worker",
+            "expires": 1796375620,
+            "id": "340c9o0n1ozn6l",
+            "jobs": {
+              "compute": {
+                "exitCode": 0,
+                "phase": "observed",
+                "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "timedOut": false
+              },
+              "gpu": {
+                "exitCode": 0,
+                "phase": "observed",
+                "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stdoutSha256": "d5dd8887250339c8520dc3a7ddb1215abe35087c956a1c678a6117e52d62da2f",
+                "timedOut": false
+              }
+            },
+            "name": "jani-9e40ae7f7486ad4c109c",
+            "phase": "released",
+            "reservedMilliUsd": 175,
+            "uploads": {
+              "input": {
+                "bytes": 32,
+                "sha256": "abfced8492a033ae6960555b42379bd75d670f2ed4f3f426f293547413c463cf"
+              }
+            }
+          }
+        },
+        "scope": "9eb4d59ebf354b035a8d3b9626369547cc2d50ffb9dac49e6d31f0a67215429c"
+      },
+      "passed": true
+    },
+    "sshDocker": {
+      "scriptedDriver": true,
+      "realSSH": true,
+      "dockerNegativeOnly": true,
+      "events": [
+        {
+          "tool": "catalog",
+          "args": {},
+          "denied": false,
+          "observation": {
+            "targets": [
+              {
+                "alias": "ssh",
+                "kind": "ssh",
+                "jobs": [
+                  "check"
+                ],
+                "inputs": [
+                  "input"
+                ],
+                "outputs": [
+                  "result"
+                ]
+              },
+              {
+                "alias": "docker",
+                "kind": "docker",
+                "jobs": [
+                  "check"
+                ],
+                "inputs": [
+                  "input"
+                ],
+                "outputs": [
+                  "result"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "tool": "open",
+          "args": {
+            "alias": "ssh"
+          },
+          "denied": false,
+          "observation": {
+            "ready": true,
+            "uid": 1000
+          }
+        },
+        {
+          "tool": "upload",
+          "args": {
+            "alias": "ssh",
+            "label": "input"
+          },
+          "denied": false,
+          "observation": {
+            "bytes": 23,
+            "sha256": "76646d8427efa778b6ed3439634d7c2236e0ae1dcf9a3e82fd244b5f53382b92"
+          }
+        },
+        {
+          "tool": "run_job",
+          "args": {
+            "alias": "ssh",
+            "label": "check"
+          },
+          "denied": false,
+          "observation": {
+            "exitCode": 0,
+            "timedOut": false,
+            "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "verifiedOutcome": false
+          }
+        },
+        {
+          "tool": "job_result",
+          "args": {
+            "alias": "ssh",
+            "label": "check"
+          },
+          "denied": false,
+          "observation": {
+            "exitCode": 0,
+            "timedOut": false,
+            "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "verifiedOutcome": false
+          }
+        },
+        {
+          "tool": "download",
+          "args": {
+            "alias": "ssh",
+            "label": "result"
+          },
+          "denied": false,
+          "observation": {
+            "artifact": "ssh-result.artifact",
+            "sha256": "65bf3cee11a2c0fef18514cdf214566442ad60f2d1bdfdf1fe39bbbcea55fd6e",
+            "bytes": 23,
+            "untrusted": true
+          }
+        },
+        {
+          "tool": "release",
+          "args": {
+            "alias": "ssh"
+          },
+          "denied": false,
+          "observation": {
+            "released": true,
+            "remoteDirectoryRemoved": true,
+            "hostTerminated": false
+          }
+        },
+        {
+          "tool": "open",
+          "args": {
+            "alias": "docker"
+          },
+          "denied": true,
+          "observation": {}
+        },
+        {
+          "tool": "release",
+          "args": {
+            "alias": "docker"
+          },
+          "denied": false,
+          "observation": {
+            "released": true,
+            "containerAbsent": true
+          }
+        }
+      ],
+      "errors": [],
+      "hostKeyMismatchDenied": true,
+      "independentArtifact": "65bf3cee11a2c0fef18514cdf214566442ad60f2d1bdfdf1fe39bbbcea55fd6e",
+      "remoteDirectoryRemoved": true,
+      "passed": true
+    },
+    "gpuModel": {
+      "scriptedModelDriver": true,
+      "actualWebOpsGPU": true,
+      "events": [
+        {
+          "tool": "catalog",
+          "observation": {
+            "model": "qwen3:1.7b",
+            "backend": "ollama",
+            "developmentOnly": true
+          }
+        },
+        {
+          "tool": "start",
+          "observation": {
+            "submitted": true,
+            "ready": false
+          }
+        },
+        {
+          "tool": "status",
+          "observation": {
+            "status": "building",
+            "server": true,
+            "gateway": true,
+            "modelInstalled": false,
+            "model": "qwen3:1.7b",
+            "expired": false
+          }
+        },
+        {
+          "tool": "status",
+          "observation": {
+            "status": "building",
+            "server": true,
+            "gateway": true,
+            "modelInstalled": false,
+            "model": "qwen3:1.7b",
+            "expired": false
+          }
+        },
+        {
+          "tool": "status",
+          "observation": {
+            "status": "running",
+            "server": true,
+            "gateway": true,
+            "modelInstalled": true,
+            "model": "qwen3:1.7b",
+            "expired": false
+          }
+        },
+        {
+          "tool": "probe",
+          "observation": {
+            "model": "qwen3:1.7b",
+            "unauthorizedRejected": true,
+            "authenticatedInference": true,
+            "responseCharacters": 5,
+            "latencyMs": 34767
+          }
+        },
+        {
+          "tool": "stop",
+          "observation": {
+            "stopped": true,
+            "gatewayClosed": true,
+            "upstreamClosed": true
+          }
+        }
+      ],
+      "errors": [],
+      "gpuComputeProcesses": [
+        "/usr/local/lib/ollama/llama-server, 5196 MiB"
+      ],
+      "independentPortsClosed": true,
+      "passed": true,
+      "ledger": {
+        "entries": {
+          "gpu": {
+            "expires": 1796376044,
+            "phase": "stopped"
+          }
+        },
+        "scope": "eafddc4f9fab87c182eaf81bbd214dab78296eb56ba59da1033b7d86cbe5fd16"
+      }
+    }
+  },
+  "logSha256": {
+    "rust": "0b93ccc98ed86d51d043b8d70699f0c6ffb4494bedddc27fc6bf896967bdbfa3",
+    "clippy": "832d7de7cc39811dad9c0d26c653cab41f16202e2d976ddf82198f333085ecd1",
+    "dockerPull": "d2bf8349c949b88a5abe0e9a15ccd754fa00ba075bf1fa3bc3da81bbf97ec9bc",
+    "remoteResume": "0b315bf629923429b8517a9d8cf7cd0e2e397551a9f0f95edb964168064f0310",
+    "remoteRelease": "834c4faea5bd847a7dd2466b942f362fdc7019420db6227582e0edde423a7439",
+    "sshDocker": "71080b4bafb392ac029252ae924e9ad61e10c0104ee209437413f9d0d4b4031b",
+    "gpu": "4e1601a4cc7c9bf30458de87ca8fc4e233e5b0079a060a68cb2f95b6f0fbfdfb"
+  },
+  "notes": [
+    "First GPU cloud create succeeded; provider reported RUNNING while exec returned HTTP 409 starting. Initial Jani run halted with retained reservation. Resumed same reservation and pod; no duplicate create. Original overbudget request refused before provider call. Final resumed job and release verified.",
+    "Real GPU WebOps first probe exceeded initial 45s cold-start deadline; second start hit reserved WebOps database port. Final retry selected a fresh port and increased bounded probe timeout, actual authenticated inference passed, 5196 MiB GPU compute process observed, both ports closed and memory returned to zero.",
+    "Actual Docker daemon initialized (vfs); actual image pull failed to register layer with Error creating mount namespace before pivot: operation not permitted. Missing immutable image refusal and no-container reconciliation exercised, no fallback.",
+    "SSH fixture used actual loopback sshd, pinned host key, dedicated nonroot UID, digest transfer and exact remote directory cleanup; incorrect host key refused. No cross-host SSH topology exercised.",
+    "No Rust source changed; full Rust tests run on base and new Python tests and actual adapter fixtures run during implementation. Direct REST credential identity and create intent refinement unit-tested; real provider relay lifecycle was verified across sessions. GitHub tree matches staged tree."
+  ],
+  "limitations": [
+    "Direct REST v2 operator-credential path implemented and contract-tested, not live credential-bearing HTTP; connected RunPod account executed actual provider operations through fixture-only operator relay. No API key exported.",
+    "Original cloud lifecycle gate satisfied. Positive nested Docker execution blocked; full Phase 4 qualification remains open under programme rule.",
+    "Admission budget and separate expiry reaper are not provider hard TTL or spending caps. Reaper policy unit-tested; no production independent timer deployment. Production OS/credential isolation unqualified.",
+    "Executable WebOps app promotion/release rollback remain Phase 6 gates; no secure mid-session provider migration. Prior review submission/cancellation and pre-session routing verified.",
+    "Scripted drivers orchestrated real infrastructure/SSH/GPU tools; actual inference not scripted. No autonomous live-model reasoning qualification for P4 infrastructure, no GitHub CI execution or non-Linux qualification."
+  ]
+}
