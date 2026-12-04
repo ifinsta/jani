@@ -1,0 +1,457 @@
+{
+  "date": "2026-12-04",
+  "phase": 4,
+  "status": "verified_webops_increment_full_phase_open",
+  "implementationCommit": "600f717b94011e3c6aa699a64fed627c4fa273f3",
+  "implementationTree": "bd8aea5469923fe03d335e1efc443a888cefd0b5",
+  "webopsCommit": "1cde9b685767586efea680edfa5e5c0d175d4b78",
+  "environment": {
+    "provider": "RunPod",
+    "image": "rust:1.95-bookworm",
+    "cpu": 8,
+    "memoryGiB": 16,
+    "costPerHourUsd": 0.24,
+    "webopsPython": "3.12.16",
+    "runtime": "supervisor",
+    "background": "memory",
+    "torch": "2.6.0+cpu",
+    "transformers": "4.51.3"
+  },
+  "regression": {
+    "rustPassed": 1023,
+    "rustFailed": 0,
+    "rustIgnored": 1,
+    "targets": 35,
+    "clippy": "passed",
+    "format": "passed",
+    "architecture": "passed",
+    "docs": "passed",
+    "claims": "passed",
+    "newPythonTests": 7,
+    "testLogSha256": "2a623273f7777e93becd6504e0020ed1ece5e67716f9f17cbafd92be903a77db",
+    "clippyLogSha256": "1984bd07d11f4ea86df6ffb7625f6e95829aac46890a66576b99907c7518ec20"
+  },
+  "qualification": {
+    "realWebOps": {
+      "scriptedModelDriver": true,
+      "webopsReal": true,
+      "events": [
+        {
+          "tool": "catalog",
+          "arguments": {},
+          "status": "ok",
+          "observation": {
+            "models": [
+              {
+                "alias": "small",
+                "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+                "capabilities": [
+                  "text"
+                ],
+                "milliUsdPerHour": 240
+              },
+              {
+                "alias": "overbudget",
+                "model": "Qwen/Qwen2.5-0.5B-Instruct",
+                "capabilities": [
+                  "text"
+                ],
+                "milliUsdPerHour": 1000
+              }
+            ],
+            "runtime": "supervisor",
+            "runtimeReady": true,
+            "workloadPolicy": "trusted",
+            "queueDurable": false,
+            "automaticSwitch": false
+          }
+        },
+        {
+          "tool": "recommend",
+          "arguments": {
+            "capability": "vision"
+          },
+          "status": "ok",
+          "observation": {
+            "models": [],
+            "runtime": "supervisor",
+            "runtimeReady": true,
+            "workloadPolicy": "trusted",
+            "queueDurable": false,
+            "automaticSwitch": false
+          }
+        },
+        {
+          "tool": "provision",
+          "arguments": {
+            "alias": "overbudget"
+          },
+          "status": "error",
+          "observation": {}
+        },
+        {
+          "tool": "provision",
+          "arguments": {
+            "alias": "small"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 4,
+              "name": "jani-9a0e5f624999befc6212",
+              "type": "llm",
+              "status": "building",
+              "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+              "backend": "transformers"
+            },
+            "reservation": {
+              "alias": "small",
+              "kind": "model",
+              "name": "jani-9a0e5f624999befc6212",
+              "created": 1796374017,
+              "expires": 1796374917,
+              "reservationMilliUsd": 60,
+              "phase": "observed",
+              "id": 4
+            },
+            "verifiedRunning": false
+          }
+        },
+        {
+          "tool": "status",
+          "arguments": {
+            "alias": "small"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 4,
+              "name": "jani-9a0e5f624999befc6212",
+              "type": "llm",
+              "status": "building",
+              "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+              "backend": "transformers"
+            },
+            "expired": false,
+            "reservation": {
+              "alias": "small",
+              "kind": "model",
+              "name": "jani-9a0e5f624999befc6212",
+              "created": 1796374017,
+              "expires": 1796374917,
+              "reservationMilliUsd": 60,
+              "phase": "observed",
+              "id": 4
+            }
+          }
+        },
+        {
+          "tool": "status",
+          "arguments": {
+            "alias": "small"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 4,
+              "name": "jani-9a0e5f624999befc6212",
+              "type": "llm",
+              "status": "building",
+              "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+              "backend": "transformers",
+              "runtime": {
+                "runtime": "supervisor",
+                "active": false,
+                "state": "UNKNOWN"
+              }
+            },
+            "expired": false,
+            "reservation": {
+              "alias": "small",
+              "kind": "model",
+              "name": "jani-9a0e5f624999befc6212",
+              "created": 1796374017,
+              "expires": 1796374917,
+              "reservationMilliUsd": 60,
+              "phase": "observed",
+              "id": 4
+            }
+          }
+        },
+        {
+          "tool": "status",
+          "arguments": {
+            "alias": "small"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 4,
+              "name": "jani-9a0e5f624999befc6212",
+              "type": "llm",
+              "status": "running",
+              "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+              "backend": "transformers",
+              "runtime": {
+                "runtime": "supervisor",
+                "active": true,
+                "state": "RUNNING"
+              }
+            },
+            "expired": false,
+            "reservation": {
+              "alias": "small",
+              "kind": "model",
+              "name": "jani-9a0e5f624999befc6212",
+              "created": 1796374017,
+              "expires": 1796374917,
+              "reservationMilliUsd": 60,
+              "phase": "observed",
+              "id": 4
+            }
+          }
+        },
+        {
+          "tool": "logs",
+          "arguments": {
+            "alias": "small"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 4,
+              "name": "jani-9a0e5f624999befc6212",
+              "type": "llm",
+              "status": "running",
+              "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+              "backend": "transformers",
+              "runtime": {
+                "runtime": "supervisor",
+                "active": true,
+                "state": "RUNNING"
+              }
+            },
+            "logs": [
+              {
+                "level": "success",
+                "message": "Model ready. Use the authenticated test panel to generate text."
+              },
+              {
+                "level": "info",
+                "message": "Download complete. Starting CPU inference and waiting for the model to load."
+              },
+              {
+                "level": "info",
+                "message": "Downloading reviewed safetensors revision 12fd25f77366. No model code will be executed."
+              },
+              {
+                "level": "info",
+                "message": "Preflight passed. Deployment queued; model files will be downloaded, loaded and health-checked before it is marked running."
+              }
+            ],
+            "untrusted": true
+          }
+        },
+        {
+          "tool": "probe",
+          "arguments": {
+            "alias": "small"
+          },
+          "status": "ok",
+          "observation": {
+            "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "responseCharacters": 81,
+            "latencyMs": 534,
+            "inferenceObserved": true
+          }
+        },
+        {
+          "tool": "control",
+          "arguments": {
+            "alias": "small",
+            "action": "stop"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 4,
+              "name": "jani-9a0e5f624999befc6212",
+              "type": "llm",
+              "status": "stopped",
+              "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
+              "backend": "transformers",
+              "runtime": {
+                "runtime": "supervisor",
+                "active": false,
+                "state": "STOPPED"
+              }
+            },
+            "observed": true
+          }
+        },
+        {
+          "tool": "request_app",
+          "arguments": {
+            "alias": "review"
+          },
+          "status": "ok",
+          "observation": {
+            "deployment": {
+              "id": 5,
+              "name": "jani-1955c34acb3c89a4e6bf",
+              "type": "application",
+              "status": "requested",
+              "static_only": false
+            },
+            "operatorReviewRequired": true
+          }
+        },
+        {
+          "tool": "control",
+          "arguments": {
+            "alias": "review",
+            "action": "cancel_request"
+          },
+          "status": "ok",
+          "observation": {
+            "status": "cancelled",
+            "id": 5
+          }
+        },
+        {
+          "tool": "budget",
+          "arguments": {},
+          "status": "ok",
+          "observation": {
+            "reservedMilliUsd": 60,
+            "budgetMilliUsd": 100,
+            "remainingMilliUsd": 40,
+            "reservations": [
+              {
+                "alias": "small",
+                "kind": "model",
+                "name": "jani-9a0e5f624999befc6212",
+                "created": 1796374017,
+                "expires": 1796374917,
+                "reservationMilliUsd": 60,
+                "phase": "observed",
+                "id": 4,
+                "lastControl": "stop",
+                "lastObservedStatus": "stopped"
+              },
+              {
+                "alias": "review",
+                "kind": "app",
+                "name": "jani-1955c34acb3c89a4e6bf",
+                "created": 1796374031,
+                "expires": 1796374931,
+                "reservationMilliUsd": 0,
+                "phase": "cancelled",
+                "id": 5,
+                "lastControl": "cancel_request"
+              }
+            ],
+            "actualBilling": false,
+            "leaseIsAdmissionLimitNotProviderTermination": true
+          }
+        }
+      ],
+      "errors": [],
+      "capabilities": {
+        "runtime": "supervisor",
+        "runtime_ready": true,
+        "cpu_model_catalog": [
+          "HuggingFaceTB/SmolLM2-135M-Instruct",
+          "Qwen/Qwen2.5-0.5B-Instruct"
+        ],
+        "queue_durable": false,
+        "workload_policy": "trusted"
+      },
+      "preflight": {
+        "success": true,
+        "errors": [],
+        "parameters": 134515008,
+        "weights_gb": 0.27,
+        "estimated_ram_gb": 2.01,
+        "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac"
+      },
+      "overbudgetDenied": true,
+      "janiExit": 0,
+      "ledger": {
+        "entries": {
+          "review": {
+            "alias": "review",
+            "created": 1796374031,
+            "expires": 1796374931,
+            "id": 5,
+            "kind": "app",
+            "lastControl": "cancel_request",
+            "name": "jani-1955c34acb3c89a4e6bf",
+            "phase": "cancelled",
+            "reservationMilliUsd": 0
+          },
+          "small": {
+            "alias": "small",
+            "created": 1796374017,
+            "expires": 1796374917,
+            "id": 4,
+            "kind": "model",
+            "lastControl": "stop",
+            "lastObservedStatus": "stopped",
+            "name": "jani-9a0e5f624999befc6212",
+            "phase": "observed",
+            "reservationMilliUsd": 60
+          }
+        },
+        "scope": "aafc2b38a6b75235ffba27b21c4d5fed9f8dc0537dd4d6db71d9f31aa8ca022b"
+      },
+      "independentHost": {
+        "modelStopped": true,
+        "appReviewCancelled": true,
+        "runtimeInactive": true,
+        "rows": 2
+      },
+      "passed": true,
+      "fixtureTokenRevoked": true
+    },
+    "gatewayProtocol": {
+      "actualWebOpsGateway": true,
+      "upstreamScripted": true,
+      "unauthenticated401": true,
+      "preSessionSelection": {
+        "selected": "second",
+        "model": "fixture-chat",
+        "estimatedMilliUsdPerHour": 20,
+        "observations": [
+          {
+            "alias": "first",
+            "ready": false,
+            "reason": "HTTP 401"
+          },
+          {
+            "alias": "second",
+            "ready": true
+          }
+        ],
+        "capabilitySource": "operator declaration; model listing is not inference proof",
+        "automaticMidSessionSwitch": false
+      },
+      "janiToolTurn": true,
+      "providerRequests": 2,
+      "credentialExposed": false
+    }
+  },
+  "notes": [
+    "Initial server failure after durable deployment intent: Redis/Channels unavailable. Dedicated fixture row had no registered runtime, no port and no task submission; operator reconciled it as failed and started Redis before repeating. No blind create retry.",
+    "CPU dependencies installed with exact WebOps CPU versions after original pip single-index dependency resolution failed; torch wheel installed separately from CPU index and dependencies from default index.",
+    "Two fresh GPU allocations (RTX 4090 and RTX A4000) failed due to capacity; no GPU provisioned for this turn.",
+    "Rust sources unchanged, full Rust regression run on prior head plus new Python policy tests and real final bridge/route scripts. Exact staged tree matched GitHub tree."
+  ],
+  "limitations": [
+    "Scripted driver for Jani's MCP tool sequence; actual WebOps control plane, CPU model weights, inference and shutdown were real. Authenticated gateway test used actual gateway code and scripted upstream, not new GPU inference.",
+    "Operator-estimated reservations, not provider billing or hard remote TTL. Model stop does not delete storage/slot or terminate a cloud Pod. No auto-cleanup on abrupt disconnect.",
+    "Review submission and cancellation verified, not executable application deployment or release rollback; GPU lifecycle, native RunPod cloud API, Docker/SSH and remote transfer outstanding.",
+    "Pre-session selection only, no mid-session replay. Chat/vision capability declarations require separate model qualification. Trusted local operator process, production isolation/secret management unqualified.",
+    "One preexisting Bubblewrap test ignored; Windows/macOS and GitHub CI execution unqualified."
+  ]
+}
