@@ -15,6 +15,8 @@
 
 use crate::agent::{Agent, TurnEvent};
 use crate::config::{Config, JResult};
+use crate::goal::saved::Saved;
+use crate::interrupted::Interruption;
 use crate::policy::PolicyEngine;
 use crate::repl::{execute_command, Flow};
 use crate::skills::Catalog;
@@ -96,6 +98,7 @@ fn bind_unix(path: &std::path::Path) -> JResult<UnixListener> {
 enum Job {
     Line(String),
     Resume { task_id: String, prompt: String },
+    ResumeGoal { task_id: String },
 }
 
 #[derive(Default)]
@@ -391,30 +394,13 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
                 }
             }
             Job::Resume { task_id, prompt } => {
-                match tokio::task::block_in_place(|| {
-                    Agent::resume(&shared.cfg, &shared.catalog, &task_id)
-                }) {
-                    Ok(mut resumed) => {
-                        resumed.set_consent(shared.gate.clone());
-                        shared.set_mode_audit(resumed.mode_audit());
-                        agent = resumed;
-                        shared.meta(|t| t.goal = None);
-                        shared.push(
-                            "note",
-                            format!("Resumed task {task_id} from persisted checkpoint."),
-                            json!({}),
-                        );
-                        if !prompt.is_empty() {
-                            run_prompt(shared, &mut agent, prompt).await;
-                        }
-                    }
-                    Err(error) => {
-                        shared.push(
-                            "error",
-                            format!("jani: cannot resume task {task_id}: {error}"),
-                            json!({}),
-                        );
-                    }
+                if take_up(shared, &mut agent, &task_id) && !prompt.is_empty() {
+                    run_prompt(shared, &mut agent, prompt).await;
+                }
+            }
+            Job::ResumeGoal { task_id } => {
+                if agent.task_id() == task_id || take_up(shared, &mut agent, &task_id) {
+                    resume_goal(shared, &mut agent).await;
                 }
             }
         }
@@ -427,6 +413,54 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
             t.memory = agent.history_use();
         });
     }
+}
+
+/// Make a saved task the session's conversation.
+fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str) -> bool {
+    // Asked before resuming, which settles what was left behind.
+    let waiting = crate::interrupted::pending_one(&shared.cfg, agent.tenant(), task_id);
+    match tokio::task::block_in_place(|| Agent::resume(&shared.cfg, &shared.catalog, task_id)) {
+        Ok(mut resumed) => {
+            resumed.set_consent(shared.gate.clone());
+            shared.set_mode_audit(resumed.mode_audit());
+            *agent = resumed;
+            let goal = saved_goal(shared, agent.tenant(), task_id);
+            shared.meta(|t| {
+                t.goal = goal;
+                t.task_id = task_id.to_owned();
+            });
+            let mut note = format!("Resumed task {task_id} from persisted checkpoint.");
+            if let Some(item) = waiting {
+                note.push_str(&format!(
+                    " Its last turn had stopped because {}. Nothing is run again.",
+                    item.cause.why()
+                ));
+            }
+            shared.push("note", note, json!({}));
+            true
+        }
+        Err(error) => {
+            shared.push(
+                "error",
+                format!("jani: cannot resume task {task_id}: {error}"),
+                json!({}),
+            );
+            false
+        }
+    }
+}
+
+/// The goal panel for a task whose goal was saved.
+fn saved_goal(shared: &Shared, tenant: &str, task: &str) -> Option<Value> {
+    let saved = Saved::load(&shared.cfg, tenant, task)?;
+    Some(json!({
+        "title": saved.goal,
+        "read": saved.covered(),
+        "total": saved.total,
+        "state": if saved.reported { "done" } else { "stopped" },
+        "why": (!saved.reported).then(|| saved.reason()),
+        "resumable": saved.unfinished(),
+    }))
 }
 
 const MUSING_CHARS: usize = 600;
@@ -477,8 +511,12 @@ fn stopped(shared: &Shared) -> bool {
     shared.cancel.load(Ordering::SeqCst) || shared.shutting_down.load(Ordering::SeqCst)
 }
 
-/// Work through every source file in parts, counting the reads that succeed.
+/// `/goal TEXT` starts a goal; `/goal resume` takes up the saved one.
 async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
+    if text == "resume" {
+        resume_goal(shared, agent).await;
+        return;
+    }
     if text.is_empty() || text.chars().count() > crate::goal::MAX_GOAL_CHARS {
         shared.push(
             "note",
@@ -491,6 +529,44 @@ async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
         return;
     }
     shared.push("you", format!("Goal: {text}"), json!({"goalHead": true}));
+    let fresh = Saved::new(&shared.cfg, agent.tenant(), agent.task_id(), text);
+    cover(shared, agent, text, fresh).await;
+}
+
+async fn resume_goal(shared: &Shared, agent: &mut Agent<'_>) {
+    let Some(saved) =
+        Saved::load(&shared.cfg, agent.tenant(), agent.task_id()).filter(Saved::unfinished)
+    else {
+        shared.push(
+            "note",
+            "This conversation has no unfinished goal to resume.",
+            json!({}),
+        );
+        return;
+    };
+    shared.push(
+        "you",
+        format!("Resume goal: {}", saved.goal),
+        json!({"goalHead": true}),
+    );
+    let text = saved.goal.clone();
+    cover(shared, agent, &text, saved).await;
+}
+
+/// Work through every source file no saved note covers, in parts, counting the
+/// reads that succeed, then write one report.
+async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Saved) {
+    // A restricted session leaves nothing behind to resume from.
+    let keeping = !shared.cfg.mcp_agent_only;
+    let tenant = agent.tenant().to_owned();
+    let task = agent.task_id().to_owned();
+    let _running = match keeping.then(|| crate::goal::saved::lock(&shared.cfg, &tenant, &task)) {
+        Some(Err(error)) => {
+            shared.push("error", format!("jani: {error}"), json!({}));
+            return;
+        }
+        held => held.and_then(Result::ok),
+    };
     let inventory = match tokio::task::block_in_place(|| crate::goal::inventory(&shared.cfg)) {
         Ok(inventory) => inventory,
         Err(error) => {
@@ -506,21 +582,64 @@ async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
         );
         return;
     }
-    let mut parts = crate::goal::parts(&inventory.files);
+    let mut coverage = crate::goal::Coverage::new(&inventory.files);
+    let resuming = !saved.notes.is_empty();
+    let changed = tokio::task::block_in_place(|| saved.restore(&shared.cfg, &mut coverage));
+    let unread = coverage.unread(&inventory.files);
+    let mut parts = crate::goal::parts(&unread);
     let planned = parts.len();
     parts.truncate(crate::goal::MAX_PARTS);
     let total = parts.len();
-    let mut coverage = crate::goal::Coverage::new(&inventory.files);
-    let mut plan = format!(
-        "Jani found {} source files and will read them in {total} parts, then write one report. Each part uses the model, so a large project costs more. Stop ends it at any time.",
-        inventory.files.len()
-    );
+    let mut plan = if resuming {
+        let mut plan = format!(
+            "Saved notes cover {} of {} source files; {} are left to read.",
+            coverage.counts().0,
+            inventory.files.len(),
+            unread.len()
+        );
+        if !changed.is_empty() {
+            plan.push_str(&format!(
+                " {} changed or went since they were read.",
+                changed.len()
+            ));
+        }
+        if total == 0 {
+            plan.push_str(" Jani writes the report from the saved notes.");
+        } else {
+            plan.push_str(&format!(
+                " Jani reads them in {total} parts, then writes one report. Stop ends it at any time."
+            ));
+        }
+        plan
+    } else {
+        format!(
+            "Jani found {} source files and will read them in {total} parts, then write one report. Each part uses the model, so a large project costs more. Stop ends it at any time.",
+            inventory.files.len()
+        )
+    };
     if planned > total {
         plan.push_str(&format!(
-            " The project needs {planned} parts; one goal runs {total}, and the rest is listed as not read."
+            " What is left needs {planned} parts; one run takes {total}, and the rest is listed as not read."
         ));
     }
     shared.push("note", plan, json!({}));
+    let mut findings = saved.notes.clone();
+    saved.total = inventory.files.len();
+    saved.reported = false;
+    saved.why = None;
+    let store = |saved: &mut Saved| {
+        if !keeping {
+            return;
+        }
+        if let Err(error) = tokio::task::block_in_place(|| saved.save(&shared.cfg)) {
+            shared.push(
+                "note",
+                format!("jani: the goal's progress could not be saved: {error}"),
+                json!({}),
+            );
+        }
+    };
+    store(&mut saved);
     let progress = |coverage: &crate::goal::Coverage, part: usize, state: &str| {
         let (read, files) = coverage.counts();
         shared.meta(|t| {
@@ -528,8 +647,8 @@ async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
                 "part": part, "parts": total, "state": state}));
         });
     };
-    let mut findings = Vec::new();
     let mut failures = 0;
+    let mut trouble = None;
     for (i, files) in parts.iter().enumerate() {
         if stopped(shared) || failures >= 2 {
             break;
@@ -551,11 +670,14 @@ async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
             let outcome = run_turn(shared, agent, &prompt, true).await;
             let Some((answer, reads)) = outcome else {
                 failures += 1;
+                trouble = agent.interruption();
                 break;
             };
             failures = 0;
-            reads.iter().for_each(|path| coverage.saw(path));
+            let covered: Vec<String> = reads.iter().filter_map(|path| coverage.saw(path)).collect();
+            saved.keep(&shared.cfg, &covered, &answer);
             findings.push(answer);
+            store(&mut saved);
             progress(&coverage, i + 1, "reading");
             let missed = coverage.unread(files);
             if missed.is_empty() || stopped(shared) {
@@ -568,19 +690,49 @@ async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
     if !stopped(shared) && failures < 2 && !findings.is_empty() {
         progress(&coverage, total, "writing");
         shared.push("goal", "Writing the consolidated report", json!({}));
-        let prompt = crate::goal::closing_prompt(text, &findings);
+        let prompt = crate::goal::closing_prompt(text, &findings, &changed);
         finished = run_turn(shared, agent, &prompt, true).await.is_some();
+        if !finished {
+            trouble = agent.interruption();
+        }
     }
+    let why = (!finished).then(|| match trouble {
+        _ if stopped(shared) => "it was stopped".to_owned(),
+        Some(Interruption::Kept(cause)) => cause.why().to_owned(),
+        _ => "its parts could not be completed".to_owned(),
+    });
+    saved.reported = finished;
+    saved.why = why.clone();
+    store(&mut saved);
     progress(&coverage, total, if finished { "done" } else { "stopped" });
+    let resumable = keeping && saved.unfinished();
+    shared.meta(|t| {
+        if let Some(goal) = t.goal.as_mut() {
+            goal["why"] = json!(why);
+            goal["resumable"] = json!(resumable);
+        }
+    });
     let mut report = coverage.report(&inventory);
     if !finished {
         report = format!("The goal stopped before its final report.\n{report}");
     }
     shared.push("coverage", report, json!({}));
+    if let (Some(why), true) = (why, keeping) {
+        shared.push(
+            "stopped",
+            format!(
+                "The goal stopped because {why}. Its notes on {} of {} files are saved, and resuming reads only the rest.",
+                saved.covered(),
+                saved.total
+            ),
+            json!({"resume": "goal", "taskId": task}),
+        );
+    }
 }
 
 /// Run one model turn into the transcript. On success: the answer, and the paths
-/// of the reads that worked. A failed turn is rolled back, so it reports neither.
+/// of the reads that worked. A failed turn reports neither: what it keeps of
+/// itself is the agent's business, and nothing in it counts as covered.
 async fn run_turn(
     shared: &Shared,
     agent: &mut Agent<'_>,
@@ -678,11 +830,22 @@ async fn run_turn(
         }
         Err(error) => {
             shared.push("error", format!("jani: {error}"), json!({}));
-            shared.push(
-                "note",
-                "Conversation context was restored to the last successful turn. Prior file or external tool effects may remain; inspect the audit journal and worktree.",
-                json!({}),
-            );
+            match agent.interruption() {
+                // The goal carries on, or says at its end how to resume.
+                Some(Interruption::Kept(cause)) if in_goal => shared.push(
+                    "note",
+                    format!("This part did not finish because {}.", cause.why()),
+                    json!({}),
+                ),
+                Some(kept @ Interruption::Kept(_)) => shared.push(
+                    "stopped",
+                    kept.notice(),
+                    json!({"resume": "turn", "taskId": agent.task_id()}),
+                ),
+                Some(removed) => shared.push("note", removed.notice(), json!({})),
+                // Refused before it began, so nothing changed.
+                None => {}
+            }
             None
         }
     };
@@ -1116,6 +1279,9 @@ fn route(shared: &Shared, request: &Request) -> Reply {
         ("GET", "/api/tasks") => list_tasks(cfg, &request.query),
         ("POST", "/api/session/send") => send(shared, request),
         ("POST", "/api/session/resume") => resume_session(shared, request),
+        ("GET", "/api/interrupted") => Ok((200, interrupted_work(shared))),
+        ("POST", "/api/interrupted/dismiss") => dismiss_interrupted(shared, request),
+        ("POST", "/api/goal/resume") => resume_saved_goal(shared, request),
         ("GET", "/api/mode") => Ok((200, mode_view(cfg))),
         ("POST", "/api/mode") => set_mode(shared, request),
         ("POST", "/api/consent") => answer_consent(shared, request),
@@ -1873,9 +2039,7 @@ fn answer_consent(shared: &Shared, request: &Request) -> Reply {
 
 fn list_tasks(cfg: &Config, query: &BTreeMap<String, String>) -> Reply {
     let store = jani_store::tasks::TaskStore::open(&cfg.state_dir).map_err(server_error)?;
-    let tenant = identity::load(cfg)
-        .map(|id| id.tenant)
-        .unwrap_or_else(|_| cfg.tenant.clone());
+    let tenant = own_tenant(cfg);
     let status = query
         .get("status")
         .map(String::as_str)
@@ -1932,14 +2096,96 @@ fn task_title(
     title
 }
 
-fn resume_session(shared: &Shared, request: &Request) -> Reply {
-    let body: Value = json_body(request)?;
-    let task_id = body["taskId"]
+fn task_of(body: &Value) -> Result<String, (u16, String)> {
+    body["taskId"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or((400, "taskId is required".to_string()))?
-        .to_string();
+        .map(str::to_string)
+        .ok_or((400, "taskId is required".to_string()))
+}
+
+fn own_tenant(cfg: &Config) -> String {
+    identity::load(cfg)
+        .map(|id| id.tenant)
+        .unwrap_or_else(|_| cfg.tenant.clone())
+}
+
+/// Most unfinished items offered at once.
+const INTERRUPTED_SHOWN: usize = 4;
+
+/// Work in this worktree that stopped before it finished, newest first. The
+/// conversation on screen is left out: it says so itself.
+fn interrupted_work(shared: &Shared) -> Value {
+    let cfg = &shared.cfg;
+    let tenant = own_tenant(cfg);
+    let (current, entries) = shared
+        .transcript
+        .lock()
+        .map(|t| (t.task_id.clone(), !t.entries.is_empty()))
+        .unwrap_or_default();
+    let store = jani_store::tasks::TaskStore::open(&cfg.state_dir).ok();
+    let title = |task: &str, at: u64| {
+        store
+            .as_ref()
+            .and_then(|store| task_title(store, &tenant, task, at))
+    };
+    let mut items: Vec<(u64, Value)> = Saved::waiting(cfg, &tenant)
+        .into_iter()
+        .map(|goal| {
+            let item = json!({"taskId": goal.task_id, "kind": "goal",
+                "title": title::smart_title(&goal.goal), "why": goal.reason(),
+                "at": goal.updated_at, "read": goal.covered(), "total": goal.total});
+            (goal.updated_at, item)
+        })
+        .collect();
+    for turn in crate::interrupted::pending(cfg, &tenant) {
+        if items.iter().any(|(_, item)| item["taskId"] == turn.task_id) {
+            continue;
+        }
+        let item = json!({"taskId": turn.task_id, "kind": "turn",
+            "title": title(&turn.task_id, turn.at), "why": turn.cause.why(), "at": turn.at});
+        items.push((turn.at, item));
+    }
+    items.retain(|(_, item)| !(entries && item["taskId"] == current));
+    items.sort_by_key(|item| std::cmp::Reverse(item.0));
+    let more = items.len().saturating_sub(INTERRUPTED_SHOWN);
+    let shown: Vec<Value> = items
+        .into_iter()
+        .take(INTERRUPTED_SHOWN)
+        .map(|(_, item)| item)
+        .collect();
+    json!({"items": shown, "more": more})
+}
+
+fn dismiss_interrupted(shared: &Shared, request: &Request) -> Reply {
+    let task = task_of(&json_body(request)?)?;
+    let cfg = &shared.cfg;
+    let tenant = own_tenant(cfg);
+    let waiting = crate::interrupted::pending_one(cfg, &tenant, &task).is_some();
+    let goal = Saved::load(cfg, &tenant, &task).is_some();
+    if !waiting && !goal {
+        return Err((404, "nothing is waiting for that task".into()));
+    }
+    Saved::dismiss(cfg, &tenant, &task).map_err(server_error)?;
+    if waiting {
+        crate::interrupted::dismiss(cfg, &tenant, &task).map_err(server_error)?;
+    }
+    Ok((200, json!({"ok": true})))
+}
+
+fn resume_saved_goal(shared: &Shared, request: &Request) -> Reply {
+    let task_id = task_of(&json_body(request)?)?;
+    let tenant = own_tenant(&shared.cfg);
+    if !Saved::load(&shared.cfg, &tenant, &task_id).is_some_and(|goal| goal.unfinished()) {
+        return Err((404, "that task has no unfinished goal".into()));
+    }
+    dispatch_job(shared, Job::ResumeGoal { task_id })
+}
+
+fn resume_session(shared: &Shared, request: &Request) -> Reply {
+    let body: Value = json_body(request)?;
+    let task_id = task_of(&body)?;
     let prompt = body["prompt"].as_str().unwrap_or("").trim_end().to_string();
     dispatch_job(shared, Job::Resume { task_id, prompt })
 }

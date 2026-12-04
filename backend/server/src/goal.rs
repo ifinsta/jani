@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
+pub mod saved;
+
 /// Files and bytes one part asks for, so its reads fit in the conversation.
 const PART_FILES: usize = 12;
 const PART_BYTES: u64 = 120_000;
@@ -187,7 +189,8 @@ pub fn retry_prompt(goal: &str, index: usize, files: &[File]) -> String {
     )
 }
 
-pub fn closing_prompt(goal: &str, findings: &[String]) -> String {
+/// `changed` names files that were edited after some of the notes were written.
+pub fn closing_prompt(goal: &str, findings: &[String], changed: &[String]) -> String {
     let share = FINDINGS_BYTES / findings.len().max(1);
     let body = findings
         .iter()
@@ -201,8 +204,16 @@ pub fn closing_prompt(goal: &str, findings: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    let stale = if changed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " These files changed after earlier notes about them were written: {}. Where notes disagree about them, only the latest holds.",
+            crate::process::truncate(&changed.join(", "), 4_000)
+        )
+    };
     format!(
-        "Goal: {goal}\n\nAll parts are done. Write one consolidated report from the notes below, most serious first, merging duplicates and keeping file and line. Say plainly which points you could not confirm. Do not add findings that are not in the notes. Jani appends the measured file coverage itself, so do not estimate it.\n\n{body}"
+        "Goal: {goal}\n\nAll parts are done. Write one consolidated report from the notes below, most serious first, merging duplicates and keeping file and line. Say plainly which points you could not confirm. Do not add findings that are not in the notes. Jani appends the measured file coverage itself, so do not estimate it.{stale}\n\n{body}"
     )
 }
 
@@ -221,13 +232,16 @@ impl Coverage {
         }
     }
 
-    /// Record a read that succeeded. Only files that were asked for count.
-    pub fn saw(&mut self, path: &str) {
+    /// Record a read that succeeded. Only files that were asked for count, and
+    /// the listed name of one is returned.
+    pub fn saw(&mut self, path: &str) -> Option<String> {
         let path = path.replace('\\', "/");
         let path = path.strip_prefix("./").unwrap_or(&path);
-        if self.wanted.iter().any(|f| f.path == path) {
+        let wanted = self.wanted.iter().any(|f| f.path == path);
+        wanted.then(|| {
             self.read.insert(path.to_owned());
-        }
+            path.to_owned()
+        })
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -366,6 +380,8 @@ mod tests {
     #[test]
     fn the_closing_request_stays_bounded() {
         let long = vec!["x".repeat(100_000); 30];
-        assert!(closing_prompt("review", &long).len() < FINDINGS_BYTES + 4_000);
+        assert!(closing_prompt("review", &long, &[]).len() < FINDINGS_BYTES + 4_000);
+        let changed = vec!["src/some/file.rs".to_string(); 2_000];
+        assert!(closing_prompt("review", &long, &changed).len() < FINDINGS_BYTES + 9_000);
     }
 }

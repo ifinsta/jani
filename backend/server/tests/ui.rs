@@ -62,6 +62,20 @@ fn start_with_env(extra: &[&str], env: &[(&str, String)]) -> Ui {
     let root = support::unique_temp_dir("jani-ui");
     std::fs::create_dir_all(root.join("repo")).unwrap();
     std::fs::write(root.join("repo/README.md"), "hello\n").unwrap();
+    spawn_in(root, extra, env)
+}
+
+/// Stop the server without warning and start another over the same files.
+fn restart(mut ui: Ui, env: &[(&str, String)]) -> Ui {
+    let _ = ui.child.kill();
+    let _ = ui.child.wait();
+    // Dropping the old handle must leave the files for the new server.
+    let root = std::mem::take(&mut ui.root);
+    drop(ui);
+    spawn_in(root, &[], env)
+}
+
+fn spawn_in(root: PathBuf, extra: &[&str], env: &[(&str, String)]) -> Ui {
     let mut child = support::jani()
         .args(["ui", "--port", "0", "--repo"])
         .arg(root.join("repo"))
@@ -683,6 +697,16 @@ fn unix_socket_mode_has_no_tcp_port_and_keeps_every_check() {
 
 /// A model that replies from a script, one reply per request.
 fn scripted_provider(replies: Vec<Value>) -> String {
+    recording_provider(replies).0
+}
+
+type Requests = std::sync::Arc<std::sync::Mutex<Vec<Value>>>;
+
+/// As `scripted_provider`, keeping what was sent. `{"failWith": N}` answers with
+/// that HTTP status, and `{"hang": true}` never answers.
+fn recording_provider(replies: Vec<Value>) -> (String, Requests) {
+    let requests = Requests::default();
+    let seen = requests.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -708,6 +732,20 @@ fn scripted_provider(replies: Vec<Value>) -> String {
             }
             let mut body = vec![0u8; length];
             let _ = reader.read_exact(&mut body);
+            seen.lock()
+                .unwrap()
+                .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+            if reply["hang"] == true {
+                std::thread::sleep(Duration::from_secs(60));
+                return;
+            }
+            if let Some(status) = reply["failWith"].as_u64() {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Failed\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                );
+                continue;
+            }
             // The workspace streams, so answer as server-sent events.
             let message = &reply["choices"][0]["message"];
             let mut events = Vec::new();
@@ -740,7 +778,7 @@ fn scripted_provider(replies: Vec<Value>) -> String {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     });
-    format!("http://{address}/v1")
+    (format!("http://{address}/v1"), requests)
 }
 
 fn tool_call(argv: &[&str]) -> Value {
@@ -1785,5 +1823,255 @@ fn uninstalling_removes_the_plugin_from_the_page_and_the_disk() {
         )
         .status,
         422
+    );
+}
+
+// ---------------------------------------------------------------- interrupted work
+
+fn reads(paths: &[String]) -> Value {
+    let calls: Vec<Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            json!({"id": format!("read-{i}"), "type": "function",
+                "function": {"name": "read", "arguments": json!({"path": path}).to_string()}})
+        })
+        .collect();
+    json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": calls}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2}})
+}
+
+fn failure() -> Value {
+    // 402 is not retried, so the script stays in step.
+    json!({"failWith": 402})
+}
+
+fn last_ask(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|m| m["role"] == "user")
+        .unwrap()["content"]
+        .to_string()
+}
+
+fn wait_until_idle(ui: &Ui) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        let session = get(ui, "/api/session?after=-1").json();
+        if session["busy"] == false && session["taskId"].as_str().is_some_and(|t| !t.is_empty()) {
+            return session;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the session stayed busy");
+}
+
+fn entry<'a>(session: &'a Value, kind: &str) -> Option<&'a Value> {
+    session["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|e| e["kind"] == kind)
+}
+
+fn waiting(ui: &Ui) -> Vec<Value> {
+    get(ui, "/api/interrupted").json()["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A repository of fourteen source files: two parts of a goal.
+fn goal_files(ui: &Ui) -> Vec<String> {
+    let repo = ui.root.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let mut files = vec!["README.md".to_string()];
+    for i in 0..13 {
+        let path = format!("src/m{i:02}.py");
+        std::fs::write(repo.join(&path), format!("# module {i}\n")).unwrap();
+        files.push(path);
+    }
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo)
+        .status()
+        .unwrap()
+        .success());
+    files
+}
+
+#[test]
+fn a_stopped_goal_is_offered_after_a_restart_and_reads_only_what_is_left() {
+    let files: Vec<String> = std::iter::once("README.md".to_string())
+        .chain((0..13).map(|i| format!("src/m{i:02}.py")))
+        .collect();
+    let base = scripted_provider(vec![
+        reads(&files[..12]),
+        say("NOTE-FROM-PART-ONE"),
+        failure(),
+        failure(),
+    ]);
+    let ui = start_with_env(&[], &[("JANI_API_BASE", base)]);
+    assert_eq!(goal_files(&ui), files);
+    wait_for_session(&ui);
+    post(
+        &ui,
+        "/api/session/send",
+        json!({"text": "/goal review everything"}),
+    );
+    wait_for_entry(&ui, "The goal stopped because");
+    let session = wait_until_idle(&ui);
+    let task = session["taskId"].as_str().unwrap().to_string();
+    assert_eq!(session["goal"]["state"], "stopped");
+    assert_eq!(session["goal"]["read"], 12);
+    assert_eq!(session["goal"]["resumable"], true);
+    assert_eq!(entry(&session, "stopped").unwrap()["resume"], "goal");
+    // It is on screen already, so it is not listed as well.
+    assert!(waiting(&ui).is_empty());
+
+    // One covered file changes while Jani is away.
+    std::fs::write(ui.root.join("repo/src/m00.py"), "# edited\n").unwrap();
+    let left = ["src/m00.py", "src/m11.py", "src/m12.py"].map(String::from);
+    let (base, sent) = recording_provider(vec![
+        reads(&left),
+        say("NOTE-FROM-THE-REST"),
+        say("THE-FINAL-REPORT"),
+    ]);
+    let ui = restart(ui, &[("JANI_API_BASE", base)]);
+    wait_for_session(&ui);
+    let items = waiting(&ui);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["kind"], "goal");
+    assert_eq!(items[0]["taskId"], task.as_str());
+    assert_eq!(items[0]["read"], 12);
+    assert_eq!(items[0]["total"], 14);
+    assert!(items[0]["why"].as_str().unwrap().contains("model provider"));
+    let resume = post(&ui, "/api/goal/resume", json!({"taskId": task}));
+    assert_eq!(resume.status, 202, "{}", resume.body);
+    wait_for_entry(&ui, "THE-FINAL-REPORT");
+    let session = wait_until_idle(&ui);
+    assert_eq!(session["goal"]["state"], "done");
+    assert_eq!(session["goal"]["read"], 14);
+    assert_eq!(session["goal"]["resumable"], false);
+    let sent = sent.lock().unwrap();
+    let part = last_ask(&sent[0]);
+    assert!(
+        left.iter().all(|path| part.contains(path.as_str())),
+        "{part}"
+    );
+    assert!(!part.contains("src/m05.py"), "{part}");
+    let closing = last_ask(&sent[2]);
+    assert!(closing.contains("NOTE-FROM-PART-ONE") && closing.contains("NOTE-FROM-THE-REST"));
+    assert!(closing.contains("changed after earlier notes"));
+    assert!(waiting(&ui).is_empty());
+    // A finished goal has nothing to resume.
+    assert_eq!(
+        post(&ui, "/api/goal/resume", json!({"taskId": task})).status,
+        404
+    );
+}
+
+#[test]
+fn a_turn_cut_off_by_a_killed_process_is_offered_and_can_be_continued() {
+    let base = scripted_provider(vec![reads(&["README.md".into()]), json!({"hang": true})]);
+    let ui = start_with_env(&[], &[("JANI_API_BASE", base)]);
+    wait_for_session(&ui);
+    post(
+        &ui,
+        "/api/session/send",
+        json!({"text": "review the readme"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while get(&ui, "/api/session?after=-1").json()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["kind"] != "tool")
+    {
+        assert!(Instant::now() < deadline, "the file was never read");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Wait for the request that carries the result: it is saved by then.
+    std::thread::sleep(Duration::from_millis(300));
+    let (base, sent) = recording_provider(vec![say("CARRIED-ON")]);
+    let ui = restart(ui, &[("JANI_API_BASE", base)]);
+    wait_for_session(&ui);
+    let items = waiting(&ui);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["kind"], "turn");
+    assert_eq!(items[0]["why"], "Jani's process ended");
+    assert!(items[0]["title"].is_string(), "{items:?}");
+    let task = items[0]["taskId"].as_str().unwrap();
+    post(
+        &ui,
+        "/api/session/resume",
+        json!({"taskId": task, "prompt": "Continue from where you stopped."}),
+    );
+    wait_for_entry(&ui, "CARRIED-ON");
+    wait_until_idle(&ui);
+    let sent = sent.lock().unwrap()[0]["messages"].to_string();
+    assert!(
+        sent.contains("review the readme") && sent.contains("hello"),
+        "{sent}"
+    );
+    wait_for_entry(&ui, "had stopped because Jani's process ended");
+    assert!(waiting(&ui).is_empty());
+}
+
+#[test]
+fn a_failed_turn_can_be_continued_or_set_aside_and_a_removed_one_is_not_offered() {
+    let base = scripted_provider(vec![
+        json!({"failWith": 400}),
+        reads(&["README.md".into()]),
+        failure(),
+    ]);
+    let ui = start_with_env(&[], &[("JANI_API_BASE", base)]);
+    wait_for_session(&ui);
+    // Refused outright: nothing is kept, and nothing is offered.
+    post(&ui, "/api/session/send", json!({"text": "refused request"}));
+    wait_for_entry(&ui, "This turn was removed");
+    assert!(entry(&wait_until_idle(&ui), "stopped").is_none());
+    post(
+        &ui,
+        "/api/session/send",
+        json!({"text": "review the readme"}),
+    );
+    wait_for_entry(&ui, "The steps that completed are kept");
+    let session = wait_until_idle(&ui);
+    let task = session["taskId"].as_str().unwrap().to_string();
+    assert_eq!(entry(&session, "stopped").unwrap()["resume"], "turn");
+    let ui = restart(ui, &[]);
+    wait_for_session(&ui);
+    assert_eq!(waiting(&ui)[0]["taskId"], task.as_str());
+    assert_eq!(
+        request(
+            &ui,
+            "POST",
+            "/api/interrupted/dismiss",
+            &[("Content-Type", "application/json".into())],
+            "{}"
+        )
+        .status,
+        401
+    );
+    assert_eq!(
+        post(
+            &ui,
+            "/api/interrupted/dismiss",
+            json!({"taskId": "task_unknown"})
+        )
+        .status,
+        404
+    );
+    assert_eq!(
+        post(&ui, "/api/interrupted/dismiss", json!({"taskId": task})).status,
+        200
+    );
+    assert!(waiting(&ui).is_empty());
+    assert_eq!(
+        post(&ui, "/api/goal/resume", json!({"taskId": task})).status,
+        404
     );
 }

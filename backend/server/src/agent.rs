@@ -2477,6 +2477,10 @@ impl<'a> Agent<'a> {
         &self.session.task_id
     }
 
+    pub fn tenant(&self) -> &str {
+        &self.session.identity.tenant
+    }
+
     pub fn last_run_id(&self) -> Option<&str> {
         self.session.last_run_id.as_deref()
     }
@@ -2549,6 +2553,13 @@ impl<'a> Agent<'a> {
     }
 
     pub fn reset_conversation(&mut self) {
+        // An unfinished turn goes with the conversation it was part of.
+        self.session.unproven = None;
+        crate::interrupted::forget(
+            self.cfg,
+            &self.session.identity.tenant,
+            &self.session.task_id,
+        );
         self.session.messages.truncate(1);
         self.session.seen.forget_all();
         if let Ok(mut tasks) = TaskStore::open(&self.cfg.state_dir) {
