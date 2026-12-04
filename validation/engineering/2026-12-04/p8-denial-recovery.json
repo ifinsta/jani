@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-04",
+  "sourceCommit": "e35861fb107e492c81352954330dafa2b3c82cbf",
+  "sourceTree": "db3ea4e8f7d2fe4556fa62b80952713ab33e84dd",
+  "baseCommit": "811e57957ce65f7472feb61fb072fa7333a698db",
+  "status": "denial_recovery_integration_verified_live_model_requalification_pending",
+  "environment": {
+    "provider": "RunPod",
+    "pod": "mj4rlpax3agf4f",
+    "image": "rust:1.95-bookworm",
+    "cpu": 4,
+    "memoryGiB": 8,
+    "rateUsdPerHour": 0.12
+  },
+  "verification": {
+    "rustPassed": 1033,
+    "rustFailed": 0,
+    "rustIgnored": 1,
+    "rustTargets": 35,
+    "clippy": "passed",
+    "fmt": "passed",
+    "doccheck": "passed",
+    "claims": "passed",
+    "architecture": "passed",
+    "testSha256": "50c09a7a5d48c72b5359664d803bcf4bbc6635dd09bc6d327b83ef29b5f80bdf",
+    "clippySha256": "fcce12e8e9a3743502ec98eb1888a43a32489c10219b715f931aa40675ed5311",
+    "targeted": [
+      {
+        "name": "denied_verification_can_hand_off_to_independent_host_without_escalation",
+        "passed": true
+      },
+      {
+        "name": "denied_verification_does_not_waive_failing_host_acceptance",
+        "passed": true
+      },
+      {
+        "name": "denied_command_without_host_checks_remains_unverified",
+        "passed": true
+      },
+      {
+        "name": "essential_operator_question_after_denial_still_blocks_delivery",
+        "passed": true
+      },
+      {
+        "name": "recovery_advice_does_not_modify_authority_or_approval_results",
+        "passed": true
+      }
+    ]
+  },
+  "limitations": [
+    "The original unmodified baseline had an intermittent MCP reconciliation integration failure; both subsequent recovery-revision full regression runs passed that target.",
+    "Recovery is structured model-facing advice and aligned delivery/system/tool prompts, not a guarantee of autonomous model compliance; actual command consent, approval, execution policy, scope and sandbox enforcement are unchanged.",
+    "Scripted provider selected actions; actual broker and host acceptance effects were verified. Qwen3.6 35B was not redeployed; no new live autonomous score or formal P8 certification is claimed."
+  ]
+}
