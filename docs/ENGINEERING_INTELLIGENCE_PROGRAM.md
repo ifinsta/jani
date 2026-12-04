@@ -141,3 +141,21 @@ filesystem/TCP-port confinement was exercised with actual non-root
 runtime/browser children. Full namespace confinement was blocked by
 RunPod host policy and remains unqualified; no automatic fallback or
 production certification. Phase 4 has not begun.
+
+## Phase 4 — WebOps infrastructure integration increment
+
+See [Governed WebOps integration](ENGINEERING_WEBOPS.md). The owner-scoped
+WebOps MCP bridge adds reviewed CPU-model discovery, estimated budget
+reservations, preflight, provisioning, status/logs, inference probe,
+lifecycle control and durable uncertain-effect reconciliation. Application
+requests remain review-gated; cancellation is supported. A separate
+operator-side route launcher selects an approved authenticated chat
+gateway before a session, without cross-provider replay.
+
+The real RunPod CPU fixture deployed pinned SmolLM2, performed inference,
+stopped the process and independently verified shutdown. A separate
+gateway protocol test used actual WebOps authentication and a scripted
+upstream. This is a verified WebOps lifecycle increment, not completion
+of the full Phase 4 gate: native cloud provision/release, Docker/SSH,
+production budget/confinement, GPU lifecycle and actual release rollback
+remain outstanding.
