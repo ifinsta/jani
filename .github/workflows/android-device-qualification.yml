@@ -29,7 +29,26 @@ jobs:
           git clone https://github.com/ifinsta/ui-skill.git "$RUNNER_TEMP/ui-skill"
           git -C "$RUNNER_TEMP/ui-skill" checkout --detach bcb853aed17d3466803d5d483021abef9debe6b5
           python3 "$RUNNER_TEMP/ui-skill/skills/ui/scripts/gradient_gate.py" --root tools/fixtures/android-p5
+          sudo apt-get update
+          sudo apt-get install -y openjdk-17-jdk-headless unzip curl
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl --fail --location --retry 2 --max-time 180 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-cli.zip"
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/android-cli.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          # yes receives SIGPIPE when the license reader finishes; preserve
+          # sdkmanager's own exit status.
+          set +o pipefail
+          yes | sdkmanager --licenses
+          set -o pipefail
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
+          printf 'JAVA_HOME=%s\nANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$JAVA_HOME" "$ANDROID_HOME" "$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           "$ANDROID_HOME/emulator/emulator" -accel-check
           echo no | avdmanager create avd -n jani_visual -k 'system-images;android-35;google_apis;x86_64' -d pixel_2 --force
       - name: Boot and check Android
