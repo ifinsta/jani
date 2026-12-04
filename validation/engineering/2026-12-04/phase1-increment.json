@@ -1,0 +1,135 @@
+{
+  "phase": 1,
+  "status": "verified_increment_phase_acceptance_incomplete",
+  "sourceCommit": "e9363af0aab54a871923fd918a4baec00b15edbc",
+  "sourceTree": "757a3e90738b263e5c0f4fbc4497ffa2723fdbe0",
+  "environment": {
+    "provider": "RunPod",
+    "image": "rust:1.95-bookworm",
+    "vCPU": 8,
+    "RAMGiB": 16,
+    "rustc": "1.95.0"
+  },
+  "workspaceTests": {
+    "passed": 1015,
+    "failed": 0,
+    "ignored": 1,
+    "targets": 35,
+    "ignoredTest": "plugins::tests::sidecar_bwrap_brokers_requests_inside_the_network_boundary",
+    "logSha256": "a1d99baa97f4444ce6277b91191597402eef67976274fcc19363337518ca89c7"
+  },
+  "clippy": {
+    "exitCode": 0,
+    "logSha256": "8230320a5e6b34ea6dfe7091945d386f8afdcb811b3a8cd4fdd496df1d469aa2"
+  },
+  "formatCheck": "passed",
+  "architectureCheck": "passed",
+  "documentationCheck": {
+    "normativeDocuments": 63,
+    "coreContracts": 12
+  },
+  "claimsStrict": {
+    "unresolved": 0
+  },
+  "syntaxGrammarVariants": [
+    "Rust",
+    "Python",
+    "JavaScript/JSX",
+    "TypeScript",
+    "TSX",
+    "Go",
+    "Java",
+    "Kotlin",
+    "C",
+    "C++"
+  ],
+  "scriptedDelivery": "syntax_intelligence_reaches_agent_and_host_acceptance_verifies_repair passed",
+  "liveLsp": {
+    "rustAnalyzer": "rust-analyzer 1.95.0 (5980761 2026-04-14)",
+    "symbols": 4,
+    "definition": [
+      {
+        "path": "src/pricing.rs",
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 1
+          },
+          "start": {
+            "character": 7,
+            "line": 1
+          }
+        }
+      }
+    ],
+    "references": [
+      {
+        "path": "src/lib.rs",
+        "range": {
+          "end": {
+            "character": 58,
+            "line": 2
+          },
+          "start": {
+            "character": 50,
+            "line": 2
+          }
+        }
+      },
+      {
+        "path": "src/pricing.rs",
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 1
+          },
+          "start": {
+            "character": 7,
+            "line": 1
+          }
+        }
+      }
+    ],
+    "typeDefinition": [
+      {
+        "path": "src/pricing.rs",
+        "range": {
+          "end": {
+            "character": 16,
+            "line": 0
+          },
+          "start": {
+            "character": 11,
+            "line": 0
+          }
+        }
+      }
+    ],
+    "negativeRequests": 3,
+    "broker": {
+      "deniedBeforeApproval": true,
+      "executedAfterExactApproval": true,
+      "sandbox": "off; dedicated disposable fixture only",
+      "auditEvents": 7
+    },
+    "hostCargoTest": {
+      "baselineFailed": true,
+      "operatorScopedRepairPassed": true
+    },
+    "modelProvider": "scripted fixture; not live inference"
+  },
+  "liveLspReportSha256": "4694b08b84d10646db92bef2ed182b5417d682ec304b4329f7551ab7d4152b63",
+  "limitations": [
+    "One-shot Rust LSP only; no persistent multi-language language-server manager",
+    "Indexed candidates and impact are not compiler-resolved or complete",
+    "Full compiler dependency graph and semantic retrieval remain open",
+    "No live model provider configured for autonomous unfamiliar repository qualification",
+    "Unconfined command broker smoke test limited to a disposable trusted fixture; Bubblewrap isolation, macOS and Windows not qualified",
+    "Helper requires operator installation and exact command authorization; not included in default release bundle",
+    "Phases 2-8 not implemented as part of this increment"
+  ],
+  "notes": [
+    "Initial module-only LSP reference query returned no references; crate-root priming fixed the observed fixture failure and the final smoke passed.",
+    "Final Rust test and lint runs preceded only documentation additions and the repeatable Python qualification script; that script and docs were checked separately."
+  ]
+}
