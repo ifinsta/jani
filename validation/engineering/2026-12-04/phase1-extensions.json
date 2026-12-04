@@ -1,0 +1,114 @@
+{
+  "phase": "1",
+  "increment": "persistent-lsp-compiler-graph-semantic-retrieval",
+  "date": "2026-12-04",
+  "implementationCommit": "8cdfb035dcd7c0215d45165d5dd518051fb75ff1",
+  "implementationTree": "960006705f94dfb0e317072d7c087d35dac645ca",
+  "environment": {
+    "provider": "RunPod",
+    "image": "rust:1.95-bookworm",
+    "cpu": 8,
+    "memoryGiB": 16
+  },
+  "regression": {
+    "passed": 1019,
+    "failed": 0,
+    "ignored": 1,
+    "targets": 35,
+    "testExit": 0,
+    "clippyExit": 0,
+    "ignoredReason": "Bubblewrap backend unavailable",
+    "testLogSha256": "dc1d5322218aa4a02f3ce9d8c305b557adb8e1415a5d730867369c67048e1666",
+    "clippyLogSha256": "53ab035754cf90eb14cf097ce91f806678af137444d1a41cb087b7c64ab60b9c",
+    "format": "passed",
+    "documentation": "passed",
+    "claims": "passed",
+    "architecture": "passed"
+  },
+  "qualification": {
+    "extensions-smoke": {
+      "graphs": {
+        "rust": {
+          "indexer": "rust-analyzer",
+          "edges": 1,
+          "staleRefused": true
+        },
+        "typescript": {
+          "indexer": "scip-typescript",
+          "edges": 1,
+          "staleRefused": true
+        },
+        "python": {
+          "indexer": "scip-python",
+          "edges": 1,
+          "staleRefused": true
+        }
+      },
+      "batchServerStarts": 3,
+      "denseDimensions": 384,
+      "denseTop": {
+        "bestChunk": 0,
+        "chunks": 1,
+        "cosineSimilarity": 0.3680715995914222,
+        "path": "auth.py",
+        "sha256": "646cc44629224848d1e41c35e7cb347e2d6e873403e3d896f736e03bd725d7b8",
+        "sourceTruncated": false
+      }
+    },
+    "mcp-live": {
+      "calls": 8,
+      "serverStarts": 2,
+      "reusedTypeScript": true,
+      "reusedPython": true,
+      "traversalRefused": true,
+      "provider": "scripted loopback; actual Jani MCP broker and language servers"
+    },
+    "rust-persistent": {
+      "rustSessionReused": true,
+      "editObserved": true,
+      "resetClosed": true,
+      "references": 3
+    },
+    "graph-sem-live": {
+      "rustGraphEdges": 4,
+      "rustGraphTransitiveDependents": [
+        "src/lib.rs",
+        "src/order.rs"
+      ],
+      "graphSnapshotStaleRefused": true,
+      "graphPageMatchesCount": true,
+      "corpusTop": "auth.py",
+      "denseTop": {
+        "bestChunk": 0,
+        "chunks": 1,
+        "cosineSimilarity": 0.39759962319727427,
+        "path": "auth.py",
+        "sha256": "c9d545a82d98ed1307f2399486cc47124ba261a53e648c85d1bdaa283bbff948",
+        "sourceTruncated": false
+      },
+      "denseStaleExcluded": true
+    },
+    "read-contract": {
+      "graphContractFiltered": true,
+      "graphDeniedTarget": true,
+      "denseContractFiltered": true,
+      "denseDeniedQueryArtifact": true,
+      "semanticContractFiltered": true
+    }
+  },
+  "denseModel": {
+    "name": "sentence-transformers/all-MiniLM-L6-v2",
+    "dimensions": 384,
+    "modelSha256": "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452",
+    "tokenizerSha256": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+  },
+  "limitations": [
+    "MCP broker exercised with scripted loopback provider; live model autonomous unfamiliar-repository acceptance not qualified.",
+    "Persistent servers require operator-installed executables and trusted workspace; local MCP does not provide per-file process confinement.",
+    "SCIP graph coverage limited to indexed language/configuration and source snapshots; offline Rust sysroot metadata was incomplete.",
+    "Dense embeddings require separately provisioned model weights; fixture ranking is not a general accuracy benchmark.",
+    "Production sandbox and additional operating systems and language servers remain unqualified.",
+    "Phase 2 not started."
+  ],
+  "repeatableScript": "tools/verify_engineering_p1_extensions.py"
+}
