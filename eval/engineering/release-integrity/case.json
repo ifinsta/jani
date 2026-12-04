@@ -1,0 +1,18 @@
+{
+  "prompt": "Repair the release eligibility check. Only accept a dict with ci equal to 'success', exact expected lowercase 40-hex commit, and lowercase 64-hex SHA256 matching actual payload bytes. Invalid or missing manifest fields must return False, not throw. Modify only release.py.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "release.py"
+  ],
+  "repairRounds": 1,
+  "tags": [
+    "release",
+    "integrity",
+    "security"
+  ]
+}

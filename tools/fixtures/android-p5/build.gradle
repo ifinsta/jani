@@ -1,0 +1,4 @@
+// Native SDK-only fixture; no Maven or third-party plugin dependency.
+task assembleDebug(type: Exec) {
+    commandLine '/usr/bin/python3', 'build.py'
+}

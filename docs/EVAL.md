@@ -9,6 +9,7 @@ source:
   - backend/server/src/eval.rs
   - eval/starter/suite.json
   - eval/stress/suite.json
+  - eval/engineering/suite.json
 tests:
   - backend/server/tests/eval.rs
 ---
@@ -34,7 +35,7 @@ jani eval compare results/a/results.json results/b/results.json
 ```
 
 - **Visible checks** (`accept`) are what the agent is told and can run. They also drive the repair loop of [DELIVERY.md](DELIVERY.md).
-- **Hidden checks** (`hidden`) it never sees. A run is **solved** only if they pass on the delivered branch, run by the harness afterwards. Special-casing the visible test fails here (`passed_visible_failed_hidden`); there is a test for exactly that.
+- **Hidden checks** (`hidden`) it never sees. A run is **solved** only if every declared visible and hidden check passes, with no delivery error. Hidden checks run on the delivered branch after delivery. Special-casing the visible test fails here (`passed_visible_failed_hidden`); there is a test for exactly that.
 - **`writePaths`** are what the agent may edit. Keep the tests out of it.
 
 ## `validate`: no model, no trust
@@ -43,7 +44,7 @@ Proves each case is a fair question: the visible checks fail before any work, th
 
 ## `run`
 
-Each run gets a fresh repository and state directory under `--out`, then goes through the full delivery loop. Per run it records: outcome, solved, whether tests were touched, rounds used, tokens in and out, tool calls, denials, commands refused for lack of an operator, seconds, and a link to the delivery report. `results.json` holds all of it; `report.md` summarises.
+Each run gets a fresh repository and state directory under `--out`, then goes through the full delivery loop. Per run it records: outcome, solved, whether tests were touched, rounds used, tokens in and out, tool calls, denials, commands refused for lack of an operator, seconds, and a link to the delivery report. `results.json` holds all of it; `report.md` summarises. Immutable per-case progress receipts are written as cases finish. Reusing an interrupted output directory is refused; inspect the receipts before starting a new evaluation.
 
 Metrics:
 
@@ -79,4 +80,4 @@ jani eval run eval/stress --repeat 3 --out results/stress \
 
 ## What this has and has not shown
 
-The harness is verified with scripted models only: one that applies the reference (scores 100%), one that claims success and changes nothing (0%), one that overfits the visible test (visible passes, hidden fails, not solved), and repeats with mixed results. **No result from a real model is recorded here.** The completion rate of any real model on this suite has not been measured; run it to find out.
+The harness is verified with scripted models only: one that applies the reference (scores 100%), one that claims success and changes nothing (0%), one that overfits the visible test (visible passes, hidden fails, not solved), and repeats with mixed results. The starter and stress tests are not a general model benchmark. The separate engineering suite has a recorded live Qwen3 8B baseline (0/3), with the exact conditions and limitations in [P5–P8 engineering increments](ENGINEERING_P5_P8.md).

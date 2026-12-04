@@ -1,0 +1,18 @@
+{
+  "prompt": "Repair the service health contract. /health returns HTTP 200 and JSON ready:true only when ready is exactly true and maintenance is not exactly true; otherwise HTTP 503 and ready:false. Unknown routes remain 404. Inspect the actual service and tests. Modify only health.py.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "health.py"
+  ],
+  "repairRounds": 1,
+  "tags": [
+    "runtime",
+    "http",
+    "cross-file"
+  ]
+}

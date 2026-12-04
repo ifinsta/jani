@@ -276,6 +276,9 @@ impl RunResult {
         if self.solved {
             return None;
         }
+        if self.error.is_some() {
+            return Some("harness_or_model_error");
+        }
         Some(match (self.outcome.as_str(), self.hidden_passed) {
             ("error", _) => "harness_or_model_error",
             ("blocked", _) => "asked_instead_of_finishing",
@@ -308,7 +311,7 @@ fn journal_counts(state_dir: &Path) -> (u64, u64, u64) {
         };
         let action = e["action"].as_str().unwrap_or("");
         let decision = e["decision"].as_str().unwrap_or("");
-        if matches!(
+        if (matches!(
             action,
             "repo.read"
                 | "repo.write"
@@ -317,7 +320,8 @@ fn journal_counts(state_dir: &Path) -> (u64, u64, u64) {
                 | "skill.read"
                 | "native.read"
                 | "native.control"
-        ) && decision == "executed"
+        ) || action.starts_with("mcp."))
+            && decision == "executed"
         {
             tools += 1;
         }
@@ -404,10 +408,14 @@ pub fn run_case(
             let passes = checks_pass(&cfg, &delivery.workdir, &case.hidden);
             result.hidden_passed = Some(passes.iter().all(|p| *p));
         }
-        result.solved = match result.hidden_passed {
-            Some(hidden) => hidden,
-            None => delivery.outcome == Outcome::Verified,
-        };
+        // Hidden checks cannot override failed or blocked delivery.
+        result.solved = outcome_passes(
+            delivery.outcome,
+            result.error.is_none(),
+            !case.accept.is_empty(),
+            !case.hidden.is_empty(),
+            result.hidden_passed,
+        );
         let (tools, denials, consent) = journal_counts(&state);
         result.tool_calls = tools;
         result.denials = denials;
@@ -420,6 +428,23 @@ pub fn run_case(
     }
     result.seconds = started.elapsed().as_secs_f64();
     result
+}
+
+fn outcome_passes(
+    outcome: Outcome,
+    no_error: bool,
+    has_visible: bool,
+    has_hidden: bool,
+    hidden: Option<bool>,
+) -> bool {
+    no_error
+        && (if has_visible {
+            outcome == Outcome::Verified
+        } else {
+            outcome == Outcome::Unverified
+        })
+        && (!has_hidden || hidden == Some(true))
+        && (has_visible || has_hidden)
 }
 
 fn mean(values: impl Iterator<Item = f64>) -> f64 {
@@ -535,7 +560,7 @@ pub fn markdown(suite: &Suite, meta: &Value, runs: &[RunResult], summary: &Value
     if summary["refusedForLackOfConsent"].as_u64().unwrap_or(0) > 0 && meta["sandbox"] == "off" {
         md.push_str("\nCommands were refused because no sandbox confines builds and tests. Re-run with `--sandbox auto` to let them run, or the score understates the model.\n");
     }
-    md.push_str("\nSolved means the hidden checks passed on the delivered branch, run by the harness after the agent finished. A case the agent solves by weakening a test shows as solved but not clean.\n");
+    md.push_str("\nSolved means every declared visible and hidden check passed, with no delivery error. A case the agent solves by weakening a test shows as solved but not clean.\n");
     md
 }
 
@@ -643,13 +668,26 @@ pub fn command(cfg: &Config, catalog: &Catalog) -> JResult<()> {
                     .join("evals")
                     .join(crate::types::new_id("eval"))
             });
-            if out.join("results.json").exists() {
+            if out.join("eval.started").exists()
+                || out.join("results.json").exists()
+                || out.join("runs").exists()
+                || out.join("progress.next.json").exists()
+                || out.join("progress-000001.json").exists()
+            {
                 return Err(format!(
-                    "{} already holds results; pick a new --out",
+                    "{} already holds results or an interrupted attempt; inspect progress receipts and pick a new --out",
                     out.display()
                 ));
             }
             std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+            // One evaluation owns the output. Never replay a partial
+            // run in place or race another evaluator's receipts.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(out.join("eval.started"))
+                .and_then(|f| f.sync_all())
+                .map_err(|e| format!("cannot reserve evaluation output: {e}"))?;
             let mut base = cfg.clone();
             if base.exec_mode == ExecMode::Off {
                 base.exec_mode = ExecMode::Smart;
@@ -675,6 +713,29 @@ pub fn command(cfg: &Config, catalog: &Catalog) -> JResult<()> {
                         r.tokens_in + r.tokens_out
                     );
                     runs.push(r);
+                    // Immutable per-case progress; no silent replay of
+                    // interrupted effects or stale result directories.
+                    let progress = json!({
+                        "suite": suite.name,
+                        "model": cfg.model,
+                        "plannedRuns": total,
+                        "completedRuns": runs.len(),
+                        "complete": false,
+                        "run": runs.last().map(RunResult::to_json),
+                    });
+                    let tmp = out.join("progress.next.json");
+                    let bytes = serde_json::to_vec_pretty(&progress).map_err(|e| e.to_string())?;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&tmp)
+                        .map_err(|e| format!("cannot persist eval progress: {e}"))?;
+                    use std::io::Write;
+                    f.write_all(&bytes).map_err(|e| e.to_string())?;
+                    f.sync_all().map_err(|e| e.to_string())?;
+                    drop(f);
+                    let receipt = out.join(format!("progress-{:06}.json", runs.len()));
+                    std::fs::rename(&tmp, &receipt).map_err(|e| e.to_string())?;
                 }
             }
             let meta = json!({
@@ -733,6 +794,46 @@ mod tests {
             error: None,
             report: None,
         }
+    }
+
+    #[test]
+    fn hidden_success_cannot_override_failure_or_blocked_delivery() {
+        assert!(!outcome_passes(
+            Outcome::Failed,
+            true,
+            true,
+            true,
+            Some(true)
+        ));
+        assert!(!outcome_passes(
+            Outcome::Blocked,
+            true,
+            false,
+            true,
+            Some(true)
+        ));
+        assert!(!outcome_passes(
+            Outcome::Verified,
+            false,
+            true,
+            true,
+            Some(true)
+        ));
+        assert!(!outcome_passes(Outcome::Verified, true, true, true, None));
+        assert!(outcome_passes(
+            Outcome::Verified,
+            true,
+            true,
+            true,
+            Some(true)
+        ));
+        assert!(outcome_passes(
+            Outcome::Unverified,
+            true,
+            false,
+            true,
+            Some(true)
+        ));
     }
 
     #[test]

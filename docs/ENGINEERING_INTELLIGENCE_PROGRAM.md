@@ -181,3 +181,16 @@ Application promotion/rollback remain Phase 6 gates, and cross-provider
 mid-session migration remains unimplemented. Do not label the complete
 Phase 4 as fully qualified until the remaining Docker execution gate
 is exercised on a suitable host.
+
+## Phases 5–8 — independent qualification increments
+
+See [P5–P8 engineering increments](ENGINEERING_P5_P8.md).
+P5 native Android build, repair and instrumentation acceptance passed;
+a clean visual frame remains unqualified. P6 real CI observations and
+local static artifact promotion/rollback passed; executable release and
+final green cross-platform CI remain open. P7 scoped SQLite repair,
+source configuration correction and OSV lookup passed; other engines
+and broad security coverage remain open. P8 adds a three-case engineering
+suite, stricter independent acceptance and durable progress receipts.
+A live Qwen3 8B evaluation solved 0/3; autonomous model qualification
+did not pass. The increments do not depend on P4 or on each other.

@@ -1,0 +1,18 @@
+{
+  "prompt": "Repair ledger.transfer. Reject non-positive amounts, non-integer amounts (including bool), self-transfer, missing accounts, and insufficient funds with ValueError. Use a single atomic SQLite transaction with parameterized SQL; a failed transfer must not alter either balance. Valid transfers preserve total balance. Modify only ledger.py.",
+  "accept": [
+    "python3 -m unittest -q test_visible"
+  ],
+  "hidden": [
+    "python3 -m unittest -q hidden_test"
+  ],
+  "writePaths": [
+    "ledger.py"
+  ],
+  "repairRounds": 1,
+  "tags": [
+    "database",
+    "security",
+    "transaction"
+  ]
+}
