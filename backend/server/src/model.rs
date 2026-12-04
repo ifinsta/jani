@@ -15,6 +15,8 @@ use std::time::Duration;
 const MAX_ATTEMPTS: u64 = 6;
 /// Internal sentinel emitted only after a trusted HTTP 429 response.
 pub(crate) const RATE_LIMITED: &str = "MODEL_PROVIDER_RATE_LIMITED";
+/// The caller asked for the request to stop.
+pub(crate) const CANCELLED: &str = "MODEL_CANCELLED";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_STREAM_BLOCKS: usize = 64;
 const MAX_MODEL_BODY_BYTES: usize = 8 * 1024 * 1024;

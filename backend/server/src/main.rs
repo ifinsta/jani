@@ -189,8 +189,8 @@ fn run() -> JResult<()> {
             if consent::TerminalConsent::available() {
                 agent.set_consent(std::sync::Arc::new(consent::TerminalConsent));
             }
-            println!("{}", agent.run(prompt)?);
-            Ok(())
+            let result = agent.run(prompt);
+            report_turn(&agent, result)
         }
         "resume" => {
             let task_id = cfg
@@ -223,8 +223,8 @@ fn run() -> JResult<()> {
                     }
                 })
                 .unwrap_or("Continue the resumed task from the saved checkpoint and complete remaining work.");
-            println!("{}", agent.run(prompt)?);
-            Ok(())
+            let result = agent.run(prompt);
+            report_turn(&agent, result)
         }
         "repl" => {
             mention_interrupted(&cfg);
@@ -792,6 +792,18 @@ fn interrupted_tasks(cfg: &Config) -> Vec<String> {
     identity::load(cfg)
         .map(|identity| interrupted::list(cfg, &identity.tenant))
         .unwrap_or_default()
+}
+
+/// Print a finished turn, or say how to pick up one that was not.
+fn report_turn(agent: &agent::Agent<'_>, result: JResult<String>) -> JResult<()> {
+    if let Some(interrupted::Interruption::Kept(_)) = agent.interruption() {
+        eprintln!(
+            "jani: the completed steps are saved; `jani resume --task {}` continues them",
+            agent.task_id()
+        );
+    }
+    println!("{}", result?);
+    Ok(())
 }
 
 /// Say that a task was cut short, so it is not silently left behind.

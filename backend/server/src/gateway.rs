@@ -112,7 +112,37 @@ struct Route {
     fallback_price: Option<(f64, f64)>,
 }
 
+/// Where a model request that failed went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFault {
+    /// The provider was unreachable, busy or failed.
+    Provider,
+    /// The provider refused the request itself, so sending it again would too.
+    Rejected,
+    Budget,
+    /// A security, data or authority rule refused the request or the reply.
+    Blocked,
+}
+
+/// A status that says the request, not the provider, is at fault.
+fn classify(error: &str) -> Option<ModelFault> {
+    if error == crate::model::CANCELLED {
+        return None;
+    }
+    let rejected = ["model HTTP 400 ", "model HTTP 413 ", "model HTTP 422 "]
+        .iter()
+        .any(|status| error.starts_with(status));
+    Some(if rejected {
+        ModelFault::Rejected
+    } else {
+        ModelFault::Provider
+    })
+}
+
 pub struct ModelGateway<'a> {
+    /// Whether any request has left, and where the latest one failed.
+    sent: std::sync::atomic::AtomicBool,
+    fault: std::sync::Mutex<Option<ModelFault>>,
     routes: Vec<Route>,
     managed: bool,
     governance: &'a Governance,
@@ -218,6 +248,8 @@ impl<'a> ModelGateway<'a> {
             routes.push(route);
         }
         Ok(Self {
+            sent: Default::default(),
+            fault: Default::default(),
             routes,
             managed,
             governance,
@@ -227,20 +259,47 @@ impl<'a> ModelGateway<'a> {
         })
     }
 
+    /// Whether any request of this gateway reached a provider.
+    pub fn sent(&self) -> bool {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    /// Where the latest request failed, if it did and was not cancelled.
+    pub fn fault(&self) -> Option<ModelFault> {
+        self.fault.lock().ok().and_then(|fault| *fault)
+    }
+
+    fn set_fault(&self, to: Option<ModelFault>) {
+        if let Ok(mut fault) = self.fault.lock() {
+            *fault = to;
+        }
+    }
+
+    fn blame<T>(&self, on: ModelFault, result: JResult<T>) -> JResult<T> {
+        if result.is_err() {
+            self.set_fault(Some(on));
+        }
+        result
+    }
+
+    fn current(&self) -> JResult<()> {
+        self.blame(
+            ModelFault::Blocked,
+            self.authority.require_current().map_err(|e| e.to_string()),
+        )
+    }
+
     async fn finish_reply(&self, reply: ModelReply, budget: &mut BudgetLedger) -> JResult<Value> {
         let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
         self.prompt_tokens.store(input, Ordering::SeqCst);
-        *budget = crate::async_store::run_blocking(
+        let spent = crate::async_store::run_blocking(
             budget.worker_job(move |ledger| ledger.record_usage(input, output)),
         )
-        .await?;
-        self.authority
-            .require_current()
-            .map_err(|e| e.to_string())?;
-        let message = self.accept(reply.message, reply.stop)?;
-        self.authority
-            .require_current()
-            .map_err(|e| e.to_string())?;
+        .await;
+        *budget = self.blame(ModelFault::Budget, spent)?;
+        self.current()?;
+        let message = self.blame(ModelFault::Blocked, self.accept(reply.message, reply.stop))?;
+        self.current()?;
         Ok(message)
     }
 
@@ -336,37 +395,45 @@ impl<'a> ModelGateway<'a> {
         budget: &mut BudgetLedger,
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
+        self.set_fault(None);
         if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
-            return Err("MODEL_CANCELLED".into());
+            return Err(crate::model::CANCELLED.into());
         }
-        let (redacted, envelopes) = self.governance.prepare_model_request(messages)?;
+        let (redacted, envelopes) = self.blame(
+            ModelFault::Blocked,
+            self.governance.prepare_model_request(messages),
+        )?;
         let redacted = crate::images::expand(messages, redacted, self.images.as_deref());
         for route in &self.routes {
-            self.governance
-                .authorize_model_egress(&envelopes, &route.sink)?;
-            if self.managed && route.provider.cooling()? {
+            self.blame(
+                ModelFault::Blocked,
+                self.governance
+                    .authorize_model_egress(&envelopes, &route.sink),
+            )?;
+            if self.managed && self.blame(ModelFault::Provider, route.provider.cooling())? {
                 continue;
             }
-            let _permit = route.provider.admit(cancelled, self.authority).await?;
+            let admitted = route.provider.admit(cancelled, self.authority).await;
+            let _permit = self.blame(ModelFault::Provider, admitted)?;
             // A different request may have received a rate limit while we waited.
-            if self.managed && route.provider.cooling()? {
+            if self.managed && self.blame(ModelFault::Provider, route.provider.cooling())? {
                 continue;
             }
             let price = route.fallback_price;
-            *budget = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
+            let affordable = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
                 ledger.refresh_model_budget()?;
                 if let Some((input, output)) = price {
                     ledger.check_provider_price(input, output)?;
                 }
                 Ok(())
             }))
-            .await?;
-            self.authority
-                .require_current()
-                .map_err(|e| e.to_string())?;
+            .await;
+            *budget = self.blame(ModelFault::Budget, affordable)?;
+            self.current()?;
             if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
-                return Err("MODEL_CANCELLED".into());
+                return Err(crate::model::CANCELLED.into());
             }
+            self.sent.store(true, Ordering::SeqCst);
             let started = Instant::now();
             let outcome = route
                 .model
@@ -376,9 +443,13 @@ impl<'a> ModelGateway<'a> {
             match outcome {
                 Ok(reply) => return self.finish_reply(reply, budget).await,
                 Err(error) if self.managed && error == crate::model::RATE_LIMITED => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.set_fault(classify(&error));
+                    return Err(error);
+                }
             }
         }
+        self.set_fault(Some(ModelFault::Provider));
         Err("all configured provider routes are rate-limited or cooling down".into())
     }
 
@@ -393,36 +464,44 @@ impl<'a> ModelGateway<'a> {
         on_delta: &mut (dyn FnMut(ModelDelta) -> JResult<()> + Send),
         cancelled: Option<&AtomicBool>,
     ) -> JResult<Value> {
+        self.set_fault(None);
         if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
-            return Err("MODEL_CANCELLED".into());
+            return Err(crate::model::CANCELLED.into());
         }
-        let (redacted, envelopes) = self.governance.prepare_model_request(messages)?;
+        let (redacted, envelopes) = self.blame(
+            ModelFault::Blocked,
+            self.governance.prepare_model_request(messages),
+        )?;
         let redacted = crate::images::expand(messages, redacted, self.images.as_deref());
         for route in &self.routes {
-            self.governance
-                .authorize_model_egress(&envelopes, &route.sink)?;
-            if self.managed && route.provider.cooling()? {
+            self.blame(
+                ModelFault::Blocked,
+                self.governance
+                    .authorize_model_egress(&envelopes, &route.sink),
+            )?;
+            if self.managed && self.blame(ModelFault::Provider, route.provider.cooling())? {
                 continue;
             }
-            let _permit = route.provider.admit(cancelled, self.authority).await?;
-            if self.managed && route.provider.cooling()? {
+            let admitted = route.provider.admit(cancelled, self.authority).await;
+            let _permit = self.blame(ModelFault::Provider, admitted)?;
+            if self.managed && self.blame(ModelFault::Provider, route.provider.cooling())? {
                 continue;
             }
             let price = route.fallback_price;
-            *budget = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
+            let affordable = crate::async_store::run_blocking(budget.worker_job(move |ledger| {
                 ledger.refresh_model_budget()?;
                 if let Some((input, output)) = price {
                     ledger.check_provider_price(input, output)?;
                 }
                 Ok(())
             }))
-            .await?;
-            self.authority
-                .require_current()
-                .map_err(|e| e.to_string())?;
+            .await;
+            *budget = self.blame(ModelFault::Budget, affordable)?;
+            self.current()?;
             if cancelled.is_some_and(|token| token.load(Ordering::SeqCst)) {
-                return Err("MODEL_CANCELLED".into());
+                return Err(crate::model::CANCELLED.into());
             }
+            self.sent.store(true, Ordering::SeqCst);
             let started = Instant::now();
             let mut text = Preview::default();
             let mut reasoning = Preview::default();
@@ -432,6 +511,8 @@ impl<'a> ModelGateway<'a> {
                 }
                 Ok(())
             };
+            // A refusal of the preview comes back through the same error.
+            let mut refused = false;
             let outcome = route
                 .model
                 .complete_streaming_async(
@@ -442,29 +523,36 @@ impl<'a> ModelGateway<'a> {
                         if self.authority.require_current().is_err() {
                             return Ok(());
                         }
-                        match delta {
-                            ModelDelta::Text(chunk) => {
-                                text.push(&chunk);
-                                if let Some(released) = text.release(
-                                    |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
-                                    false,
-                                )? {
-                                    publish(ModelDelta::Text(released))?;
+                        let shown = (|| -> JResult<()> {
+                            match delta {
+                                ModelDelta::Text(chunk) => {
+                                    text.push(&chunk);
+                                    if let Some(released) = text.release(
+                                        |raw| {
+                                            self.governance.inspect_model_output(raw, PREVIEW_TEXT)
+                                        },
+                                        false,
+                                    )? {
+                                        publish(ModelDelta::Text(released))?;
+                                    }
+                                }
+                                ModelDelta::Reasoning(chunk) => {
+                                    reasoning.push(&chunk);
+                                    if let Some(released) = reasoning.release(
+                                        |raw| {
+                                            self.governance
+                                                .inspect_model_output(raw, PREVIEW_REASONING)
+                                        },
+                                        false,
+                                    )? {
+                                        publish(ModelDelta::Reasoning(released))?;
+                                    }
                                 }
                             }
-                            ModelDelta::Reasoning(chunk) => {
-                                reasoning.push(&chunk);
-                                if let Some(released) = reasoning.release(
-                                    |raw| {
-                                        self.governance.inspect_model_output(raw, PREVIEW_REASONING)
-                                    },
-                                    false,
-                                )? {
-                                    publish(ModelDelta::Reasoning(released))?;
-                                }
-                            }
-                        }
-                        Ok(())
+                            Ok(())
+                        })();
+                        refused |= shown.is_err();
+                        shown
                     },
                     cancelled,
                 )
@@ -473,35 +561,43 @@ impl<'a> ModelGateway<'a> {
             let reply = match outcome {
                 Ok(reply) => reply,
                 Err(error) if self.managed && error == crate::model::RATE_LIMITED => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.set_fault(if refused {
+                        Some(ModelFault::Blocked)
+                    } else {
+                        classify(&error)
+                    });
+                    return Err(error);
+                }
             };
             let (input, output) = (reply.prompt_tokens, reply.completion_tokens);
             self.prompt_tokens.store(input, Ordering::SeqCst);
-            *budget = crate::async_store::run_blocking(
+            let spent = crate::async_store::run_blocking(
                 budget.worker_job(move |ledger| ledger.record_usage(input, output)),
             )
-            .await?;
-            self.authority
-                .require_current()
-                .map_err(|e| e.to_string())?;
-            if let Some(released) = text.release(
+            .await;
+            *budget = self.blame(ModelFault::Budget, spent)?;
+            self.current()?;
+            let released = text.release(
                 |raw| self.governance.inspect_model_output(raw, PREVIEW_TEXT),
                 true,
-            )? {
+            );
+            if let Some(released) = self.blame(ModelFault::Blocked, released)? {
                 publish(ModelDelta::Text(released))?;
             }
-            if let Some(released) = reasoning.release(
+            let released = reasoning.release(
                 |raw| self.governance.inspect_model_output(raw, PREVIEW_REASONING),
                 true,
-            )? {
+            );
+            if let Some(released) = self.blame(ModelFault::Blocked, released)? {
                 publish(ModelDelta::Reasoning(released))?;
             }
-            let message = self.accept(reply.message, reply.stop)?;
-            self.authority
-                .require_current()
-                .map_err(|e| e.to_string())?;
+            let message =
+                self.blame(ModelFault::Blocked, self.accept(reply.message, reply.stop))?;
+            self.current()?;
             return Ok(message);
         }
+        self.set_fault(Some(ModelFault::Provider));
         Err("all configured provider routes are rate-limited or cooling down".into())
     }
 }

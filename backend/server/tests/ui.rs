@@ -1122,8 +1122,12 @@ fn async_session_cancels_stalled_provider_and_accepts_next_turn() {
         release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         drop(first);
         let (mut second, request) = accept_request();
-        assert!(!request["messages"].to_string().contains("cancel-me"));
-        assert!(request["messages"].to_string().contains("next-turn"));
+        // The stopped request is still there, with the reason, before the new one.
+        let sent = request["messages"].to_string();
+        assert!(sent.contains("cancel-me"), "{sent}");
+        assert!(sent.contains("stopped before it finished because it was stopped"));
+        assert!(!sent.contains("not-admitted"));
+        assert!(sent.contains("next-turn"));
         let body = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"fresh-answer\"}}]}\n\n",
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n",

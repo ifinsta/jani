@@ -92,6 +92,11 @@ pub mod provider {
         })
     }
 
+    /// A reply that is only an HTTP error status.
+    pub fn fail(status: u16) -> Value {
+        json!({ "failWith": status })
+    }
+
     /// Serves `replies` in order. Past the end it answers every request with a plain
     /// "(no more script)" so a test that over-asks fails on its own assertions.
     pub fn start(replies: Vec<Value>) -> Scripted {
@@ -125,10 +130,13 @@ pub mod provider {
                     .get(next)
                     .cloned()
                     .unwrap_or_else(|| say("(no more script)"));
+                let status = reply["failWith"]
+                    .as_u64()
+                    .map_or_else(|| "200 OK".to_string(), |code| format!("{code} Failed"));
                 let text = reply.to_string();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     text.len(),
                     text
                 );

@@ -57,7 +57,6 @@ const STARTER_TASKS: [(&str, &str); 4] = [
 const MAX_DRAFT_BYTES: usize = 64 * 1024;
 const MAX_COMPOSER_LINES: usize = 6;
 
-const FAILED_TURN_NOTE: &str = "Conversation context was restored to the last successful turn. Prior file or external tool effects may remain; inspect the audit journal and worktree before retrying.";
 const MAX_COLLAPSED_TOOLS: usize = 3;
 
 const WHEEL_STEP: i32 = 3;
@@ -428,7 +427,9 @@ fn run_turn(
         }
         Err(error) => {
             state.push(Entry::new(Kind::Error, format!("jani: {error}")));
-            state.push(Entry::new(Kind::Note, FAILED_TURN_NOTE));
+            if let Some(interruption) = agent.interruption() {
+                state.push(Entry::new(Kind::Note, interruption.notice()));
+            }
         }
     }
     Ok(())
@@ -4074,9 +4075,19 @@ mod tests {
 
     #[test]
     fn failure_notice_does_not_claim_filesystem_or_external_rollback() {
-        assert!(FAILED_TURN_NOTE.contains("Conversation context"));
-        assert!(FAILED_TURN_NOTE.contains("effects may remain"));
-        assert!(FAILED_TURN_NOTE.contains("audit journal"));
+        use crate::interrupted::{Cause, Interruption};
+        for outcome in [
+            Interruption::Kept(Cause::Stopped),
+            Interruption::Removed { earlier: false },
+            Interruption::Removed { earlier: true },
+        ] {
+            let notice = outcome.notice();
+            assert!(notice.contains("effects"), "{notice}");
+            assert!(notice.contains("remain"), "{notice}");
+        }
+        assert!(Interruption::Removed { earlier: false }
+            .notice()
+            .contains("audit journal"));
     }
 
     #[test]

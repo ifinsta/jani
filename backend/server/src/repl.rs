@@ -232,11 +232,9 @@ fn run_loop<R: BufRead, O: Write, E: Write>(
             }
             Err(error) => {
                 writeln!(err, "jani: {error}").map_err(io_error)?;
-                writeln!(
-                    err,
-                    "note: model context was restored to the last successful turn; earlier file or external tool effects may remain. Inspect audit/worktree before retrying."
-                )
-                .map_err(io_error)?;
+                if let Some(outcome) = agent.interruption() {
+                    writeln!(err, "note: {}", outcome.notice()).map_err(io_error)?;
+                }
             }
         }
         report_pending_approvals(agent, err)?;
