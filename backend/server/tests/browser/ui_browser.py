@@ -256,6 +256,42 @@ try:
                 p.wait_for_timeout(9500)
                 kept = p.evaluate('({home:!!document.querySelector(".home").__mark,mut:window.__mut,text:document.querySelector("#askIn").value})')
                 check('Today does not refresh or rebuild itself while idle, and keeps what was typed', kept['home'] and kept['mut'] == 0 and kept['text'] == 'half-typed thought', str(kept))
+                # While Jani works the dot on the tab eases in and out, unless the person or their system asks for stillness.
+                def slow(ask, answer, seconds, before=()):
+                    urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:18941/__script', method='POST', data=json.dumps({'turns': [[*before, {'final': answer, 'delay': seconds}]]}).encode()))
+                    p.evaluate('location.hash="#work"'); p.wait_for_timeout(300)
+                    p.fill('#tIn', ask); p.press('#tIn', 'Enter')
+                def icon(name):
+                    return p.evaluate('n=>document.querySelector(\'link[rel="icon"]\').getAttribute(n)', name)
+                def until(name, value):
+                    for _ in range(150):
+                        if icon(name) == value: return True
+                        p.wait_for_timeout(100)
+                    return False
+                drawn = lambda: p.evaluate('new Promise(done=>{const seen=new Set();const t=setInterval(()=>seen.add(document.querySelector(\'link[rel="icon"]\').href),40);setTimeout(()=>{clearInterval(t);done(seen.size)},2200)})')
+                slow('take your time', 'Slow answer.', 14)
+                moving = until('data-state', 'working') and until('data-motion', 'pulse'); n = drawn()
+                check('while Jani works the dot on the tab eases in and out', moving and n >= 6, f'{n} pictures in one beat')
+                p.click('#acctMenuBtn'); p.click('#acctMenu [data-tabdot="still"]'); p.keyboard.press('Escape')
+                stilled = until('data-motion', 'still'); n = drawn()
+                check('the account menu can hold the dot still, and remembers it', stilled and n == 1 and icon('data-state') == 'working' and p.evaluate('localStorage.getItem("jani.tabdot")') == 'still', f'{n} pictures')
+                p.click('#acctMenuBtn'); p.click('#acctMenu [data-tabdot="pulse"]'); p.keyboard.press('Escape')
+                again = until('data-motion', 'pulse')
+                p.emulate_media(reduced_motion='reduce'); calm = until('data-motion', 'still'); n = drawn()
+                p.click('#acctMenuBtn'); p.wait_for_timeout(150); why = 'less motion' in p.inner_text('#acctMenu'); p.keyboard.press('Escape')
+                p.emulate_media(reduced_motion='no-preference'); back = until('data-motion', 'pulse')
+                check('a system request for less motion holds the dot still, and the menu says why', again and calm and n == 1 and why and back, f'{again} {calm} {n} {why} {back}')
+                rested = until('data-state', 'idle') and until('data-motion', 'still'); n = drawn()
+                check('the beat stops when the work does', rested and n == 1, f'{n} pictures')
+                # Looking back at the tab while an answer is on its way must not draw it twice.
+                slow('say it once', 'Only once.', 1, [{'tool': 'read', 'args': {'path': 'README.md'}, 'delay': 2}])
+                p.evaluate('()=>{const f=window.fetch;window.__fetch=f;window.fetch=function(u){const r=f.apply(this,arguments);return String(u).includes("/api/session?")?r.then(x=>new Promise(o=>setTimeout(()=>o(x),500))):r}}')
+                for _ in range(40):
+                    p.evaluate('document.dispatchEvent(new Event("visibilitychange"))'); p.wait_for_timeout(110)
+                p.wait_for_timeout(1500); p.evaluate('()=>{window.fetch=window.__fetch}')
+                asked = sum('say it once' in t for t in p.eval_on_selector_all('#rs .ev.me', 'e=>e.map(x=>x.textContent)'))
+                panel = p.inner_text('#rctx')
+                check('looking back at the tab while an answer arrives shows each step once', asked == 1 and re.search(r'say it once\s+Done · 1 step\b', panel) is not None, f'request {asked} | {panel[:300]!r}')
         # Bypass exists only when the operator typed the flag at startup: banner, confirmation, and the way back.
         by_ui = subprocess.Popen([JANI, 'ui', '--port', '18943', '--api-base', 'http://127.0.0.1:18941/v1', '--model', 'scripted', '--state-dir', os.path.join(work, 'state-bypass'), '--dangerously-bypass-permissions'], cwd=repo, env=env, stdout=subprocess.PIPE, text=True)
         try:

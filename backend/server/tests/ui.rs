@@ -191,6 +191,8 @@ fn the_page_is_served_with_a_nonce_csp_and_no_token_in_it() {
     assert!(reply.headers.contains("Content-Security-Policy"));
     assert!(reply.headers.contains("default-src 'none'"));
     assert!(reply.headers.contains("frame-ancestors 'none'"));
+    // The only worker is the one the page makes itself, to keep the tab dot's beat.
+    assert!(reply.headers.contains("worker-src blob:;"));
     assert!(
         !reply.body.contains(&ui.token),
         "token must never be embedded"

@@ -3,7 +3,7 @@ id: JANI-GOV-002
 title: "Changelog"
 status: implemented-partial
 owner: project
-version: 1.7.1
+version: 1.8.0
 last-reviewed: 2026-12-04
 source:
   - README.md
@@ -30,10 +30,12 @@ Commit IDs in the documentation are the ones on `main` since its history was rew
 
 ## Unreleased: the browser tab
 
-Tested in headless Chrome on Linux with a scripted provider. Firefox, Safari and Edge were not checked.
+Tested in Chrome on Linux with a scripted provider: headless, and for the pulse a real window on a virtual screen. Firefox, Safari and Edge were not checked.
 
 - **Tab icon.** Jani now uses the ifinsta mark as its favicon, in the workspace and on the pages `jani-cloud` writes. It replaces the black "j" tile.
 - **Status on the icon.** A round dot, in a colour for each status, shows working, needs you, done, stopped or not responding, and the title says the same in words, with the part number during a goal. Done and stopped appear only if you were away, and clear when you look.
+- **Working pulse.** While Jani works, the dot eases in and out every two seconds, also in a background tab. The account menu can hold it still, as does a system request for reduced motion. The page's Content-Security-Policy now allows a worker built from its own text (`worker-src blob:`), which keeps the beat.
+- **Fixed: doubled lines.** The tab change above could draw the same steps several times when you returned to the tab while Jani was working. Each entry is now taken once.
 
 ## Unreleased: picking up stopped work
 

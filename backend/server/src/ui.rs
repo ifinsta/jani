@@ -1117,7 +1117,7 @@ async fn serve(shared: &Arc<Shared>, stream: &mut Conn) {
     }
     if request.method == "GET" && request.path == "/" {
         let csp = format!(
-            "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             n = shared.nonce
         );
         let page = INDEX_HTML.replace("__NONCE__", &shared.nonce);

@@ -55,7 +55,9 @@ The Work page does not list calls. Each turn is shown as a line of thought: your
 
 ## The browser tab
 
-The tab icon is the ifinsta mark ([`design/brand/ifinsta-favicon.svg`](../design/brand/ifinsta-favicon.svg)). While there is something to say, a round dot is drawn in its lower corner, in a colour for each status, and the title starts with the same status in words. On the icon alone, as in a pinned tab, colour is the only difference between dots. Nothing is animated.
+The tab icon is the ifinsta mark ([`design/brand/ifinsta-favicon.svg`](../design/brand/ifinsta-favicon.svg)). While there is something to say, a round dot is drawn in its lower corner, in a colour for each status, and the title starts with the same status in words. On the icon alone, as in a pinned tab, colour is the only difference between dots, apart from the pulse of the working one.
+
+While Jani works, the centre of the cyan dot eases in and out, one beat every two seconds; its dark ring and the other dots hold still. **Working dot on the tab** in the account menu switches between **Pulse** and **Still** and is remembered on this browser. The dot also holds still while the system asks for reduced motion.
 
 | Dot | Title starts with | When |
 |---|---|---|
@@ -66,7 +68,9 @@ The tab icon is the ifinsta mark ([`design/brand/ifinsta-favicon.svg`](../design
 | Grey | `(Not responding)` | The page has had no answer from `jani ui` for five seconds or more |
 | None | The page name | Nothing is waiting |
 
-**Done**, **Stopped** and **Incomplete** clear when you look at the tab. The page asks for no news while it is hidden and idle, so work started somewhere else does not show until you return. Browsers may slow a hidden tab, which delays a change of dot. Checked in headless Chrome on Linux, with the hidden tab simulated; Firefox, Safari, Edge and a long-hidden real tab were not checked.
+**Done**, **Stopped** and **Incomplete** clear when you look at the tab. The page asks for no news while it is hidden and idle, so work started somewhere else does not show until you return. Browsers slow a hidden tab's own timers, so a small worker made by the page keeps the pulse's beat; where a worker cannot start, the dot stays still. A change of status can reach a hidden tab a second or so late, or later where a browser slows it further. Chrome redrew the icon only a few times a second in testing, so the pulse is a series of small steps.
+
+The pulse was watched in a real Chrome window on a virtual Linux screen, with the tab in the background, including after more than five minutes there. The other behaviour was checked in headless Chrome. Firefox, Safari, Edge, macOS, Windows and a laptop on battery saver were not checked.
 
 ## Goals: covering the whole project
 
@@ -146,7 +150,7 @@ A tool call that needs approval creates a request and stops. Nothing runs until 
 - Every `/api/` call needs the random per-process token in `X-Jani-Token`. It is printed in the URL fragment so it never reaches a server log or `Referer`, and the page removes it from the address bar after reading it.
 - The `Host` header must be exactly `127.0.0.1:PORT` or `localhost:PORT`, which blocks DNS rebinding.
 - `POST` requires `Content-Type: application/json` and, if an `Origin` is sent, the same origin.
-- The page is served with a nonce-based Content-Security-Policy, `default-src 'none'`, `connect-src 'self'`, no third-party hosts and no framing.
+- The page is served with a nonce-based Content-Security-Policy, `default-src 'none'`, `connect-src 'self'`, no third-party hosts and no framing. The only worker it may start is one built from its own text (`worker-src blob:`), for the [tab's pulse](#the-browser-tab).
 - Requests are bounded: 8 KiB per line, 64 headers, 64 KiB per body, 32 concurrent connections, 10 s read timeout.
 - Transcript and journal text is rendered as text, never as HTML.
 

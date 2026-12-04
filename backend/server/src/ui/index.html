@@ -552,6 +552,7 @@ div.gn-b{cursor:default}
 .sitem .ss{color:var(--text-3);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .menu{position:absolute;left:8px;bottom:calc(100% + 4px);width:260px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow-pop);padding:6px;z-index:50}
 .menu .seg{display:flex;flex-wrap:wrap;margin:2px 6px 6px}
+.menu-hint{font-size:12px;color:var(--text-3);margin:0 10px 6px}
 .sb-foot .menu{width:calc(100% - 16px)}
 .menu .seg button{flex:1;padding:4px 6px}
 .menu .rule{height:1px;background:var(--line);margin:4px 0}
@@ -877,13 +878,13 @@ function who(){var o=S.ov||{};return S.acct||(o.principal&&!/^(local-)?operator$
 /* ---------- shell ---------- */
 
 /* ---------- preferences: sidebar, density, width, details panel ---------- */
-var P={sb:store('jani.sb')==='collapsed'?'collapsed':'open',sbw:Math.max(200,Math.min(380,parseInt(store('jani.sbw'),10)||232)),panel:store('jani.panel')==='true',panelSet:store('jani.panel')!==null,more:store('jani.more')==='true',density:store('jani.density')==='comfortable'?'comfortable':'compact',width:store('jani.width')==='wide'?'wide':'focused',menu:false};
+var P={sb:store('jani.sb')==='collapsed'?'collapsed':'open',sbw:Math.max(200,Math.min(380,parseInt(store('jani.sbw'),10)||232)),panel:store('jani.panel')==='true',panelSet:store('jani.panel')!==null,more:store('jani.more')==='true',density:store('jani.density')==='comfortable'?'comfortable':'compact',width:store('jani.width')==='wide'?'wide':'focused',tabdot:store('jani.tabdot')==='still'?'still':'pulse',menu:false};
 function applyPrefs(){
   var h=document.documentElement;
   h.setAttribute('data-sidebar',P.sb);h.setAttribute('data-density',P.density);h.setAttribute('data-width',P.width);
   h.style.setProperty('--sb-w',P.sb==='collapsed'?'48px':P.sbw+'px');
 }
-var PREF_ALLOWED={sb:['open','collapsed'],density:['compact','comfortable'],width:['focused','wide']};
+var PREF_ALLOWED={sb:['open','collapsed'],density:['compact','comfortable'],width:['focused','wide'],tabdot:['pulse','still']};
 function setPref(k,v){if(k==='panel')P.panelSet=true;setTimeout(function(){if(S.page==='work')drawJourneys()},0);if(PREF_ALLOWED[k]&&PREF_ALLOWED[k].indexOf(v)<0)return;P[k]=v;store('jani.'+k,String(v));applyPrefs();if((k==='panel'||k==='width')&&S.page==='work')renderWork();renderRail();renderTop()}
 function toggleSidebar(){setTimeout(function(){if(S.page==='work')drawJourneys()},220);document.documentElement.removeAttribute('data-nav');setPref('sb',P.sb==='collapsed'?'open':'collapsed')}
 function toggleMenu(open){P.menu=open===undefined?!P.menu:open;var m=$('#acctMenu');if(m)m.hidden=!P.menu;var b=$('#acctMenuBtn');if(b)b.setAttribute('aria-expanded',String(P.menu))}
@@ -918,7 +919,7 @@ function renderRail(){
   }
   h+='<div class="recents"><div class="rail-group">Recents</div>'+recentHtml()+'</div></div>';
   h+='<div class="sb-foot"><button class="acctbtn" id="acctMenuBtn" aria-haspopup="true" aria-expanded="'+P.menu+'" aria-controls="acctMenu" title="Account and appearance"><span class="avatar" aria-hidden="true">'+esc((S.acct||who()||'?').slice(0,1).toUpperCase())+'</span><span class="who2"><b id="acctWho">'+esc(S.acct||(hosted()?'Signed in':who()==='you'?'You':who()))+'</b><small>'+esc(roleName())+'</small></span></button><span class="tools"><button class="ibtn" id="bell" aria-label="'+n+' need you" title="'+(n?n+' need you':'Nothing needs you')+'">'+ico('bell')+'</button></span>'+
-   '<div class="menu" id="acctMenu" role="menu" '+(P.menu?'':'hidden')+'><h4>Theme</h4><div class="seg" role="group" aria-label="Theme">'+['system','light','dark'].map(function(t){return '<button data-theme="'+t+'" aria-pressed="'+(themePref()===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Density</h4><div class="seg" role="group" aria-label="Density">'+['compact','comfortable'].map(function(t){return '<button data-density="'+t+'" aria-pressed="'+(P.density===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Conversation width</h4><div class="seg" role="group" aria-label="Conversation width">'+['focused','wide'].map(function(t){return '<button data-width="'+t+'" aria-pressed="'+(P.width===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><div class="rule"></div><button class="mi" id="techMi" role="menuitemcheckbox" aria-checked="'+S.tech+'">'+ico('eye')+'<span style="flex:1">Show technical details</span>'+(S.tech?ico('check'):'')+'</button><button class="mi" id="palMi" role="menuitem">'+ico('search')+'<span style="flex:1">Search</span><kbd>Ctrl K</kbd></button>'+(S.acct?'<div class="rule"></div><div id="acct"><button class="mi" id="signout" role="menuitem">Sign out</button><button class="mi danger" id="signoutAll" role="menuitem" title="Sign out of your ifinsta account everywhere">Sign out everywhere</button></div>':'')+'</div></div>';
+   '<div class="menu" id="acctMenu" role="menu" '+(P.menu?'':'hidden')+'><h4>Theme</h4><div class="seg" role="group" aria-label="Theme">'+['system','light','dark'].map(function(t){return '<button data-theme="'+t+'" aria-pressed="'+(themePref()===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Density</h4><div class="seg" role="group" aria-label="Density">'+['compact','comfortable'].map(function(t){return '<button data-density="'+t+'" aria-pressed="'+(P.density===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Conversation width</h4><div class="seg" role="group" aria-label="Conversation width">'+['focused','wide'].map(function(t){return '<button data-width="'+t+'" aria-pressed="'+(P.width===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Working dot on the tab</h4><div class="seg" role="group" aria-label="Working dot on the tab">'+['pulse','still'].map(function(t){return '<button data-tabdot="'+t+'" aria-pressed="'+(P.tabdot===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div>'+(CALM&&CALM.matches?'<p class="menu-hint">It stays still while your system asks for less motion.</p>':'')+'<div class="rule"></div><button class="mi" id="techMi" role="menuitemcheckbox" aria-checked="'+S.tech+'">'+ico('eye')+'<span style="flex:1">Show technical details</span>'+(S.tech?ico('check'):'')+'</button><button class="mi" id="palMi" role="menuitem">'+ico('search')+'<span style="flex:1">Search</span><kbd>Ctrl K</kbd></button>'+(S.acct?'<div class="rule"></div><div id="acct"><button class="mi" id="signout" role="menuitem">Sign out</button><button class="mi danger" id="signoutAll" role="menuitem" title="Sign out of your ifinsta account everywhere">Sign out everywhere</button></div>':'')+'</div></div>';
   var rl=$('#rail');if(rl._h===h)return;rl.innerHTML=h;rl._h=h;
   var mb=$('#moreBtn');if(mb)mb.onclick=function(){setPref('more',!P.more)};
   $('#sbToggle').onclick=toggleSidebar;$('#sbSearch').onclick=openPalette;
@@ -929,6 +930,7 @@ function renderRail(){
   $$('[data-theme]',$('#acctMenu')).forEach(function(b){b.onclick=function(){P.menu=true;setThemePref(b.getAttribute('data-theme'));renderRail()}});
   ['compact','comfortable'].forEach(function(t){var b=$('[data-density="'+t+'"]',$('#acctMenu'));if(b)b.onclick=function(){P.menu=true;setPref('density',t)}});
   ['focused','wide'].forEach(function(t){var b=$('[data-width="'+t+'"]',$('#acctMenu'));if(b)b.onclick=function(){P.menu=true;setPref('width',t)}});
+  ['pulse','still'].forEach(function(t){var b=$('[data-tabdot="'+t+'"]',$('#acctMenu'));if(b)b.onclick=function(){P.menu=true;setPref('tabdot',t)}});
   $('#techMi').onclick=function(){S.tech=!S.tech;store('jani.tech',S.tech?'1':'0');P.menu=false;renderRail();if(S.page!=='work')renderPage(true);else paintWork(true)};
   $('#palMi').onclick=function(){P.menu=false;openPalette()};
   var so=$('#signout');if(so)so.onclick=function(){signOut(false)};var sa=$('#signoutAll');if(sa)sa.onclick=function(){signOut(true)};
@@ -963,24 +965,55 @@ function tabWord(state){
   return TAB_WORDS[state]||'';
 }
 /* One round dot, a different colour for each status, ringed dark so it stands clear of the
-   blue tile. The title beside it says the status in words. */
+   blue tile. The title beside it says the status in words. While Jani works, the dot's
+   centre eases in and out; the ring holds still so the icon keeps its shape. */
 var TAB_DOT={working:'#22D3EE',needs:'#FFB020',done:'#22C55E',stopped:'#EF4444',lost:'#9CA3AF'};
-function drawDot(x,state){
-  [[18,'#0B1220'],[14,TAB_DOT[state]]].forEach(function(d){x.fillStyle=d[1];x.beginPath();x.arc(46,46,d[0],0,2*Math.PI);x.fill()});
+var TAB_PULSE={ms:2000,frames:20};
+var CALM=window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
+function drawDot(x,state,frame){
+  var ease=(1-Math.cos(2*Math.PI*frame/TAB_PULSE.frames))/2;
+  function disc(r,c,a){x.globalAlpha=a;x.fillStyle=c;x.beginPath();x.arc(46,46,r,0,2*Math.PI);x.fill();x.globalAlpha=1}
+  disc(18,'#0B1220',1);disc(14-7*ease,TAB_DOT[state],1-.3*ease);
+}
+function showIcon(state,frame){
+  var key=state+':'+frame;
+  if(!TAB.drawn[key]){
+    var c=document.createElement('canvas');c.width=c.height=64;var x=c.getContext('2d');
+    x.drawImage(TAB.img,0,0,64,64);if(state)drawDot(x,state,frame);
+    TAB.drawn[key]=c.toDataURL('image/png');
+  }
+  TAB.link.type='image/png';TAB.link.href=TAB.drawn[key];TAB.frame=frame;
+}
+function pulsing(){return TAB.shown==='working'&&P.tabdot!=='still'&&!(CALM&&CALM.matches)}
+/* A worker keeps the beat: a hidden tab's own timers run about once a second, which is
+   when the icon is being watched. Without a worker the dot simply stays still. */
+function runPulse(){
+  if(pulsing()){
+    if(TAB.clock)return;
+    try{
+      TAB.beatUrl=TAB.beatUrl||URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},'+TAB_PULSE.ms/TAB_PULSE.frames+')'],{type:'text/javascript'}));
+      TAB.since=Date.now();TAB.clock=new Worker(TAB.beatUrl);TAB.clock.onmessage=beat;
+    }catch(e){TAB.clock=null;return}
+    TAB.link.setAttribute('data-motion','pulse');
+  }else{
+    if(TAB.clock){TAB.clock.terminate();TAB.clock=null;if(TAB.shown==='working')showIcon('working',0)}
+    TAB.link.setAttribute('data-motion','still');
+  }
+}
+function beat(){
+  if(!pulsing()){runPulse();return}
+  var frame=Math.floor((Date.now()-TAB.since)%TAB_PULSE.ms/TAB_PULSE.ms*TAB_PULSE.frames);
+  if(frame!==TAB.frame)showIcon('working',frame);
 }
 function paintIcon(){
   if(!TAB||!TAB.ready)return;
-  var state=tabState();if(state===TAB.shown)return;
+  var state=tabState();
   try{
-    if(!TAB.drawn[state]){
-      var c=document.createElement('canvas');c.width=c.height=64;var x=c.getContext('2d');
-      x.drawImage(TAB.img,0,0,64,64);if(state)drawDot(x,state);
-      TAB.drawn[state]=c.toDataURL('image/png');
-    }
-    TAB.link.type='image/png';TAB.link.href=TAB.drawn[state];
-    TAB.link.setAttribute('data-state',state||'idle');TAB.shown=state;
+    if(state!==TAB.shown){showIcon(state,0);TAB.link.setAttribute('data-state',state||'idle');TAB.shown=state}
+    runPulse();
   }catch(e){/* The plain icon stays, and the title still says the status. */}
 }
+if(CALM&&CALM.addEventListener)CALM.addEventListener('change',function(){paintIcon();renderRail()});
 function paintTitle(){
   var t=PAGES[S.page]||PAGES.home,word=tabWord(tabState());
   var next=(word?'('+word+') ':'')+t[0]+' · Jani';if(document.title!==next)document.title=next;
@@ -1241,7 +1274,7 @@ function sessionPoll(){
   if(document.hidden&&!T.busy){sessionPoll.t=setTimeout(sessionPoll,3000);return Promise.resolve()}
   return api('/api/session?after='+T.last).then(function(s){
     var wasBusy=T.busy,added=s.entries&&s.entries.length,prevC=T.consent&&T.consent.id,prevQ=T.question&&T.question.id;
-    (s.entries||[]).forEach(function(e){T.entries.push(e);T.last=Math.max(T.last,e.n)});
+    (s.entries||[]).forEach(function(e){if(e.n<=T.last)return;T.entries.push(e);T.last=e.n});
     var liveWas=liveKey(),draftWas=T.draft;T.live=s.live||[];T.elapsed=s.elapsed||0;T.elapsedAt=Date.now();T.musing=s.musing||'';T.goal=s.goal||null;T.draft=s.draft||'';T.busy=s.busy;T.memory=s.memory||null;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
     var pm=T.mode&&T.mode.id;T.mode=s.mode||T.mode;if((T.mode&&T.mode.id)!==pm){renderModeBar();if(S.page==='work')paintWork();renderStatus()}
     T.lost=0;if(s.busy)T.unseen=null;else{if(wasBusy&&document.hidden)T.unseen=workOutcome();T.idleMark=T.last}

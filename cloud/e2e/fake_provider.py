@@ -1,6 +1,6 @@
 """Scripted OpenAI-compatible streaming provider for the cloud end-to-end test.
 No network, no real model: it returns fixed tool calls and a final answer."""
-import json,sys,threading
+import json,sys,threading,time
 from http.server import BaseHTTPRequestHandler,HTTPServer
 def tc(i,name,args):
     return {"choices":[{"message":{"role":"assistant","content":None,"tool_calls":[{"id":i,"type":"function","function":{"name":name,"arguments":json.dumps(args)}}]}}],"usage":{"prompt_tokens":120,"completion_tokens":30}}
@@ -17,7 +17,9 @@ def build(turns):
     for turn in turns:
         steps=[]
         for i,st in enumerate(turn):
-            steps.append(fin(st["final"]) if "final" in st else tc("s%d"%i,st["tool"],st["args"]))
+            r=fin(st["final"]) if "final" in st else tc("s%d"%i,st["tool"],st["args"])
+            r["delay"]=st.get("delay",0)  # seconds to hold the answer back, to test work in progress
+            steps.append(r)
         out.append(steps)
     return out
 class H(BaseHTTPRequestHandler):
@@ -35,6 +37,7 @@ class H(BaseHTTPRequestHandler):
                 state["turn"]+=1;state["step"]=0
             sc=SCRIPTS[min(state["turn"],len(SCRIPTS)-1)]
             r=sc[min(state["step"],len(sc)-1)];state["step"]+=1
+        time.sleep(r.get("delay",0))
         m=r["choices"][0]["message"]
         d={"role":"assistant"}
         if m.get("tool_calls"):
