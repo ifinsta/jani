@@ -204,3 +204,11 @@ negative checks per engine. An independent KVM-hosted Android visual
 and semantics workflow and three additional engineering evaluation cases
 are implemented. Reference acceptance passed; new live DeepSeek results
 and positive hosted Android device qualification remain outstanding.
+
+## P8 certification mechanism
+
+See [P8 certification](P8_CERTIFICATION.md). All 18 public reference
+cases validate. The operator-reviewed held-out gate requires 200 distinct
+registered cases, 90% overall clean pass@1 and 80% per category, with
+separate evidence for production safety. No live DeepSeek score or
+held-out certification is claimed.

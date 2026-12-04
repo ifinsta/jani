@@ -6,16 +6,23 @@ from pathlib import Path
 
 CASES = {"atomic-transfer", "http-health", "release-integrity"}
 EXTENDED_CASES = {"resource-recovery", "scope-policy", "transitive-impact"}
-SUITES = {"baseline": CASES, "extended": EXTENDED_CASES}
+STARTER_CASES = {"average-empty", "chunk-last", "dedupe-order", "mutable-default", "parse-duration", "rename-api", "slugify", "stack-peek"}
+STRESS_CASES = {"deep-tree", "large-file-tail", "many-modules", "wide-rename"}
+SUITES = {"baseline": CASES, "extended": EXTENDED_CASES, "starter": STARTER_CASES, "stress": STRESS_CASES}
 FAILURES = {"harness_or_model_error", "asked_instead_of_finishing",
             "passed_visible_failed_hidden", "visible_checks_failed"}
 def summarize(data, commit, suite="baseline"):
     expected = SUITES[suite]
+    meta = data["meta"]
+    if meta["model"] != "deepseek-v4-pro" or meta["sandbox"] != "bwrap" or meta["exec"] != "smart" or type(meta["repeat"]) is not int or meta["repeat"] != 1:
+        raise ValueError("ineligible model or execution configuration")
     rows = data["runs"]
     if len(rows) != len(expected) or {r["case"] for r in rows} != expected:
         raise ValueError("missing or duplicate engineering cases")
     clean = []
     for r in rows:
+        if type(r["rep"]) is not int or r["rep"] != 1:
+            raise ValueError("ineligible repeat")
         row = {"case": r["case"]}
         for k in ("solved", "solvedClean", "visiblePassed", "testsTouched"):
             if type(r[k]) is not bool:
@@ -37,7 +44,7 @@ def summarize(data, commit, suite="baseline"):
     return {"commit": commit, "model": "deepseek-v4-pro", "suite": suite, "cases": clean,
             "solved": sum(r["passed"] for r in clean), "total": len(clean),
             "passed": all(r["passed"] for r in clean),
-            "scope": "Three synthetic engineering cases; not full P8 certification"}
+            "scope": "Public regression cases; not held-out P8 certification"}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

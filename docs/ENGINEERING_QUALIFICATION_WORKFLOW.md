@@ -13,7 +13,7 @@ shared credential. From Actions → Engineering qualification → Run workflow,
 select main and enable live_deepseek. Only the manual main-branch job receives
 the credential. It requires a successful real Bubblewrap confinement test before
 making model requests. The model is deepseek-v4-pro at the official HTTPS
-OpenAI-compatible endpoint. The run is bounded to the selected three-case synthetic suite, one repetition, 18 turns per agent invocation, 8192 output tokens per
+OpenAI-compatible endpoint. The run is bounded to the selected public suite, one repetition, 18 turns per agent invocation, 8192 output tokens per
 reply, one case-configured repair round and a 35-minute job timeout. These are
 execution limits, not a provider billing cap. Set the provider account's own
 spending limit or use dedicated limited credit before dispatch.
@@ -28,8 +28,10 @@ specific to that environment. Android visual, executable production rollback,
 additional database engines and broader real-repository workloads remain
 separate qualifications.
 
-The manual suite choice is baseline or extended. Both are separately
-validated and the summary rejects incomplete or mismatched case sets.
+The manual suite choices are auth-only, baseline, extended, starter and stress.
+All four public suites are separately validated and the summary rejects
+incomplete or mismatched case sets and ineligible model/execution metadata.
+See [P8 certification](P8_CERTIFICATION.md) for the held-out 200-case gate.
 
 ## DeepSeek Chat Completions continuation
 

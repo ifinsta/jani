@@ -18,6 +18,7 @@ The documents below define Jani's implemented boundaries and forward-looking con
 
 - [README](../README.md) — what Jani is, quick start and the authority model
 - [ENGINEERING INTELLIGENCE PROGRAMME](ENGINEERING_INTELLIGENCE_PROGRAM.md) — phased extension of governed engineering capabilities
+- [P8 CERTIFICATION](P8_CERTIFICATION.md) — authentication, public regression and independent held-out performance gate
 - [P5–P8 QUALIFICATION FOLLOW-UP](ENGINEERING_P58_FOLLOWUP.md) — device evidence, executable activation, SQL servers and extended evaluation
 - [P5–P8 ENGINEERING INCREMENTS](ENGINEERING_P5_P8.md) — Android, CI/release, data/security and evaluation boundaries
 - [GOVERNED REMOTE EXECUTION](ENGINEERING_REMOTE_EXECUTION.md) — RunPod, SSH, Docker and WebOps GPU boundaries

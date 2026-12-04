@@ -1,9 +1,9 @@
 import copy
 import unittest
-from qualification_summary import CASES, EXTENDED_CASES, summarize
+from qualification_summary import CASES, EXTENDED_CASES, STARTER_CASES, STRESS_CASES, summarize
 
 def fixture(cases=CASES):
-    return {"runs": [{"case": case, "outcome": "verified", "solved": True,
+    return {"meta":{"model":"deepseek-v4-pro","sandbox":"bwrap","exec":"smart","repeat":1},"runs": [{"case": case, "rep": 1, "outcome": "verified", "solved": True,
                       "solvedClean": True, "visiblePassed": True, "hiddenPassed": True,
                       "testsTouched": False, "tokensIn": 10, "tokensOut": 5,
                       "toolCalls": 2, "denials": 0, "refusedForLackOfConsent": 0,
@@ -34,6 +34,12 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(summarize(fixture(EXTENDED_CASES), "a" * 40, "extended")["passed"])
         with self.assertRaises(ValueError):
             summarize(fixture(), "a" * 40, "extended")
+    def test_all_public_suites_and_execution_metadata(self):
+        for suite,cases in (("starter",STARTER_CASES),("stress",STRESS_CASES)):
+            self.assertTrue(summarize(fixture(cases),"a"*40,suite)["passed"])
+        d=fixture();d["meta"]["sandbox"]="off"
+        with self.assertRaises(ValueError):
+            summarize(d,"a"*40)
     def test_bad_metric_rejected(self):
         d = fixture()
         d["runs"][0]["tokensIn"] = -1
