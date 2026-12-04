@@ -36,12 +36,64 @@ pub fn call(
     arguments: &Value,
     cancelled: Option<&AtomicBool>,
 ) -> JResult<ToolResult> {
+    call_tool(
+        cfg,
+        Some(registry),
+        "plugin",
+        &json!({
+            "plugin_id": plugin_id,
+            "capability": capability,
+            "arguments": arguments,
+        }),
+        cancelled,
+    )
+}
+
+/// New engineering adapter reads initiated from the CLI or web operator API
+/// use exactly the same broker as model invocations. The legacy native
+/// operator commands retain their historical policy bridge.
+pub(crate) fn native_read(
+    cfg: &Config,
+    tool: &str,
+    operation: &str,
+    args: &[String],
+) -> JResult<ToolResult> {
+    if cfg.mcp_agent_only {
+        return Err("native reads are not part of an MCP-only session".into());
+    }
+    call_tool(
+        cfg,
+        None,
+        "native_tool",
+        &json!({
+            "tool": tool, "operation": operation, "args": args,
+        }),
+        None,
+    )
+}
+
+fn call_tool(
+    cfg: &Config,
+    registry: Option<&PluginRegistry>,
+    name: &str,
+    arguments: &Value,
+    cancelled: Option<&AtomicBool>,
+) -> JResult<ToolResult> {
     let policy = PolicyEngine::load(cfg)?;
     let identity = identity::load(cfg)?;
     let contract = match cfg.contract_path.as_ref() {
         Some(path) => Some(WorkContract::load(path)?),
         None => None,
     };
+    if name == "native_tool" {
+        policy
+            .authority_window(Some(&identity))
+            .require_current()
+            .map_err(|e| e.to_string())?;
+        if jani_core::kill::is_killed(&cfg.state_dir, &identity.tenant)?.is_some() {
+            return Err("KILL_SWITCH_ACTIVE: engineering adapter invocation refused".into());
+        }
+    }
     let limits = policy::effective_limits(&policy, contract.as_ref())?;
     let sandbox_profile = limits
         .sandbox_profile
@@ -53,7 +105,26 @@ pub fn call(
         identity.principal.clone(),
         cfg.purpose.clone(),
     );
-    let task_id = task_for(cfg);
+    let task_id = if name == "native_tool" {
+        if let Some(contract) = contract.as_ref() {
+            policy::contract_matches_identity(contract, &identity)?;
+            if contract.spec.purpose != cfg.purpose
+                || cfg
+                    .task_id
+                    .as_ref()
+                    .is_some_and(|id| id != &contract.metadata.task_id)
+            {
+                return Err("native operation does not match work contract task or purpose".into());
+            }
+            contract.metadata.task_id.clone()
+        } else {
+            cfg.task_id
+                .clone()
+                .unwrap_or_else(|| format!("native-{}", now_unix() / 3600))
+        }
+    } else {
+        task_for(cfg)
+    };
     let mut journal = Journal::open_with_anchor(&cfg.state_dir, cfg.audit_anchor.as_deref())?;
     let mut approvals = ApprovalStore::open(&cfg.state_dir)?;
     let mut budget =
@@ -73,7 +144,11 @@ pub fn call(
                 None,
                 None,
                 &identity.principal,
-                "Plugin commands and panels used from the workspace",
+                if name == "native_tool" {
+                    "Engineering adapter reads initiated by the operator"
+                } else {
+                    "Plugin commands and panels used from the workspace"
+                },
                 &cfg.root.display().to_string(),
                 &[],
             )?;
@@ -90,7 +165,7 @@ pub fn call(
         governance: &governance,
         contract: contract.as_ref(),
         catalog: &catalog,
-        plugins: Some(registry),
+        plugins: registry,
         journal: &mut journal,
         approvals: &mut approvals,
         budget: &mut budget,
@@ -108,15 +183,7 @@ pub fn call(
         asked: &mut asked,
         cancelled,
     };
-    Ok(broker.invoke(
-        &new_id("inv"),
-        "plugin",
-        &json!({
-            "plugin_id": plugin_id,
-            "capability": capability,
-            "arguments": arguments,
-        }),
-    ))
+    Ok(broker.invoke(&new_id("inv"), name, arguments))
 }
 
 /// A call's outcome in the words the page and the terminal use.

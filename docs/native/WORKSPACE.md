@@ -7,6 +7,8 @@ version: 1.0.0
 last-reviewed: 2026-10-25
 source:
   - backend/native/src/repo.rs
+  - backend/native/src/capability.rs
+  - backend/native/src/lib.rs
 tests:
   - backend/server/tests/native_tools.rs
 ---
@@ -14,7 +16,7 @@ tests:
 # Workspace metadata
 
 ## Supported operations
-status, snapshot, rollback
+status, snapshot, rollback, capabilities, fingerprint PATH
 
 ## Effect and authority
 All native operations are task/tenant scoped and audited by the existing Rust policy bridge or model broker; outputs cannot grant additional rights.
@@ -22,6 +24,8 @@ All native operations are task/tenant scoped and audited by the existing Rust po
 ## Behavior, caveats and faults
 - status compares indexed content hashes against actual repository content and reports drift.
 - snapshot records workspace metadata state; it does not create an independently verified source backup or atomic external rollback point.
+- capabilities returns advisory versioned operation metadata, not an authorization grant.
+- fingerprint observes a bounded relative repository file, returning only a digest and byte count; the same repository-read policy and path protections apply. It does not verify task completion.
 - rollback deliberately refuses; source restoration requires a separately governed workspace operation, approval and verified backup.
 - Never use a metadata snapshot to overwrite authorized developer edits or undo an irreversible external effect.
 - Paths remain subject to protected components, symlink rules and the governing broker when a real file effect is requested.

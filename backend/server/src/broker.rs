@@ -435,13 +435,28 @@ impl<'a> Broker<'a> {
             Tool::NativeTool => {
                 let native = get_str(args, "tool")?;
                 let operation = get_str(args, "operation")?;
-                if !jani_native::TOOLS.contains(&native) {
-                    return Err("unknown native capability".into());
-                }
-                if jani_native::privileged(native, operation) {
+                let descriptor = jani_native::capability::operation(native, operation)
+                    .ok_or("unknown native capability or operation")?;
+                let extra = args
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .ok_or("native args must be an array")?;
+                descriptor.validate(extra.len())?;
+                if descriptor.privileged {
                     return Err("native privileged action is not available to the model".into());
                 }
-                let is_mutation = jani_native::mutation(native, operation);
+                if descriptor.scope == jani_native::capability::Scope::RepositoryFile {
+                    let path = extra[descriptor.path_index.ok_or("missing path index")?]
+                        .as_str()
+                        .ok_or("native path must be a string")?;
+                    return Ok(Call {
+                        action: Cow::Borrowed(action::REPO_READ),
+                        effect: Effect::Read,
+                        risk: RiskTier::R0,
+                        resource: descriptor.repository_resource(path)?,
+                    });
+                }
+                let is_mutation = descriptor.mutating;
                 Ok(Call {
                     action: Cow::Borrowed(if is_mutation {
                         action::NATIVE_CONTROL
@@ -663,14 +678,9 @@ impl<'a> Broker<'a> {
                     .get("args")
                     .and_then(Value::as_array)
                     .ok_or("native args must be an array")?;
-                let index = match (native, operation) {
-                    ("planner", "create")
-                    | ("index", "cargo-graph")
-                    | ("context", "pin")
-                    | ("impact", "analyze") => Some(0),
-                    ("evidence", "record") => Some(1),
-                    _ => None,
-                };
+                let index = jani_native::capability::operation(native, operation)
+                    .ok_or("unknown native capability or operation")?
+                    .path_index;
                 Ok(index
                     .and_then(|index| extra.get(index))
                     .map(|path| {
@@ -2370,7 +2380,7 @@ impl<'a> Broker<'a> {
                         "native tool cannot perform user-only or ungoverned operations".into(),
                     );
                 }
-                let data = jani_native::run_governed(
+                let data = jani_native::run_governed_cancellable(
                     &self.cfg.root,
                     &self.cfg.state_dir,
                     &self.identity.tenant,
@@ -2379,6 +2389,7 @@ impl<'a> Broker<'a> {
                     &parts,
                     false,
                     self.cfg.permissions.as_ref(),
+                    self.cancelled,
                 )?;
                 Ok((data, None, None))
             }
@@ -2679,6 +2690,67 @@ mod tests {
         let dir = env.dir.clone();
         drop(env);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_engineering_fingerprint_uses_repo_policy_and_settings() {
+        let mut env = TestEnv::new(
+            Some(contract(&["repo.read"], &[], None)),
+            &EffectiveLimits::default(),
+            false,
+        );
+        let request = |path: &str| {
+            json!({
+                "tool":"workspace","operation":"fingerprint","args":[path]
+            })
+        };
+        {
+            let mut broker = env.broker();
+            let good = broker.invoke("fingerprint-ok", "native_tool", &request("src/one.txt"));
+            assert_eq!(good.status, "ok", "{:?}", good.error);
+            let data = good.data.unwrap();
+            assert_eq!(data["sha256"], crate::types::sha256_hex(b"hello\n"));
+            assert_eq!(data["bytes"], 6);
+            assert_eq!(data["doesNotProveOutcome"], true);
+            let unknown = broker.invoke(
+                "fingerprint-unknown",
+                "native_tool",
+                &json!({"tool":"workspace","operation":"fake","args":[]}),
+            );
+            assert_eq!(unknown.status, "denied");
+            let malformed = broker.invoke(
+                "fingerprint-arity",
+                "native_tool",
+                &json!({"tool":"workspace","operation":"fingerprint","args":[]}),
+            );
+            assert_eq!(malformed.status, "denied");
+            let outside =
+                broker.invoke("fingerprint-outside", "native_tool", &request("other.txt"));
+            assert_eq!(outside.status, "denied");
+        }
+        env.cfg.permissions = Some(permission_policy(
+            crate::permissions::Mode::Manual,
+            &[],
+            &[],
+            &["Read(./src/one.txt)"],
+        ));
+        let denied = env.broker().invoke(
+            "fingerprint-settings",
+            "native_tool",
+            &request("src/one.txt"),
+        );
+        assert_eq!(denied.status, "denied");
+        let audit = events(&env.dir);
+        assert!(audit
+            .iter()
+            .any(|e| e.action == "repo.read" && e.decision == journal::decision::EXECUTED));
+        assert!(audit
+            .iter()
+            .any(|e| e.action == "repo.read" && e.decision == "deny"));
+        assert!(audit
+            .iter()
+            .any(|e| e.action == "tool.invalid_arguments" && e.decision == "deny"));
+        cleanup(env);
     }
 
     #[test]

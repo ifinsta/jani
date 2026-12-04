@@ -1366,7 +1366,7 @@ fn spec_for(tool: Tool) -> (&'static str, Value) {
             json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["path","content"],"additionalProperties":false}),
         ),
         Tool::NativeTool => (
-            "Call one of Jani's 12 native indexing, context, planning, pruning, checkpoint, verification, impact, scheduling, workspace, evidence, optimization or simulation primitives. Never executes arbitrary tests or commits external effects.",
+            "Call one of Jani's 12 native indexing, context, planning, pruning, checkpoint, verification, impact, scheduling, workspace, evidence, optimization or simulation primitives. Discover supported operations with workspace capabilities. Never executes arbitrary tests or commits external effects.",
             json!({"type":"object","properties":{
                 "tool":{"type":"string"},
                 "operation":{"type":"string"},

@@ -1,0 +1,71 @@
+# Engineering intelligence and autonomous execution programme
+
+Status: implementation started; no production certification. Jani's existing
+[product programme](PRODUCT_EXECUTION_PROGRAM.md), [project contract](PROJECT_CONTRACT.md)
+and [release acceptance](RELEASE_ACCEPTANCE.md) remain authoritative. This
+programme adds engineering capabilities, not a second authority boundary.
+
+## Goals and constraints
+
+Understand unfamiliar codebases, implement changes, execute and inspect software,
+repair failures, deploy only when authorized, and independently verify outcomes.
+The Rust broker remains the sole model-facing authority; capabilities may narrow
+but cannot widen work contracts, policy, data egress, settings, budget, sandbox or
+approval limits. Keep legacy CLI and model wire names stable. Unknown or unavailable
+operations fail closed. Use `jani deliver` host acceptance rather than model
+self-attestation. No synthetic, mock or local-only check substitutes for an
+applicable real target-environment test.
+
+## Implementation gates
+
+| Phase | Deliverable | Acceptance gate |
+| --- | --- | --- |
+| 0 | Typed adapter foundation, operation registry, resource/effect metadata, bounded observation | A real adapter is discoverable, allowed/denied by existing authority and produces an auditable observation; compatibility, negative and target tests pass |
+| 1 | Tree-sitter, LSP, symbol/dependency graphs, structural retrieval | Resolve references and impact across representative repositories, then implement and independently test a change |
+| 2 | Process/runtime supervisor, logs, health, debugger and Edge integration | Diagnose and repair injected runtime failures using real observations |
+| 3 | Browser sessions, DOM/AX inspection, screenshots, visual verification | Independently exercise web user journeys and compare rendered UI |
+| 4 | Governed Docker, SSH, RunPod and remote execution | Provision a scoped workload, execute, verify, collect evidence and release resources |
+| 5 | Android SDK, ADB/emulator, instrumentation and UI-skill integration | Build, install, exercise and verify a real Android feature |
+| 6 | GitHub, CI repair, staged deployment and rollback | Deliver a change through CI and independently verify the authorized release |
+| 7 | Database and security adapters | Repair controlled data and security defects with negative authorization tests |
+| 8 | Integrated orchestration, recovery, evaluation and continuous improvement | Complete representative cross-capability tasks against hidden independent checks |
+
+Do not advance a phase's delivery status before the required gates pass. Record
+unavailable environments, outstanding faults and evidence explicitly. RunPod
+verification is required when applicable and available. Maintain main through
+scoped commits; do not rewrite history or weaken existing tests.
+
+## Phase 0 implementation
+
+The native package now exposes a versioned operation catalogue for its twelve
+existing families. The catalogue is queried at runtime by the model through
+`native_tool` (workspace capabilities), the native CLI, and the web API. It is
+advisory; a discoverable operation is not an invocation grant.
+
+`workspace fingerprint PATH` is the first compiled engineering adapter.
+Its descriptor supplies canonical repository-file scope and read effect,
+typed input/output schemas, evidence type, read budget, cooperative deadline
+and cancellation semantics. Model, CLI and web invocations of the new adapter use the same
+existing broker; it retains its existing ToolResult envelope and policy,
+contract, settings, egress, budget and audit gates. File reads are bounded to
+1 MiB, reject protected/ambiguous paths and symlinks, and produce only a digest
+and byte count. No source or external system is modified. A digest is an
+observation, not a proof of functional completion.
+
+The registry is not a loader for untrusted runtime code. Later adapters must
+use the existing signed plugin/MCP routes or a reviewed compiled extension.
+Legacy native operations retain their implementation and have not been
+converted to the new typed adapter interface. The initial environment is a
+local worktree; remote environments, process cancellation and durable remote
+effect reconciliation are explicitly later gates. A cooperative deadline
+does not preempt a blocked OS call. Existing workspace path checks are not
+atomic against hostile filesystem races.
+
+Source: [capability registry](../backend/native/src/capability.rs),
+[adapter interface](../backend/native/src/engineering.rs),
+[broker](../backend/server/src/broker.rs) and [CLI bridge](../backend/server/src/native.rs).
+
+Verification: execute the workspace tests, format and lint gates, documentation
+checks and real Linux/RunPod qualification. The recorded qualification result
+must identify the tested revision or exact tree, not simply state that tests
+passed.

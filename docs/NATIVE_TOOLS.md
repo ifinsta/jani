@@ -16,7 +16,7 @@ hash-chain journal. An agent can call the same operations through the
 | Verifier | `select`, `run` | Select likely test files and propose Cargo command; `run` explicitly denies any ungoverned execution |
 | Impact | `analyze PATH` | Approximate reverse path/symbol relationships and related tests |
 | Scheduler | `next` | Return dependency-ready nodes without authorizing any tool side effects |
-| Workspace | `status`, `snapshot`, `rollback` | Compare indexed content hashes to source, persist metadata snapshot; `rollback` fails closed |
+| Workspace | `status`, `snapshot`, `rollback`, `capabilities`, `fingerprint PATH` | Compare indexed content hashes to source, persist metadata snapshot; `rollback` fails closed |
 | Evidence | `record ID FILE`, `check ID`, `list` | Store immutable source digests and check later changes; no AI self-attestation |
 | Optimizer | `review` | Use verified audit history and Mirror heuristics to recommend changes, never auto-apply |
 | Simulator | `run [SEED]` | Deterministic, explicitly simulated failure/success on ready plan nodes, no effects |
@@ -107,3 +107,30 @@ semantic dependency extraction; signed evidence provider attestations;
 durable LLM continuation; lease-backed scheduler; cross-process atomic outbox
 for native state and audit; safe patch/rollback via authorized Workspace
 broker; and full fault-injection adapters for each named failure hook.
+
+## Engineering capability registry (initial foundation)
+
+`jani native workspace capabilities --task TASK` returns the versioned
+advisory catalogue used by the model broker and web native-tool API. The same
+registry validates operation names, argument counts, path argument positions,
+mutation classification and operator-only restrictions. It is not an authority
+grant or proof that any operation is permitted in the current session.
+
+`jani native workspace fingerprint PATH --task TASK` is the first new adapter
+operation: it observes a bounded (1 MiB) relative worktree file and returns its
+SHA-256 digest and byte count, not file contents or proof of task completion.
+It uses the existing repository-read policy action, canonical resource,
+settings read permissions, native protected-path checks and journal. The
+model, CLI and web API call it through the same `native_tool` broker path;
+no new execution authority exists.
+
+Unknown operations and wrong argument counts now fail closed. Previously
+ignored surplus arguments are rejected. The existing 12 tool families and
+wire names are preserved. The fingerprint adapter publishes typed input/output schemas, a byte bound,
+a cooperative deadline/cancellation contract, and classified adapter errors.
+Cancellation is checked before and after the bounded observation; it is not
+a hard interruption of a blocked filesystem call. The broker retains its
+existing ToolResult envelope, budgets, egress checks and audit evidence.
+Legacy operations have not yet migrated to the typed adapter interface.
+External process/remote adapters and remote effect reconciliation are later
+programme phases.

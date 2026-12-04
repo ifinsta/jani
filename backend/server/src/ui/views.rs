@@ -278,93 +278,8 @@ pub(super) fn system(cfg: &Config) -> Value {
     })
 }
 
-type NativeOp = (&'static str, &'static str);
-type NativeTool = (&'static str, &'static str, &'static [NativeOp]);
-
-const NATIVE_DOC: &[NativeTool] = &[
-    (
-        "index",
-        "Hash eligible files and extract bounded symbol and import hints.",
-        &[("build", ""), ("search", "QUERY")],
-    ),
-    (
-        "context",
-        "Pin files and assemble bounded task context.",
-        &[("pin", "PATH"), ("assemble", "QUERY"), ("show", "")],
-    ),
-    (
-        "planner",
-        "Dependency-ordered plans with evidence per node.",
-        &[
-            ("create", "PLAN.json"),
-            ("inspect", ""),
-            ("report", "NODE EVIDENCE"),
-            ("verify", "NODE"),
-        ],
-    ),
-    (
-        "pruner",
-        "Preview or apply removal of stale native state.",
-        &[("preview", ""), ("run", "")],
-    ),
-    (
-        "checkpoint",
-        "Task-scoped checkpoints for later resume.",
-        &[("create", ""), ("inspect", ""), ("resume", "")],
-    ),
-    (
-        "verifier",
-        "Select and run verification checks.",
-        &[("select", ""), ("run", "")],
-    ),
-    (
-        "impact",
-        "Estimate what a path touches.",
-        &[("analyze", "PATH")],
-    ),
-    (
-        "scheduler",
-        "Choose the next ready plan node.",
-        &[("next", "")],
-    ),
-    (
-        "workspace",
-        "Snapshot and roll back worktree state.",
-        &[("status", ""), ("snapshot", ""), ("rollback", "")],
-    ),
-    (
-        "evidence",
-        "Record and check evidence files against plan nodes.",
-        &[("record", "ID FILE"), ("check", "ID"), ("list", "")],
-    ),
-    (
-        "optimizer",
-        "Review recorded runs for deterministic suggestions.",
-        &[("review", "")],
-    ),
-    (
-        "simulator",
-        "Deterministic simulation with a fixed default seed.",
-        &[("run", "[SEED]")],
-    ),
-];
-
 pub(super) fn native_catalog() -> Value {
-    json!(NATIVE_DOC
-        .iter()
-        .map(|(tool, summary, ops)| json!({
-            "tool": tool,
-            "summary": summary,
-            "operations": ops.iter().map(|(op, args)| {
-                let mutating = jani_native::mutation(tool, op);
-                let privileged = jani_native::privileged(tool, op);
-                json!({
-                    "name": op, "args": args, "mutating": mutating, "privileged": privileged,
-                    "runnable": !mutating && !privileged,
-                })
-            }).collect::<Vec<_>>(),
-        }))
-        .collect::<Vec<_>>())
+    jani_native::capability::catalogue()
 }
 
 pub(super) fn native_run(cfg: &Config, body: &Value) -> JResult<Value> {
@@ -378,20 +293,21 @@ pub(super) fn native_run(cfg: &Config, body: &Value) -> JResult<Value> {
             "{tool} {op} changes state or is operator-only; run it with `jani native {tool} {op}`"
         ));
     }
-    if !NATIVE_DOC
-        .iter()
-        .any(|(t, _, ops)| *t == tool && ops.iter().any(|(o, _)| *o == op))
-    {
-        return Err("unsupported native operation".into());
-    }
-    let args: Vec<String> = body["args"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let descriptor =
+        jani_native::capability::operation(tool, op).ok_or("unsupported native operation")?;
+    let args: Vec<String> = match body.get("args") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_array()
+            .ok_or("native args must be an array")?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or("native args must be strings")
+            })
+            .collect::<Result<_, _>>()?,
+    };
     if args.len() > 6
         || args
             .iter()
@@ -399,6 +315,7 @@ pub(super) fn native_run(cfg: &Config, body: &Value) -> JResult<Value> {
     {
         return Err("at most 6 printable arguments of up to 512 bytes".into());
     }
+    descriptor.validate(args.len())?;
     let mut next = cfg.clone();
     next.command = "native".into();
     next.sub = Some(tool.to_string());

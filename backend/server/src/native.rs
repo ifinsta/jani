@@ -45,11 +45,29 @@ pub fn command(cfg: &Config) -> JResult<Value> {
     if cfg.positional.len() > 7 {
         return Err("too many native arguments".into());
     }
-    let mutating = jani_native::mutation(tool, op);
+    let descriptor =
+        jani_native::capability::operation(tool, op).ok_or("unknown native operation")?;
+    descriptor.validate(cfg.positional.len() - 1)?;
+    if descriptor.scope == jani_native::capability::Scope::RepositoryFile
+        || (tool, op) == ("workspace", "capabilities")
+    {
+        let result = crate::plugin_host::native_read(cfg, tool, op, &cfg.positional[1..])?;
+        if result.status != crate::types::tool_status::OK {
+            return Err(result
+                .error
+                .unwrap_or_else(|| format!("native operation {}", result.status)));
+        }
+        return result
+            .data
+            .ok_or_else(|| "native operation returned no observation".into());
+    }
+
+    let mutating = descriptor.mutating;
     let identity = identity::load(cfg)?;
     let policy = policy::PolicyEngine::load(cfg)?;
     let task = cfg.task_id.as_deref().unwrap_or("default");
     let action = format!("native.{tool}.{op}");
+    let resource = format!("native:{}:{}", identity.tenant, task);
     let digest = types::sha256_hex(
         serde_json::to_string(&cfg.positional)
             .map_err(|e| e.to_string())?
@@ -61,7 +79,7 @@ pub fn command(cfg: &Config) -> JResult<Value> {
         tenant_id: identity.tenant.clone(),
         principal_id: identity.principal.clone(),
         action: action.clone(),
-        resource: format!("native:{}:{}", identity.tenant, task),
+        resource,
         effect: if mutating {
             Effect::Control
         } else {
@@ -94,7 +112,7 @@ pub fn command(cfg: &Config) -> JResult<Value> {
         journal::decision::STARTED,
         &digest,
     )?;
-    let value = match jani_native::run(
+    let value = match jani_native::run_governed(
         &cfg.root,
         &cfg.state_dir,
         &identity.tenant,
@@ -102,6 +120,7 @@ pub fn command(cfg: &Config) -> JResult<Value> {
         tool,
         &cfg.positional,
         human,
+        cfg.permissions.as_ref(),
     ) {
         Ok(value) => value,
         Err(error) => {

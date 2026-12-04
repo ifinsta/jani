@@ -119,3 +119,90 @@ fn native_tenant_scoping_and_mutations_are_not_implicitly_authorized() {
     assert!(!output.status.success(), "cross-tenant plan disclosed");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn engineering_capability_catalogue_and_fingerprint_are_live_cli_operations() {
+    let root = workspace();
+    let (ok, catalog) = invoke(&root, "workspace", &["capabilities"]);
+    assert!(ok, "{catalog}");
+    let catalog: Value = serde_json::from_str(&catalog).unwrap();
+    assert_eq!(catalog["authority"], "advisory");
+    assert_eq!(catalog["families"].as_array().unwrap().len(), 12);
+    let (ok, fingerprint) = invoke(&root, "workspace", &["fingerprint", "src/hello.rs"]);
+    assert!(ok, "{fingerprint}");
+    let value: Value = serde_json::from_str(&fingerprint).unwrap();
+    assert_eq!(
+        value["sha256"],
+        jani_core::types::sha256_hex(b"pub fn hello() {}")
+    );
+    assert_eq!(value["doesNotProveOutcome"], true);
+    fs::write(root.join("src/oversized.rs"), vec![b'x'; 1_048_577]).unwrap();
+    fs::write(root.join(".env"), "fixture secret").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join(".env"), root.join("src/link.rs")).unwrap();
+        assert!(!invoke(&root, "workspace", &["fingerprint", "src/link.rs"]).0);
+    }
+    for args in [
+        vec!["fingerprint"],
+        vec!["fingerprint", "../outside"],
+        vec!["fingerprint", "src\\hello.rs"],
+        vec!["fingerprint", "src//hello.rs"],
+        vec!["fingerprint", "./src/hello.rs"],
+        vec!["fingerprint", ".env"],
+        vec!["fingerprint", "src/oversized.rs"],
+        vec!["fingerprint", "src/hello.rs", "extra"],
+        vec!["not-an-operation"],
+    ] {
+        assert!(!invoke(&root, "workspace", &args).0, "{args:?}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn engineering_cli_uses_broker_contract_and_audit() {
+    let root = workspace();
+    let contract = root.join("contract.json");
+    let path = contract.to_str().unwrap();
+    let write_contract = |capabilities: &[&str]| {
+        fs::write(
+            &contract,
+            json!({
+                "apiVersion":"jani.dev/v1alpha1", "kind":"WorkContract",
+                "metadata":{"taskId":"task-1","tenant":"team-1","principal":"local-operator"},
+                "spec":{"purpose":"SOFTWARE_DEV","capabilities":capabilities}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_contract(&["native.read"]);
+    let (ok, error) = invoke(
+        &root,
+        "workspace",
+        &["fingerprint", "src/hello.rs", "--contract", path],
+    );
+    assert!(!ok, "operator route bypassed contract");
+    assert!(error.contains("work contract does not grant"), "{error}");
+    write_contract(&["repo.read"]);
+    let (ok, output) = invoke(
+        &root,
+        "workspace",
+        &["fingerprint", "src/hello.rs", "--contract", path],
+    );
+    assert!(ok, "{output}");
+    let events =
+        jani_core::journal::read_events(&root.join(".jani").join(jani_core::journal::JOURNAL_FILE))
+            .unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.action == "repo.read" && e.decision == jani_core::journal::decision::DENY));
+    assert!(events
+        .iter()
+        .any(|e| e.action == "repo.read" && e.decision == jani_core::journal::decision::EXECUTED));
+    assert_eq!(
+        jani_core::journal::verify(&root.join(".jani")).unwrap()["ok"],
+        true
+    );
+    fs::remove_dir_all(root).unwrap();
+}

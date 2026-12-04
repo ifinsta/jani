@@ -489,6 +489,35 @@ fn read_only_screens_answer_on_a_fresh_state_directory() {
     assert_eq!(policy["settings"]["profiles"], json!([]));
     let native = get(&ui, "/api/native").json();
     assert_eq!(native.as_array().unwrap().len(), 12);
+    let workspace = native
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["tool"] == "workspace")
+        .unwrap();
+    assert!(workspace["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op["name"] == "fingerprint" && op["authorizationRequired"] == true));
+    let index = native
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["tool"] == "index")
+        .unwrap();
+    assert!(index["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op["name"] == "cargo-graph"));
+    let malformed = post(
+        &ui,
+        "/api/native/run",
+        json!({"tool":"workspace","op":"capabilities","args":[1]}),
+    );
+    assert_eq!(malformed.status, 422);
+
     let system = get(&ui, "/api/system").json();
     assert!(system["sandbox"]["doctor"]["backends"].is_array());
 }

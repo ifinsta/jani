@@ -1,5 +1,7 @@
 //! Standalone native toolkit, deliberately not a second ungated execution runtime.
+pub mod capability;
 mod cargo_graph;
+mod engineering;
 mod memory;
 mod plans;
 mod repo;
@@ -106,19 +108,7 @@ pub const TOOLS: &[&str] = &[
 ];
 
 pub fn mutation(tool: &str, operation: &str) -> bool {
-    matches!(
-        (tool, operation),
-        ("index", "build")
-            | ("context", "pin")
-            | ("context", "assemble")
-            | ("planner", "create")
-            | ("planner", "report")
-            | ("planner", "verify")
-            | ("pruner", "run")
-            | ("checkpoint", "create")
-            | ("workspace", "snapshot")
-            | ("evidence", "record")
-    )
+    capability::operation(tool, operation).is_some_and(|op| op.mutating)
 }
 
 /// Operations reserved for operators and the governed broker: they either
@@ -126,10 +116,7 @@ pub fn mutation(tool: &str, operation: &str) -> bool {
 /// `verifier run`) or rewind workspace state (`workspace rollback`). The
 /// broker denies them to the model; this predicate is its single definition.
 pub fn privileged(tool: &str, operation: &str) -> bool {
-    matches!(
-        (tool, operation),
-        ("planner", "verify") | ("workspace", "rollback") | ("verifier", "run")
-    )
+    capability::operation(tool, operation).is_some_and(|op| op.privileged)
 }
 
 /// Deterministic default for `simulator run` when no seed is supplied; a fixed
@@ -152,6 +139,7 @@ pub fn run(
         tool,
         args,
         human_approved,
+        None,
         None,
     )
 }
@@ -177,6 +165,33 @@ pub fn run_governed(
         args,
         human_approved,
         read_policy.cloned(),
+        None,
+    )
+}
+
+/// Same governed path, with cooperative cancellation for registered adapters.
+#[allow(clippy::too_many_arguments)]
+pub fn run_governed_cancellable(
+    root: &Path,
+    state_dir: &Path,
+    tenant: &str,
+    task: &str,
+    tool: &str,
+    args: &[String],
+    human_approved: bool,
+    read_policy: Option<&jani_core::permissions::Policy>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value, String> {
+    run_inner(
+        root,
+        state_dir,
+        tenant,
+        task,
+        tool,
+        args,
+        human_approved,
+        read_policy.cloned(),
+        cancelled,
     )
 }
 
@@ -190,14 +205,29 @@ fn run_inner(
     args: &[String],
     human_approved: bool,
     read_policy: Option<jani_core::permissions::Policy>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Value, String> {
     if !TOOLS.contains(&tool) {
         return Err(format!("unknown native tool: {tool}"));
     }
     let op = args.first().map(String::as_str).unwrap_or("");
     let rest = &args[usize::from(!args.is_empty())..];
+    let descriptor = capability::operation(tool, op).ok_or("unknown native operation")?;
+    descriptor.validate(rest.len())?;
+    if descriptor.scope == capability::Scope::RepositoryFile {
+        descriptor
+            .repository_resource(&rest[descriptor.path_index.ok_or("missing path index")?])?;
+    }
+    if (tool, op) == ("workspace", "capabilities") {
+        return Ok(
+            serde_json::json!({"version":1,"authority":"advisory","families":capability::catalogue()}),
+        );
+    }
     let mut s = state::State::open(root, state_dir, tenant, task)?;
     s.read_policy = read_policy;
+    if let Some(result) = engineering::invoke(&s, tool, op, rest, cancelled) {
+        return result;
+    }
     match tool {
         "index" => match op {
             "build" => repo::build(&mut s),
