@@ -133,7 +133,14 @@ fn files_under(dir: &Path) -> Vec<String> {
                 if path.is_dir() {
                     walk(base, &path, out);
                 } else {
-                    out.push(path.strip_prefix(base).unwrap().display().to_string());
+                    out.push(
+                        path.strip_prefix(base)
+                            .unwrap()
+                            .components()
+                            .map(|c| c.as_os_str().to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    );
                 }
             }
         }

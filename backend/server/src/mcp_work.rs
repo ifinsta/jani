@@ -1163,6 +1163,19 @@ mod tests {
         );
         let effect=sha256_hex(&jani_core::crypto::canonical_json(&json!({"tenant":call.tenant,"task":call.task_id,"server":call.server_id,"audience":contract.server.audience,"operation":call.operation,"resource":call.resource,"arguments":call.arguments})).unwrap());
         assert!(ledger.status(&effect).unwrap().is_none());
+        // The production Windows token reader deliberately fails closed until
+        // ACL ownership can be proved. Assert that boundary, rather than
+        // expecting the Unix-only token admission path to succeed.
+        if cfg!(windows) {
+            assert_eq!(
+                crate::mcp::reserve_test_read(&execute, call.arguments.clone())
+                    .unwrap_err()
+                    .to_string(),
+                "MCP_TOKEN_FILE_ACL_UNVERIFIED"
+            );
+            assert!(ledger.status(&effect).unwrap().is_none());
+            return;
+        }
         crate::mcp::reserve_test_read(&execute, call.arguments.clone()).unwrap();
         assert_eq!(
             ledger.status(&effect).unwrap().as_deref(),
