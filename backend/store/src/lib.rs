@@ -5,6 +5,7 @@ pub mod cloud_intake;
 pub mod dispatch;
 pub mod mcp_ledger;
 pub mod mirror;
+pub mod preferences;
 pub mod tasks;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};

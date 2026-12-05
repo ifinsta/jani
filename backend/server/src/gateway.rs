@@ -150,6 +150,7 @@ pub struct ModelGateway<'a> {
     prompt_tokens: std::sync::atomic::AtomicU64,
     /// Where kept images are, when this run may send them.
     images: Option<std::path::PathBuf>,
+    operator_guidance: String,
 }
 
 fn provider_from_base(base: &str) -> String {
@@ -175,6 +176,14 @@ impl<'a> ModelGateway<'a> {
             authority,
             crate::provider::fallbacks()?,
         )
+    }
+
+    pub fn use_effort(&mut self, effort: Arc<crate::model::EffortSettings>) {
+        self.routes[0].model.use_effort(effort);
+    }
+
+    pub fn use_operator_guidance(&mut self, guidance: String) {
+        self.operator_guidance = guidance;
     }
 
     fn with_fallbacks(
@@ -256,6 +265,7 @@ impl<'a> ModelGateway<'a> {
             authority,
             prompt_tokens: Default::default(),
             images: (!cfg.governed() && cfg.vision != Some(false)).then(|| cfg.state_dir.clone()),
+            operator_guidance: String::new(),
         })
     }
 
@@ -415,7 +425,8 @@ impl<'a> ModelGateway<'a> {
         }
         let (redacted, envelopes) = self.blame(
             ModelFault::Blocked,
-            self.governance.prepare_model_request(messages),
+            self.governance
+                .prepare_model_request_with_system_suffix(messages, &self.operator_guidance),
         )?;
         let redacted = crate::images::expand(messages, redacted, self.images.as_deref());
         for route in &self.routes {
@@ -484,7 +495,8 @@ impl<'a> ModelGateway<'a> {
         }
         let (redacted, envelopes) = self.blame(
             ModelFault::Blocked,
-            self.governance.prepare_model_request(messages),
+            self.governance
+                .prepare_model_request_with_system_suffix(messages, &self.operator_guidance),
         )?;
         let redacted = crate::images::expand(messages, redacted, self.images.as_deref());
         for route in &self.routes {

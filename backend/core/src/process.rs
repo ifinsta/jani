@@ -203,7 +203,8 @@ pub fn execute_with_admission(
         };
         // Model credentials must never reach child processes, build scripts, or test code.
         cmd.env_remove(crate::env::API_KEY)
-            .env_remove(crate::env::OPENAI_API_KEY);
+            .env_remove(crate::env::OPENAI_API_KEY)
+            .env_remove(crate::env::BRAVE_SEARCH_API_KEY);
         for name in credential_env_names {
             cmd.env_remove(name);
         }
@@ -306,7 +307,8 @@ pub struct Service {
 /// from its environment.
 pub fn spawn_service(cmd: &mut Command, credential_env_names: &[String]) -> JResult<Service> {
     cmd.env_remove(crate::env::API_KEY)
-        .env_remove(crate::env::OPENAI_API_KEY);
+        .env_remove(crate::env::OPENAI_API_KEY)
+        .env_remove(crate::env::BRAVE_SEARCH_API_KEY);
     for name in credential_env_names {
         cmd.env_remove(name);
     }

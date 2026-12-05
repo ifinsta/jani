@@ -7,10 +7,12 @@
 //! Redirects are followed by hand and each one passes the same checks.
 //!
 //! No proxy is used: a proxy resolves names itself, which would undo the pin.
-//! No cookie or credential is ever sent. What comes back is untrusted text.
+//! Page fetch sends no credentials. Web search sends its dedicated key only
+//! to the fixed search endpoint and refuses redirects. Replies are untrusted.
 
 use crate::config::JResult;
 use crate::web::{is_public_address, AllowedHost};
+use reqwest::header::HeaderValue;
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -25,6 +27,127 @@ const PAGE_BYTES: usize = 40_000;
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEARCH_HOST: &str = "api.search.brave.com";
+const SEARCH_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
+pub const SEARCH_RESOURCE: &str = "web:api.search.brave.com/res/v1/web/search";
+pub const SEARCH_LIMIT: usize = 8;
+
+pub fn search_key(cfg: &crate::config::Config) -> Option<HeaderValue> {
+    if !cfg.web_search || cfg.governed() || std::env::var("JANI_UI_PROXIED").as_deref() == Ok("1") {
+        return None;
+    }
+    let key = std::env::var(crate::env::BRAVE_SEARCH_API_KEY).ok()?;
+    if key.is_empty() || key.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let mut header = HeaderValue::from_str(&key).ok()?;
+    header.set_sensitive(true);
+    Some(header)
+}
+
+pub fn search_query(query: &str) -> JResult<&str> {
+    let query = query.trim();
+    if query.is_empty()
+        || query.chars().count() > 600
+        || query.split_whitespace().count() > 75
+        || query.chars().any(char::is_control)
+    {
+        return Err(
+            "Use a search query of 1–600 characters and at most 75 words on one line.".into(),
+        );
+    }
+    Ok(query)
+}
+
+pub fn web_search(
+    query: &str,
+    limit: usize,
+    key: HeaderValue,
+    cancelled: Option<&AtomicBool>,
+) -> JResult<Value> {
+    let target = search_target(query, limit)?;
+    search_response(
+        on_thread(
+            target,
+            Instant::now() + TIMEOUT,
+            cancelled,
+            Some(key.clone()),
+        )?,
+        limit,
+        &key,
+    )
+}
+
+fn search_target(query: &str, limit: usize) -> JResult<Target> {
+    let query = search_query(query)?;
+    if !(1..=SEARCH_LIMIT).contains(&limit) {
+        return Err(format!("Search limit must be 1–{SEARCH_LIMIT}."));
+    }
+    let mut url = Url::parse(SEARCH_ENDPOINT).map_err(|_| "invalid search endpoint")?;
+    url.query_pairs_mut()
+        .append_pair("q", query)
+        .append_pair("count", &limit.to_string())
+        .append_pair("result_filter", "web")
+        .append_pair("text_decorations", "false");
+    checked(&[AllowedHost::parse(SEARCH_HOST)?], url)
+}
+
+fn search_response(reply: Reply, limit: usize, key: &HeaderValue) -> JResult<Value> {
+    let Reply::Body(body) = reply else {
+        return Err(
+            "The search provider redirected the request. Search redirects are refused.".into(),
+        );
+    };
+    if body.cut {
+        return Err("Search response exceeded the size limit.".into());
+    }
+    let value: Value =
+        serde_json::from_slice(&body.bytes).map_err(|_| "Invalid search response.")?;
+    if !value.is_object() || value["type"] == "ErrorResponse" {
+        return Err("Invalid search response.".into());
+    }
+    let results = value
+        .pointer("/web/results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|result| search_result(result, key))
+        .take(limit)
+        .collect::<Vec<_>>();
+    Ok(json!({"provider":"Brave Search","results":results}))
+}
+
+fn search_result(result: &Value, key: &HeaderValue) -> Option<Value> {
+    let raw_url = result["url"].as_str()?;
+    let url = Url::parse(raw_url).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || raw_url.len() > MAX_URL_BYTES
+    {
+        return None;
+    }
+    let title = result["title"].as_str().unwrap_or("");
+    let snippet = result["description"].as_str().unwrap_or("");
+    if key.to_str().is_ok_and(|key| {
+        [title, snippet, raw_url]
+            .iter()
+            .any(|text| text.contains(key))
+    }) {
+        return None;
+    }
+    let bounded = |text: &str, limit| {
+        crate::process::truncate(
+            &text
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .collect::<String>(),
+            limit,
+        )
+    };
+    Some(json!({"title":bounded(title,250),"url":url.as_str(),"snippet":bounded(snippet,700)}))
+}
 
 /// An address that passed the operator's list.
 #[derive(Clone, Debug)]
@@ -150,7 +273,7 @@ pub fn fetch(
     let deadline = Instant::now() + TIMEOUT;
     let mut current = target;
     for _ in 0..=MAX_REDIRECTS {
-        let reply = on_thread(current.clone(), deadline, cancelled)?;
+        let reply = on_thread(current.clone(), deadline, cancelled, None)?;
         match reply {
             Reply::Moved(location) => {
                 let next = current
@@ -184,10 +307,18 @@ enum Reply {
 }
 
 /// The request runs on its own thread so that Ctrl-C does not wait for it.
-fn on_thread(target: Target, deadline: Instant, cancelled: Option<&AtomicBool>) -> JResult<Reply> {
+fn on_thread(
+    target: Target,
+    deadline: Instant,
+    cancelled: Option<&AtomicBool>,
+    search_key: Option<HeaderValue>,
+) -> JResult<Reply> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err("cancelled by operator".into());
+    }
     let (send, receive) = channel();
     std::thread::spawn(move || {
-        let _ = send.send(request(&target, deadline));
+        let _ = send.send(request(&target, deadline, search_key));
     });
     loop {
         if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
@@ -201,7 +332,7 @@ fn on_thread(target: Target, deadline: Instant, cancelled: Option<&AtomicBool>) 
     }
 }
 
-fn request(target: &Target, deadline: Instant) -> JResult<Reply> {
+fn request(target: &Target, deadline: Instant, search_key: Option<HeaderValue>) -> JResult<Reply> {
     let addresses = resolve(target)?;
     let remaining = deadline
         .checked_duration_since(Instant::now())
@@ -215,13 +346,19 @@ fn request(target: &Target, deadline: Instant) -> JResult<Reply> {
         .user_agent(concat!("jani/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
-    let response = client
+    let mut request = client
         .get(target.url.clone())
-        .header(
+        .header("accept-encoding", "identity");
+    request = match search_key {
+        Some(key) => request
+            .header("accept", "application/json")
+            .header("x-subscription-token", key),
+        None => request.header(
             "accept",
             "text/html,text/markdown,text/plain,application/json;q=0.9,text/*;q=0.8",
-        )
-        .header("accept-encoding", "identity")
+        ),
+    };
+    let response = request
         .send()
         .map_err(|e| format!("request failed: {}", cause(&e.without_url())))?;
     let status = response.status();
@@ -602,6 +739,55 @@ fn decode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_target_limits_queries_to_the_fixed_provider() {
+        let target = search_target("  Celery & broker  ", 3).unwrap();
+        assert_eq!(target.resource(), SEARCH_RESOURCE);
+        assert_eq!(target.url.scheme(), "https");
+        assert_eq!(
+            target.url.query_pairs().collect::<Vec<_>>(),
+            vec![
+                ("q".into(), "Celery & broker".into()),
+                ("count".into(), "3".into()),
+                ("result_filter".into(), "web".into()),
+                ("text_decorations".into(), "false".into())
+            ]
+        );
+        assert!(search_target("a\nb", 1).is_err());
+        assert!(search_target(&"x ".repeat(76), 1).is_err());
+        assert!(search_target(&"x".repeat(601), 1).is_err());
+        assert!(search_target("Celery", SEARCH_LIMIT + 1).is_err());
+    }
+
+    #[test]
+    fn search_returns_bounded_public_result_metadata_and_refuses_redirects() {
+        let key = HeaderValue::from_static("fixture-brave-key");
+        let body = json!({"web":{"results":[
+            {"title":"Invalid","url":"file:///secret"},
+            {"title":"Credentials","url":"https://u:p@example.com"},
+            {"title":"Leaked key","url":"https://example.com/leak","description":"fixture-brave-key"},
+            {"title":"Celery","url":"https://docs.celeryq.dev/en/stable/","description":"Task queue"},
+            {"title":"Another","url":"https://example.com/"}
+        ]}});
+        let result = search_response(
+            Reply::Body(Body {
+                content_type: "application/json".into(),
+                bytes: serde_json::to_vec(&body).unwrap(),
+                cut: false,
+            }),
+            1,
+            &key,
+        )
+        .unwrap();
+        assert_eq!(
+            result["results"],
+            json!([
+                {"title":"Celery","url":"https://docs.celeryq.dev/en/stable/","snippet":"Task queue"}
+            ])
+        );
+        assert!(search_response(Reply::Moved("https://example.com/".into()), 1, &key).is_err());
+    }
 
     fn hosts(entries: &[&str]) -> Vec<AllowedHost> {
         entries

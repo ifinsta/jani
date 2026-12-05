@@ -230,10 +230,14 @@ fn connector_credentials(
 ) -> Result<BTreeMap<String, String>, String> {
     let mut credentials = BTreeMap::new();
     for name in names {
-        if [crate::env::API_KEY, crate::env::OPENAI_API_KEY]
-            .into_iter()
-            .chain(cfg.credential_env_names.iter().map(String::as_str))
-            .any(|reserved| reserved.eq_ignore_ascii_case(name))
+        if [
+            crate::env::API_KEY,
+            crate::env::OPENAI_API_KEY,
+            crate::env::BRAVE_SEARCH_API_KEY,
+        ]
+        .into_iter()
+        .chain(cfg.credential_env_names.iter().map(String::as_str))
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
         {
             return Err("model credentials cannot be used by the sidecar broker".into());
         }

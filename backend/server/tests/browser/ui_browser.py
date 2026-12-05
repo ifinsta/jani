@@ -35,7 +35,7 @@ try:
             p.on('pageerror', lambda e: errs.append(str(e)))
             p.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None)
             p.goto(url); p.wait_for_timeout(800)
-            nav = p.eval_on_selector_all('#rail a.nav[href]', 'a=>a.map(x=>x.getAttribute("href").slice(1))')
+            nav = p.eval_on_selector_all('#rail a.nav[href]:not([data-recent])', 'a=>a.map(x=>x.getAttribute("href").slice(1))')
             bad = []
             for n in nav:
                 p.evaluate('h=>location.hash=h', n); p.wait_for_timeout(500)
@@ -206,7 +206,7 @@ try:
                 p.click('#modeBtn'); p.click('#modeMenu [data-modeid=acceptEdits]'); p.wait_for_timeout(400)
                 check('Edit automatically is selectable from Plan', p.inner_text('#modeBtn').strip().startswith('Edit automatically'))
                 p.keyboard.press('Control+k'); p.keyboard.type('switch to manual'); p.wait_for_timeout(200); p.keyboard.press('Enter'); p.wait_for_timeout(500)
-                check('the palette switches modes too', p.evaluate('location.hash') == '#work' and p.inner_text('#modeBtn').strip().startswith('Manual'), p.inner_text('#modeBtn'))
+                check('the palette switches modes too', p.evaluate('location.hash.startsWith("#work/")') and p.inner_text('#modeBtn').strip().startswith('Manual'), p.inner_text('#modeBtn'))
                 p.evaluate('location.hash="#work"'); p.wait_for_timeout(400)
                 check('every switch is recorded in the journal', 'permission_mode_switched' in json.dumps(json.load(urllib.request.urlopen(urllib.request.Request(url.split('/#')[0] + '/api/journal?limit=300', headers={'X-Jani-Token': url.split('token=')[1]})))))
                 check('status bar shows the record, authority and model', all(t in p.inner_text('#status') for t in ['Record verified', 'Can edit files', 'scripted']))

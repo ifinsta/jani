@@ -6,6 +6,7 @@
 
 pub const API_KEY: &str = "JANI_API_KEY";
 pub const OPENAI_API_KEY: &str = "OPENAI_API_KEY";
+pub const BRAVE_SEARCH_API_KEY: &str = "BRAVE_SEARCH_API_KEY";
 pub const MODEL: &str = "JANI_MODEL";
 pub const OPENAI_MODEL: &str = "OPENAI_MODEL";
 pub const API_BASE: &str = "JANI_API_BASE";

@@ -441,6 +441,15 @@ impl Governance {
         &self,
         messages: &[Value],
     ) -> Result<(Vec<Value>, Vec<DataEnvelope>), String> {
+        self.prepare_model_request_with_system_suffix(messages, "")
+    }
+
+    /// Add operator guidance before applying the ordinary model egress checks.
+    pub fn prepare_model_request_with_system_suffix(
+        &self,
+        messages: &[Value],
+        suffix: &str,
+    ) -> Result<(Vec<Value>, Vec<DataEnvelope>), String> {
         let mut redacted = Vec::with_capacity(messages.len());
         let mut envelopes = Vec::new();
         for (index, message) in messages.iter().enumerate() {
@@ -448,6 +457,16 @@ impl Governance {
                 .get("role")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
+            let augmented = if index == 0 && role == "system" && !suffix.is_empty() {
+                message["content"].as_str().map(|content| {
+                    let mut message = message.clone();
+                    message["content"] = Value::String(format!("{content}{suffix}"));
+                    message
+                })
+            } else {
+                None
+            };
+            let message = augmented.as_ref().unwrap_or(message);
             let source = Provenance {
                 kind: "model-context".into(),
                 resource: format!("messages[{index}]:{role}"),

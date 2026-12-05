@@ -31,6 +31,7 @@ pub mod action {
     pub const MCP_PREFIX: &str = "mcp.";
     /// One page fetched from a host the operator allowed.
     pub const WEB_FETCH: &str = "web.fetch";
+    pub const WEB_SEARCH: &str = "web.search";
     pub const MODEL_INVOKE: &str = "model.invoke";
 
     /// Whole-turn lifecycle actions recorded in the journal: produced by the
@@ -79,6 +80,7 @@ pub enum Tool {
     ViewImage,
     /// Offered only when the operator named hosts with `--allow-fetch`.
     Fetch,
+    WebSearch,
     /// A tool of a configured MCP server. Its wire names are the server's
     /// (`mcp__SERVER__TOOL`), so it is not part of the fixed list.
     Mcp,
@@ -100,6 +102,7 @@ impl Tool {
         Self::Plugin,
         Self::ViewImage,
         Self::Fetch,
+        Self::WebSearch,
     ];
 
     pub fn name(self) -> &'static str {
@@ -117,6 +120,7 @@ impl Tool {
             Self::Checklist => "checklist",
             Self::Plugin => "plugin",
             Self::Fetch => "fetch",
+            Self::WebSearch => "web_search",
             Self::ViewImage => "view_image",
             Self::Mcp => "mcp",
         }

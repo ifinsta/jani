@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
+mod branches;
 mod mcp_dispatch;
+pub use branches::{BranchRequest, BranchVerification};
 pub use mcp_dispatch::McpDispatchItem;
 const DIR_NAME: &str = "tasks";
 const DB_NAME: &str = "state.sqlite3";
@@ -39,6 +41,12 @@ pub struct TaskSummary {
     pub approval_id: Option<String>,
     pub principal: String,
     pub updated_at: u64,
+}
+
+#[derive(Default)]
+pub struct TaskCanvas {
+    pub revision: i64,
+    pub markdown: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +154,28 @@ impl TaskStore {
                 messages_json TEXT NOT NULL,
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (tenant, task_id)
+            );
+            CREATE TABLE IF NOT EXISTS task_canvases (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL,
+                revision INTEGER NOT NULL, markdown TEXT NOT NULL,
+                PRIMARY KEY (tenant, task_id),
+                FOREIGN KEY (tenant, task_id) REFERENCES task_sessions (tenant, task_id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS task_conversation (
+                position INTEGER PRIMARY KEY, tenant TEXT NOT NULL, task_id TEXT NOT NULL,
+                entry_json TEXT NOT NULL,
+                FOREIGN KEY (tenant, task_id) REFERENCES task_sessions (tenant, task_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS task_conversation_order ON task_conversation (tenant, task_id, position);
+            CREATE TABLE IF NOT EXISTS task_conversation_branches (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, receipt_json TEXT NOT NULL,
+                PRIMARY KEY (tenant, task_id),
+                FOREIGN KEY (tenant, task_id) REFERENCES task_sessions (tenant, task_id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS task_conversation_preferences (
+                tenant TEXT NOT NULL, task_id TEXT NOT NULL, title TEXT, deleted INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tenant, task_id),
+                FOREIGN KEY (tenant, task_id) REFERENCES task_sessions (tenant, task_id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS restricted_mcp_sessions (
                 tenant TEXT NOT NULL, task_id TEXT NOT NULL,
@@ -1393,6 +1423,177 @@ impl TaskStore {
         Self::load_checkpoint(&self.conn, tenant, task_id)
     }
 
+    pub fn task_belongs_to(
+        &self,
+        tenant: &str,
+        task_id: &str,
+        principal: &str,
+        workspace: &str,
+    ) -> Result<bool, String> {
+        Self::owns_conversation(&self.conn, tenant, task_id, principal, workspace)
+    }
+
+    fn owns_conversation(
+        conn: &Connection,
+        tenant: &str,
+        task_id: &str,
+        principal: &str,
+        workspace: &str,
+    ) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_sessions
+                 WHERE tenant=?1 AND task_id=?2 AND principal=?3 AND workspace=?4
+                   AND NOT EXISTS(SELECT 1 FROM task_conversation_preferences
+                       WHERE tenant=?1 AND task_id=?2 AND deleted=1))",
+            params![tenant, task_id, principal, workspace],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Change an owned workspace conversation without changing its execution record.
+    /// `None` marks the conversation deleted in the workspace.
+    pub fn update_conversation(
+        &self,
+        tenant: &str,
+        task_id: &str,
+        principal: &str,
+        workspace: &str,
+        title: Option<&str>,
+    ) -> Result<bool, String> {
+        self.conn.execute(
+            "INSERT INTO task_conversation_preferences (tenant,task_id,title,deleted)
+             SELECT tenant,task_id,?5,?6 FROM task_sessions
+             WHERE tenant=?1 AND task_id=?2 AND principal=?3 AND workspace=?4
+             ON CONFLICT(tenant,task_id) DO UPDATE SET title=excluded.title, deleted=excluded.deleted
+             WHERE task_conversation_preferences.deleted=0",
+            params![tenant, task_id, principal, workspace, title, title.is_none()],
+        ).map(|changed| changed > 0).map_err(|error| error.to_string())
+    }
+
+    pub fn conversation(
+        &self,
+        tenant: &str,
+        task_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT position,entry_json FROM task_conversation WHERE tenant=?1 AND task_id=?2
+             ORDER BY position DESC LIMIT ?3",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = query
+            .query_map(params![tenant, task_id, limit], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        let mut entries = rows
+            .map(|row| {
+                let (position, encoded) = row.map_err(|error| error.to_string())?;
+                let mut entry: Value =
+                    serde_json::from_str(&encoded).map_err(|error| error.to_string())?;
+                entry
+                    .as_object_mut()
+                    .ok_or("invalid conversation entry")?
+                    .insert(
+                        "historyPosition".into(),
+                        Value::String(position.to_string()),
+                    );
+                Ok::<_, String>(entry)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.reverse();
+        Ok(entries)
+    }
+
+    pub fn append_conversation(
+        &self,
+        tenant: &str,
+        task_id: &str,
+        entry: &Value,
+    ) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "INSERT INTO task_conversation (tenant, task_id, entry_json) VALUES (?1, ?2, ?3)",
+                params![tenant, task_id, entry.to_string()],
+            )
+            .map(|_| self.conn.last_insert_rowid())
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn seed_conversation(
+        &mut self,
+        tenant: &str,
+        task_id: &str,
+        entries: &[Value],
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_conversation WHERE tenant=?1 AND task_id=?2)",
+                params![tenant, task_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if !exists {
+            let mut insert = tx.prepare("INSERT INTO task_conversation (tenant, task_id, entry_json) VALUES (?1, ?2, ?3)")
+                .map_err(|error| error.to_string())?;
+            for entry in entries {
+                insert
+                    .execute(params![tenant, task_id, entry.to_string()])
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn canvas(&self, tenant: &str, task_id: &str) -> Result<TaskCanvas, String> {
+        self.conn
+            .query_row(
+                "SELECT revision, markdown FROM task_canvases WHERE tenant=?1 AND task_id=?2",
+                params![tenant, task_id],
+                |row| {
+                    Ok(TaskCanvas {
+                        revision: row.get(0)?,
+                        markdown: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map(|canvas| canvas.unwrap_or_default())
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn save_canvas(
+        &self,
+        tenant: &str,
+        task_id: &str,
+        expected: i64,
+        markdown: &str,
+    ) -> Result<bool, String> {
+        let changed = if expected == 0 {
+            self.conn.execute(
+                "INSERT INTO task_canvases (tenant, task_id, revision, markdown)
+                 VALUES (?1, ?2, 1, ?3) ON CONFLICT (tenant, task_id) DO NOTHING",
+                params![tenant, task_id, markdown],
+            )
+        } else {
+            self.conn.execute(
+                "UPDATE task_canvases SET markdown=?4, revision=revision+1
+                 WHERE tenant=?1 AND task_id=?2 AND revision=?3",
+                params![tenant, task_id, expected, markdown],
+            )
+        };
+        changed
+            .map(|rows| rows == 1)
+            .map_err(|error| error.to_string())
+    }
+
     fn dispatch_owns_task(
         conn: &Connection,
         tenant: &str,
@@ -1473,31 +1674,71 @@ impl TaskStore {
         tenant: &str,
         status_filter: Option<&str>,
     ) -> Result<Vec<TaskSummary>, String> {
+        self.list_for(tenant, status_filter, None)
+    }
+
+    pub fn list_for(
+        &self,
+        tenant: &str,
+        status_filter: Option<&str>,
+        owner: Option<(&str, &str)>,
+    ) -> Result<Vec<TaskSummary>, String> {
+        Ok(self
+            .list_rows(tenant, status_filter, owner)?
+            .into_iter()
+            .map(|(task, _)| task)
+            .collect())
+    }
+
+    pub fn list_conversations(
+        &self,
+        tenant: &str,
+        status_filter: Option<&str>,
+        principal: &str,
+        workspace: &str,
+    ) -> Result<Vec<(TaskSummary, Option<String>)>, String> {
+        self.list_rows(tenant, status_filter, Some((principal, workspace)))
+    }
+
+    fn list_rows(
+        &self,
+        tenant: &str,
+        status_filter: Option<&str>,
+        owner: Option<(&str, &str)>,
+    ) -> Result<Vec<(TaskSummary, Option<String>)>, String> {
+        let (principal, workspace) = owner.map_or((None, None), |(principal, workspace)| {
+            (Some(principal), Some(workspace))
+        });
         let mut out = Vec::new();
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT task_id,epoch,status,run_id,approval_id,principal,updated_at
-                 FROM task_sessions WHERE tenant=?1 ORDER BY updated_at DESC LIMIT 200",
+                "SELECT s.task_id,s.epoch,s.status,s.run_id,s.approval_id,s.principal,s.updated_at,p.title
+                 FROM task_sessions s LEFT JOIN task_conversation_preferences p USING(tenant,task_id)
+                 WHERE s.tenant=?1 AND (?2 IS NULL OR (s.principal=?2 AND s.workspace=?3 AND p.deleted IS NOT 1))
+                 ORDER BY s.updated_at DESC LIMIT 200",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![tenant], |r| {
-                Ok(TaskSummary {
-                    tenant: tenant.into(),
-                    task_id: r.get(0)?,
-                    epoch: r.get::<_, i64>(1)?.max(0) as u64,
-                    status: r.get(2)?,
-                    run_id: r.get(3)?,
-                    approval_id: r.get(4)?,
-                    principal: r.get(5)?,
-                    updated_at: r.get::<_, i64>(6)?.max(0) as u64,
-                })
+            .query_map(params![tenant, principal, workspace], |r| {
+                Ok((
+                    TaskSummary {
+                        tenant: tenant.into(),
+                        task_id: r.get(0)?,
+                        epoch: r.get::<_, i64>(1)?.max(0) as u64,
+                        status: r.get(2)?,
+                        run_id: r.get(3)?,
+                        approval_id: r.get(4)?,
+                        principal: r.get(5)?,
+                        updated_at: r.get::<_, i64>(6)?.max(0) as u64,
+                    },
+                    r.get(7)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
         for row in rows {
             let item = row.map_err(|e| e.to_string())?;
-            if status_filter.is_none_or(|f| item.status == f) {
+            if status_filter.is_none_or(|f| item.0.status == f) {
                 out.push(item);
             }
         }
@@ -1511,11 +1752,16 @@ impl TaskStore {
         let text: Option<Option<String>> = self
             .conn
             .query_row(
-                "SELECT CASE WHEN json_valid(messages_json) THEN
+                "SELECT COALESCE(
+                    (SELECT CAST(substr(json_extract(c.entry_json,'$.text'),1,2000) AS TEXT)
+                       FROM task_conversation AS c
+                      WHERE c.tenant=task_sessions.tenant AND c.task_id=task_sessions.task_id
+                        AND json_extract(c.entry_json,'$.kind')='you' ORDER BY c.position LIMIT 1),
+                    CASE WHEN json_valid(messages_json) THEN
                     (SELECT CAST(substr(json_extract(m.value,'$.content'),1,2000) AS TEXT)
                        FROM json_each(task_sessions.messages_json) AS m
                       WHERE json_extract(m.value,'$.role')='user' LIMIT 1)
-                 END
+                    END)
                  FROM task_sessions WHERE tenant=?1 AND task_id=?2",
                 params![tenant, task_id],
                 |r| r.get(0),

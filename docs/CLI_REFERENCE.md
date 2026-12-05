@@ -170,6 +170,16 @@ Jani can use tools from MCP servers you configure, local programs (standard inpu
 - Enterprise and signed MCP runs refuse this list; they use the [signed MCP gateway](MCP_GOVERNANCE.md). A run under a signed policy, identity or contract reads no default `mcp.json`, only one named explicitly, and the policy must permit each action.
 - Only tools are supported: no resources, prompts, sampling or OAuth sign-in. An HTTP server can take a bearer token from an environment variable.
 
+## Web search
+
+Set `BRAVE_SEARCH_API_KEY` in the process environment and launch a local, unmanaged Jani workspace with `--web-search`. Jani can send public search terms to Brave Search and receives titles, links, and snippets. The journal records the `web.search` action.
+
+```sh
+jani ui --web-search --allow-fetch docs.celeryq.dev
+```
+
+`--allow-fetch` authorizes Jani to open pages on the specified host. It is optional for search itself. [Brave Search API documentation](https://api-dashboard.search.brave.com/documentation/services/web-search)
+
 ## Web fetch
 
 `--allow-fetch HOST` (repeatable; `JANI_ALLOW_FETCH`) adds a `fetch` tool that reads one page. Without it the tool does not exist, and settings files cannot add hosts. `HOST` is a name (`docs.rs`), a wildcard for names below it (`*.example.com`), optionally with a port, or the local machine (`localhost:3000`).

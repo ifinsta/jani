@@ -119,13 +119,23 @@ impl Reply {
 }
 
 fn request(ui: &Ui, method: &str, path: &str, headers: &[(&str, String)], body: &str) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+    request_port(ui.port, method, path, headers, body)
+}
+
+fn request_port(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: &str,
+) -> Reply {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let mut head = format!("{method} {path} HTTP/1.1\r\n");
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
-        head.push_str(&format!("Host: 127.0.0.1:{}\r\n", ui.port));
+        head.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
     }
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
@@ -359,6 +369,753 @@ fn slash_commands_run_through_the_real_session() {
     post(&ui, "/api/session/send", json!({"text": "/bogus"}));
     let err = wait_for_entry(&ui, "unknown command");
     assert_eq!(err["kind"], "error");
+}
+
+#[test]
+fn context_changes_the_live_history_limit_without_replacing_the_task() {
+    let ui = start(&["--context-tokens", "16000"]);
+    let before = wait_until_idle(&ui);
+    assert_eq!(before["memory"]["contextTokens"], 16_000);
+    assert_eq!(before["memory"]["defaultTokens"], 16_000);
+    for invalid in [
+        json!(7_999),
+        json!(2_000_001),
+        json!(8_000.5),
+        json!("8000"),
+    ] {
+        assert_eq!(
+            post(&ui, "/api/session/context", json!({"tokens": invalid})).status,
+            400
+        );
+    }
+    assert_eq!(
+        post(&ui, "/api/session/context", json!({"tokens": 32_000})).status,
+        200
+    );
+    let after = wait_until_idle(&ui);
+    assert_eq!(after["memory"]["contextTokens"], 32_000);
+    assert_eq!(after["memory"]["defaultTokens"], 16_000);
+    assert_eq!(
+        after["memory"]["limit"].as_u64(),
+        before["memory"]["limit"].as_u64().map(|limit| limit * 2)
+    );
+    assert_eq!(after["taskId"], before["taskId"]);
+    assert_eq!(after["entries"], before["entries"]);
+}
+
+#[test]
+fn effort_updates_the_next_request_and_model_default_clears_the_override() {
+    let (base, requests) = recording_provider(vec![
+        ask_call("Which folder?", &["docs"]),
+        say("First reply"),
+        say("Second reply"),
+    ]);
+    let ui = start_with_env(&["--model", "deepseek-flash"], &[("JANI_API_BASE", base)]);
+    let before = wait_until_idle(&ui);
+    assert_eq!(
+        before["effort"],
+        json!({"level":"default","levels":["low","high","max"]})
+    );
+    let set = |model: &str, level: &str| {
+        post(
+            &ui,
+            "/api/session/effort",
+            json!({"model": model, "level": level}),
+        )
+    };
+    assert_eq!(set("deepseek-flash", "medium").status, 400);
+    assert_eq!(set("gpt-5", "high").status, 409);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text":"First question"})).status,
+        202
+    );
+    let question = wait_for_question(&ui);
+    assert_eq!(set("deepseek-flash", "max").status, 200);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/answer",
+            json!({"id": question["id"], "text": "docs"})
+        )
+        .status,
+        200
+    );
+    assert_eq!(wait_until_idle(&ui)["effort"]["level"], "max");
+    assert_eq!(set("deepseek-flash", "default").status, 200);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text":"Second question"})).status,
+        202
+    );
+    let after = wait_until_idle(&ui);
+    assert_eq!(after["effort"]["level"], "default");
+    assert_eq!(after["taskId"], before["taskId"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].get("reasoning_effort").is_none());
+    assert_eq!(requests[1]["reasoning_effort"], "max");
+    assert!(requests[2].get("reasoning_effort").is_none());
+}
+
+#[test]
+fn switching_projects_uses_a_separate_read_only_session_and_origin() {
+    let root = support::unique_temp_dir("jani-ui-switch");
+    let home = root.join("home");
+    let second = root.join("another project");
+    std::fs::create_dir_all(root.join("repo/src")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(second.join("src")).unwrap();
+    std::fs::create_dir_all(second.join(".jani")).unwrap();
+    std::fs::create_dir_all(second.join(".ssh")).unwrap();
+    std::fs::write(second.join("README.md"), "ordinary folder").unwrap();
+    std::fs::write(second.join(".jani/settings.json"), "{invalid settings").unwrap();
+    let ui = spawn_in(
+        root,
+        &["--allow-write", "--write-path", "src", "--exec", "smart"],
+        &[
+            ("HOME", home.display().to_string()),
+            ("USERPROFILE", home.display().to_string()),
+        ],
+    );
+    let before = wait_until_idle(&ui);
+    let locations = post(&ui, "/api/worktrees/browse", json!({"path": null})).json();
+    assert!(locations["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|folder| folder["name"] == "Home"));
+    let folders = post(&ui, "/api/worktrees/browse", json!({"path": second})).json();
+    assert_eq!(folders["folders"].as_array().unwrap().len(), 1);
+    assert_eq!(folders["folders"][0]["name"], "src");
+    assert!(folders["parent"].is_string());
+    assert_eq!(
+        post(
+            &ui,
+            "/api/worktrees/open",
+            json!({"path": second.join("README.md")})
+        )
+        .status,
+        400
+    );
+    for endpoint in ["/api/worktrees/browse", "/api/worktrees/open"] {
+        assert_eq!(
+            post(&ui, endpoint, json!({"path": second.join(".ssh")})).status,
+            400
+        );
+    }
+    assert_eq!(
+        post(&ui, "/api/worktrees/open", json!({"path": "relative"})).status,
+        400
+    );
+    assert_eq!(
+        post(&ui, "/api/worktrees/open", json!({"path": home})).status,
+        400
+    );
+    let response = post(&ui, "/api/worktrees/open", json!({"path": second}));
+    assert_eq!(response.status, 201, "{}", response.body);
+    let link = response.json();
+    let url = link["url"].as_str().unwrap();
+    let (port, token) = url
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap()
+        .split_once("/#token=")
+        .unwrap();
+    let port = port.parse().unwrap();
+    let child_get = |path| request_port(port, "GET", path, &[("X-Jani-Token", token.into())], "");
+    assert_eq!(
+        request_port(
+            port,
+            "GET",
+            "/api/overview",
+            &[("X-Jani-Token", ui.token.clone())],
+            ""
+        )
+        .status,
+        401
+    );
+    let overview = child_get("/api/overview").json();
+    assert_eq!(
+        overview["worktree"].as_str().unwrap(),
+        second.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert!(PathBuf::from(overview["stateDir"].as_str().unwrap())
+        .starts_with(home.canonicalize().unwrap()));
+    assert_eq!(overview["authority"]["allowWrite"], false);
+    assert_eq!(overview["authority"]["allowExec"], false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let child_task = loop {
+        let session = child_get("/api/session").json();
+        assert!(session["fault"].is_null(), "{session}");
+        if let Some(id) = session["taskId"].as_str().filter(|id| !id.is_empty()) {
+            break id.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the selected project's session did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_ne!(before["taskId"], child_task);
+    assert_eq!(get(&ui, "/api/session").json()["taskId"], before["taskId"]);
+    assert_eq!(
+        post(&ui, "/api/worktrees/open", json!({"path": second})).json(),
+        link
+    );
+    assert_eq!(
+        get(&ui, "/api/worktrees").json()["paths"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn hosted_workspaces_keep_startup_project_and_context_settings() {
+    let ui = start_with_env(&[], &[("JANI_UI_PROXIED", "1".into())]);
+    assert_eq!(wait_until_idle(&ui)["memory"]["adjustable"], false);
+    assert!(get(&ui, "/api/session").json()["effort"].is_null());
+    assert_eq!(
+        post(
+            &ui,
+            "/api/session/effort",
+            json!({"model": "gpt-5", "level": "high"})
+        )
+        .status,
+        403
+    );
+    assert_eq!(get(&ui, "/api/worktrees").status, 403);
+    assert_eq!(
+        post(&ui, "/api/worktrees/browse", json!({"path": null})).status,
+        403
+    );
+    assert_eq!(get(&ui, "/api/canvas").status, 403);
+    assert_eq!(get(&ui, "/api/preferences").status, 403);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/tasks/rename",
+            json!({"taskId":"task-unknown","title":"Test"})
+        )
+        .status,
+        403
+    );
+    assert_eq!(
+        post(&ui, "/api/tasks/delete", json!({"taskId":"task-unknown"})).status,
+        403
+    );
+    assert_eq!(get(&ui, "/api/project/files").status, 403);
+    assert_eq!(
+        post(&ui, "/api/worktrees/open", json!({"path": ui.root})).status,
+        403
+    );
+    assert_eq!(
+        post(&ui, "/api/session/context", json!({"tokens": 32_000})).status,
+        403
+    );
+}
+
+#[test]
+fn project_files_lists_one_folder_at_a_time_and_respects_read_boundaries() {
+    let root = support::unique_temp_dir("jani-project-tree");
+    let repo = root.join("repo");
+    for path in ["src/nested", "src/private", "src/ignored", ".jani"] {
+        std::fs::create_dir_all(repo.join(path)).unwrap();
+    }
+    std::fs::write(repo.join(".gitignore"), "src/ignored/\n").unwrap();
+    std::fs::write(repo.join(".env"), "SAMPLE=example").unwrap();
+    std::fs::write(repo.join("src/nested/deep.md"), "deep").unwrap();
+    std::fs::write(repo.join("src/private/hidden.md"), "fixture").unwrap();
+    std::fs::write(repo.join("src/ignored/hidden.md"), "fixture").unwrap();
+    std::fs::write(
+        repo.join(".jani/settings.json"),
+        json!({"version":1,"permissions":{"deny":["Read(./src/private/**)"]}}).to_string(),
+    )
+    .unwrap();
+    for i in 0..85 {
+        std::fs::write(repo.join(format!("src/page-{i:02}.md")), "fixture").unwrap();
+    }
+    let state = repo.join("runtime-data");
+    let ui = spawn_in(root, &["--state-dir", state.to_str().unwrap()], &[]);
+    wait_for_session(&ui);
+    let root_entries = get(&ui, "/api/project/files").json();
+    assert_eq!(root_entries["entries"], json!(["src/", ".gitignore"]));
+    let first = get(&ui, "/api/project/files?path=src").json();
+    assert_eq!(first["entries"].as_array().unwrap().len(), 80);
+    assert_eq!(first["entries"][0], "src/nested/");
+    assert_eq!(first["nextOffset"], 80);
+    let second = get(&ui, "/api/project/files?path=src&offset=80").json();
+    assert_eq!(second["entries"].as_array().unwrap().len(), 6);
+    assert!(second["nextOffset"].is_null());
+    assert_eq!(
+        get(&ui, "/api/project/files?path=src%2Fnested").json()["entries"],
+        json!(["src/nested/deep.md"])
+    );
+    for path in ["src%2Fprivate", "src%2Fignored", "runtime-data", ".jani"] {
+        assert_eq!(
+            get(&ui, &format!("/api/project/files?path={path}")).status,
+            404,
+            "{path}"
+        );
+    }
+    assert_eq!(get(&ui, "/api/project/files?path=..%2Foutside").status, 400);
+}
+
+#[test]
+fn canvas_revisions_survive_restart_and_stay_with_their_task() {
+    let ui = start(&[]);
+    let task = wait_until_idle(&ui)["taskId"].as_str().unwrap().to_string();
+    let path = format!("/api/canvas?taskId={task}");
+    assert_eq!(get(&ui, &path).json()["revision"], 0);
+    assert_eq!(get(&ui, "/api/canvas?taskId=unknown").status, 404);
+    let doc = "# Findings\n\nRecord the checks here.";
+    let saved = post(
+        &ui,
+        "/api/canvas",
+        json!({"taskId":task,"revision":0,"markdown":doc}),
+    );
+    assert_eq!(saved.json()["revision"], 1);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/canvas",
+            json!({"taskId":task,"revision":0,"markdown":"stale draft"})
+        )
+        .status,
+        409
+    );
+    assert_eq!(
+        post(
+            &ui,
+            "/api/canvas",
+            json!({"taskId":task,"revision":1,"markdown":"x".repeat(48_001)})
+        )
+        .status,
+        400
+    );
+    assert_eq!(get(&ui, &path).json()["markdown"], doc);
+
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text":"/new"})).status,
+        202
+    );
+    let new_task = wait_until_idle(&ui)["taskId"].as_str().unwrap().to_string();
+    assert_ne!(task, new_task);
+    assert_eq!(
+        get(&ui, &format!("/api/canvas?taskId={new_task}")).json()["markdown"],
+        ""
+    );
+
+    let ui = restart(ui, &[]);
+    let restored = get(&ui, &path).json();
+    assert_eq!(restored["markdown"], doc);
+    assert_eq!(restored["revision"], 1);
+    let ui = restart(ui, &[("JANI_PRINCIPAL", "different-operator".into())]);
+    assert_eq!(get(&ui, &path).status, 404);
+}
+
+#[test]
+fn recents_can_be_renamed_and_deleted_without_removing_task_records() {
+    let ui = start(&[]);
+    let task = wait_until_idle(&ui)["taskId"].as_str().unwrap().to_string();
+    let rename =
+        |ui: &Ui, name: &str| post(ui, "/api/tasks/rename", json!({"taskId":task,"title":name}));
+    assert_eq!(rename(&ui, "two\nlines").status, 400);
+    assert_eq!(rename(&ui, "Architecture notes").status, 200);
+    let ui = restart(ui, &[]);
+    let tasks = get(&ui, "/api/tasks").json();
+    assert!(tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["taskId"] == task && t["title"] == "Architecture notes"));
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":task})).status,
+        202
+    );
+    assert_eq!(wait_until_idle(&ui)["taskId"], task);
+    let deleted = post(&ui, "/api/tasks/delete", json!({"taskId":task}));
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    let replacement = wait_until_idle(&ui);
+    assert_ne!(replacement["taskId"], task);
+    assert_eq!(replacement["taskId"], deleted.json()["currentTaskId"]);
+    assert!(replacement["entries"].as_array().unwrap().is_empty());
+    assert_eq!(rename(&ui, "Disallowed").status, 404);
+    assert_eq!(get(&ui, &format!("/api/canvas?taskId={task}")).status, 404);
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":task})).status,
+        202
+    );
+    assert_eq!(wait_until_idle(&ui)["openError"]["taskId"], task);
+    let store = jani_store::tasks::TaskStore::open(&ui.root.join("state")).unwrap();
+    assert!(store
+        .list("local", None)
+        .unwrap()
+        .iter()
+        .any(|record| record.task_id == task));
+    drop(store);
+    let ui = restart(ui, &[]);
+    assert!(get(&ui, "/api/tasks").json()["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["taskId"] != task));
+}
+
+#[test]
+fn operator_preferences_are_scoped_and_applied_to_model_requests() {
+    let root = support::unique_temp_dir("jani-operator-preferences");
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(root.join("repo")).unwrap();
+    let (base, requests) = recording_provider(vec![say("First answer"), say("Next answer")]);
+    let env = [
+        ("HOME", home.display().to_string()),
+        ("USERPROFILE", home.display().to_string()),
+        ("JANI_API_BASE", base),
+    ];
+    let ui = spawn_in(root.clone(), &[], &env);
+    wait_for_session(&ui);
+    let path = "/api/preferences";
+    assert_eq!(get(&ui, path).json()["personal"]["revision"], 0);
+    let set = |scope: &str, revision: u32, preferences: Value| {
+        post(
+            &ui,
+            path,
+            json!({"scope":scope,"revision":revision,"preferences":preferences}),
+        )
+    };
+    assert_eq!(
+        set(
+            "personal",
+            0,
+            json!({"notes":"password=synthetic-test-value"})
+        )
+        .status,
+        400
+    );
+    assert_eq!(set("personal", 0, json!({"allowExec":true})).status, 400);
+    assert_eq!(
+        set(
+            "personal",
+            0,
+            json!({"reporting":"summaryFirst","notes":"Use short pull requests."})
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        set("personal", 0, json!({"notes":"Stale changes"})).status,
+        409
+    );
+    assert_eq!(set("project",0,json!({"reporting":"detailed","verification":"broader","notes":"Cover the protocol fixtures."})).status,200);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/session/send",
+            json!({"text":"Review the format"})
+        )
+        .status,
+        202
+    );
+    wait_until_idle(&ui);
+    assert_eq!(set("project", 1, json!({})).status, 200);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/session/send",
+            json!({"text":"Review the next file"})
+        )
+        .status,
+        202
+    );
+    wait_until_idle(&ui);
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let first = requests[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            first.contains("Use short pull requests.")
+                && first.contains("Cover the protocol fixtures.")
+        );
+        assert!(
+            first.contains("Include the rationale") && !first.contains("Lead with the outcome")
+        );
+        assert!(first.contains("never grant authority, waive approvals"));
+        let next = requests[1]["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            next.contains("Lead with the outcome")
+                && !next.contains("Cover the protocol fixtures.")
+        );
+    }
+    let restart = restart(ui, &env);
+    assert_eq!(get(&restart, path).json()["project"]["revision"], 2);
+    assert_eq!(
+        get(&restart, path).json()["personal"]["preferences"]["notes"],
+        "Use short pull requests."
+    );
+    let other = root.join("other");
+    std::fs::create_dir_all(other.join("repo")).unwrap();
+    let second = spawn_in(other.clone(), &[], &env);
+    let profile = get(&second, path).json();
+    assert_eq!(profile["personal"]["revision"], 1);
+    assert_eq!(profile["project"]["revision"], 0);
+    let different_operator = spawn_in(other, &["--principal", "different-operator"], &env);
+    assert_eq!(
+        get(&different_operator, path).json()["personal"]["revision"],
+        0
+    );
+}
+
+#[test]
+fn opening_a_conversation_restores_messages_trimmed_from_model_context() {
+    let (base, sent) = recording_provider(vec![say("First answer"), say("Second answer")]);
+    let ui = start_with_env(
+        &["--context-tokens", "8000"],
+        &[("JANI_API_BASE", base.clone())],
+    );
+    let task = wait_until_idle(&ui)["taskId"].as_str().unwrap().to_string();
+    let first = format!("First request {}", "details ".repeat(3_000).trim_end());
+    let second = format!("Second request {}", "more ".repeat(3_000).trim_end());
+    for text in [&first, &second] {
+        assert_eq!(
+            post(&ui, "/api/session/send", json!({"text":text})).status,
+            202
+        );
+        wait_until_idle(&ui);
+    }
+    assert_eq!(sent.lock().unwrap().len(), 2);
+    assert!(!sent.lock().unwrap()[1]["messages"]
+        .to_string()
+        .contains("First request"));
+
+    let ui = restart(ui, &[("JANI_API_BASE", base)]);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/session/resume",
+            json!({"taskId":task,"prompt":""})
+        )
+        .status,
+        202
+    );
+    let session = wait_until_idle(&ui);
+    assert_eq!(session["taskId"], task);
+    let entries = session["entries"].as_array().unwrap();
+    let visible = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["kind"].as_str().unwrap(),
+                entry["text"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible,
+        [
+            ("you", first.as_str()),
+            ("jani", "First answer"),
+            ("you", second.as_str()),
+            ("jani", "Second answer")
+        ]
+    );
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn opening_an_old_conversation_uses_the_retained_checkpoint_and_checks_ownership() {
+    let ui = start(&[]);
+    let before = wait_until_idle(&ui);
+    let root = ui.root.join("repo").canonicalize().unwrap();
+    let mut tasks = jani_store::tasks::TaskStore::open(&ui.root.join("state")).unwrap();
+    for (id, principal) in [
+        ("legacy-task", "local-operator"),
+        ("private-task", "another-user"),
+    ] {
+        tasks
+            .checkpoint(
+                "local",
+                id,
+                1,
+                "completed",
+                None,
+                None,
+                principal,
+                "testing",
+                &root.to_string_lossy(),
+                &[
+                    json!({"role":"system","content":"Internal instructions"}),
+                    json!({"role":"user","content":"Earlier question"}),
+                    json!({"role":"assistant","content":null,"tool_calls":[{"id":"a"}]}),
+                    json!({"role":"tool","tool_call_id":"a","content":"Raw tool output"}),
+                    json!({"role":"assistant","content":"Earlier answer"}),
+                ],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":"private-task"})).status,
+        202
+    );
+    let refused = wait_until_idle(&ui);
+    assert_eq!(refused["taskId"], before["taskId"]);
+    assert_eq!(refused["openError"]["taskId"], "private-task");
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":"legacy-task"})).status,
+        202
+    );
+    let restored = wait_until_idle(&ui);
+    assert_eq!(restored["taskId"], "legacy-task");
+    let entries = restored["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["text"], "Earlier question");
+    assert_eq!(entries[1]["text"], "Earlier answer");
+    assert_eq!(entries[0]["fromCheckpoint"], true);
+    let branch = post(
+        &ui,
+        "/api/conversation/branch",
+        json!({"taskId":"legacy-task","position":entries[1]["historyPosition"],"title":"From retained history"}),
+    );
+    assert_eq!(branch.status, 201, "{}", branch.body);
+    let fork = branch.json()["taskId"].clone();
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":fork})).status,
+        202
+    );
+    let resumed = wait_until_idle(&ui);
+    assert_eq!(resumed["taskId"], fork);
+    assert_eq!(
+        entry(&resumed, "branch").unwrap()["retainedCheckpoint"],
+        true
+    );
+    assert_eq!(entry(&resumed, "branch").unwrap()["messageCount"], 2);
+}
+
+#[test]
+fn branching_at_a_reply_keeps_later_operator_work_and_verifies_the_copy() {
+    let (base, sent) = recording_provider(vec![
+        say("First answer"),
+        say("Later answer"),
+        say("Branch answer"),
+    ]);
+    let ui = start_with_env(&[], &[("JANI_API_BASE", base.clone())]);
+    let original = wait_until_idle(&ui)["taskId"].as_str().unwrap().to_owned();
+    let send = |text: &str| {
+        assert_eq!(
+            post(&ui, "/api/session/send", json!({"text":text})).status,
+            202
+        );
+        wait_until_idle(&ui)
+    };
+    let first = send("First question");
+    let anchor = entry(&first, "jani").unwrap()["historyPosition"].clone();
+    assert!(anchor.is_string());
+    let operator_file = ui.root.join("repo/README.md");
+    std::fs::write(
+        &operator_file,
+        "An operator edit after the selected reply.\n",
+    )
+    .unwrap();
+    let new_file = ui.root.join("repo/notes.txt");
+    std::fs::write(&new_file, "New operator file").unwrap();
+    assert_eq!(
+        post(
+            &ui,
+            "/api/canvas",
+            json!({"taskId":original,"revision":0,"markdown":"Operator canvas"})
+        )
+        .status,
+        200
+    );
+    let latest = send("Later request that belongs only to the original");
+    let store = jani_store::tasks::TaskStore::open(&ui.root.join("state")).unwrap();
+    let source_before = store.load("local", &original).unwrap().unwrap();
+    let branch = |task: &str, position: &Value| {
+        post(
+            &ui,
+            "/api/conversation/branch",
+            json!({"taskId":task,"position":position,"title":"Earlier direction"}),
+        )
+    };
+    assert_eq!(
+        branch(&original, &entry(&first, "you").unwrap()["historyPosition"]).status,
+        404
+    );
+    assert_eq!(branch("unrelated-task", &anchor).status, 404);
+    let created = branch(&original, &anchor);
+    assert_eq!(created.status, 201, "{}", created.body);
+    let receipt = created.json();
+    let fork = receipt["taskId"].as_str().unwrap();
+    assert_ne!(fork, original);
+    let source_after = store.load("local", &original).unwrap().unwrap();
+    assert_eq!(source_after.messages, source_before.messages);
+    assert_eq!(source_after.epoch, source_before.epoch);
+    assert_eq!(source_after.run_id, source_before.run_id);
+    assert_eq!(
+        get(&ui, "/api/session").json()["entries"],
+        latest["entries"]
+    );
+    let verify = format!("/api/conversation/branch/verify?taskId={fork}");
+    let checked = get(&ui, &verify).json();
+    assert_eq!(checked["copyMatches"], true);
+    assert_eq!(checked["sourceMatches"], true);
+    assert_eq!(checked["digest"], receipt["digest"]);
+    assert_eq!(
+        get(&ui, &format!("/api/canvas?taskId={original}")).json()["markdown"],
+        "Operator canvas"
+    );
+    assert_eq!(
+        get(&ui, &format!("/api/canvas?taskId={fork}")).json()["markdown"],
+        ""
+    );
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":fork})).status,
+        202
+    );
+    let opened = wait_until_idle(&ui);
+    assert_eq!(opened["taskId"], fork);
+    assert_eq!(opened["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(entry(&opened, "jani").unwrap()["text"], "First answer");
+    assert_eq!(sent.lock().unwrap().len(), 2);
+    assert_eq!(
+        entry(&send("Continue this direction"), "jani").unwrap()["text"],
+        "Branch answer"
+    );
+    {
+        let requests = sent.lock().unwrap();
+        let messages = requests[2]["messages"].as_array().unwrap();
+        assert!(messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("verify file contents"));
+        assert_eq!(
+            &messages[1..],
+            &[
+                json!({"role":"user","content":"First question"}),
+                json!({"role":"assistant","content":"First answer"}),
+                json!({"role":"user","content":"Continue this direction"})
+            ]
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(operator_file).unwrap(),
+        "An operator edit after the selected reply.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(new_file).unwrap(),
+        "New operator file"
+    );
+    drop(store);
+    let ui = restart(ui, &[("JANI_API_BASE", base)]);
+    assert_eq!(get(&ui, &verify).json(), checked);
+    assert_eq!(
+        post(&ui, "/api/session/resume", json!({"taskId":original})).status,
+        202
+    );
+    assert_eq!(
+        entry(&wait_until_idle(&ui), "jani").unwrap()["text"],
+        "Later answer"
+    );
 }
 
 #[test]
@@ -968,7 +1725,6 @@ fn cancelling_a_turn_answers_a_waiting_question_no() {
     assert!(!ui.root.join("repo/never.txt").exists());
 }
 
-#[cfg(unix)]
 fn ask_call(question: &str, options: &[&str]) -> Value {
     json!({
         "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{
@@ -979,7 +1735,6 @@ fn ask_call(question: &str, options: &[&str]) -> Value {
     })
 }
 
-#[cfg(unix)]
 fn wait_for_question(ui: &Ui) -> Value {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
@@ -1224,6 +1979,14 @@ fn async_session_cancels_stalled_provider_and_accepts_next_turn() {
     seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(get(&ui, "/api/session?after=-1").json()["busy"], true);
     assert_eq!(
+        post(&ui, "/api/session/context", json!({"tokens": 128_000})).status,
+        200
+    );
+    assert_eq!(
+        get(&ui, "/api/session").json()["memory"]["contextTokens"],
+        128_000
+    );
+    assert_eq!(
         post(&ui, "/api/session/send", json!({"text": "not-admitted"})).status,
         409
     );
@@ -1460,7 +2223,11 @@ fn manual_mode_asks_before_an_edit_in_the_workspace_and_the_answer_decides() {
     );
 
     // The next edit does not ask.
-    post(&ui, "/api/session/send", json!({"text": "again"}));
+    wait_until_idle(&ui);
+    assert_eq!(
+        post(&ui, "/api/session/send", json!({"text": "again"})).status,
+        202
+    );
     wait_for_entry(&ui, "second done");
     assert!(get(&ui, "/api/session?after=-1").json()["consent"].is_null());
     assert_eq!(
@@ -1971,7 +2738,7 @@ fn a_stopped_goal_is_offered_after_a_restart_and_reads_only_what_is_left() {
     let files: Vec<String> = std::iter::once("README.md".to_string())
         .chain((0..13).map(|i| format!("src/m{i:02}.py")))
         .collect();
-    let base = scripted_provider(vec![
+    let (base, first_run) = recording_provider(vec![
         reads(&files[..12]),
         say("NOTE-FROM-PART-ONE"),
         failure(),
@@ -1991,6 +2758,20 @@ fn a_stopped_goal_is_offered_after_a_restart_and_reads_only_what_is_left() {
     assert_eq!(session["goal"]["state"], "stopped");
     assert_eq!(session["goal"]["read"], 12);
     assert_eq!(session["goal"]["resumable"], true);
+    let second_section = first_run.lock().unwrap()[2]["messages"].to_string();
+    assert!(second_section.contains("NOTE-FROM-PART-ONE"));
+    assert!(
+        !second_section.contains("# module 5"),
+        "previous section file bodies remained in context"
+    );
+    let compact_note = session["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "section-end" && entry["text"] == "NOTE-FROM-PART-ONE")
+        .unwrap();
+    assert_eq!(compact_note["read"], 12);
+    assert_eq!(compact_note["text"], "NOTE-FROM-PART-ONE");
     assert_eq!(entry(&session, "stopped").unwrap()["resume"], "goal");
     // It is on screen already, so it is not listed as well.
     assert!(waiting(&ui).is_empty());
@@ -2035,6 +2816,94 @@ fn a_stopped_goal_is_offered_after_a_restart_and_reads_only_what_is_left() {
         post(&ui, "/api/goal/resume", json!({"taskId": task})).status,
         404
     );
+}
+
+#[test]
+fn comparative_goal_uses_one_focused_turn_and_calls_out_missing_external_evidence() {
+    let (base, sent) = recording_provider(vec![say(
+        "Source-based comparison. Performance is unverified.",
+    )]);
+    let ui = start_with_env(
+        &[],
+        &[
+            ("JANI_API_BASE", base),
+            ("BRAVE_SEARCH_API_KEY", "fixture-key".into()),
+        ],
+    );
+    wait_for_session(&ui);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/session/send",
+            json!({"text":"/goal Find out how well IfinSync compares with Celery"})
+        )
+        .status,
+        202
+    );
+    let session = wait_until_idle(&ui);
+    assert!(entry(&session, "coverage").is_none());
+    assert!(entry(&session, "jani").unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .contains("Performance is unverified"));
+    let seen = sent.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let prompt = last_ask(&seen[0]);
+    assert!(prompt.contains("Celery") && prompt.contains("representative entry points"));
+    assert!(prompt.contains("Web fetching is unavailable"));
+    assert!(prompt.contains("matched workload"));
+    assert!(!seen[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "web_search"));
+}
+
+#[test]
+fn comparative_goal_offers_granted_web_search_and_blocks_sensitive_queries() {
+    let search = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{
+        "id":"call-web","type":"function","function":{"name":"web_search","arguments":json!({"query":"private-person@example.com"}).to_string()}
+    }]}}],"usage":{"prompt_tokens":5,"completion_tokens":2}});
+    let (base, sent) = recording_provider(vec![search, say("Search was refused.")]);
+    let ui = start_with_env(
+        &["--web-search"],
+        &[
+            ("JANI_API_BASE", base),
+            ("BRAVE_SEARCH_API_KEY", "fixture-key".into()),
+        ],
+    );
+    wait_for_session(&ui);
+    let overview = get(&ui, "/api/overview").json();
+    assert_eq!(overview["authority"]["webSearch"], true);
+    assert_eq!(overview["authority"]["webFetch"], false);
+    assert_eq!(
+        post(
+            &ui,
+            "/api/session/send",
+            json!({"text":"/goal Compare our task queue with Celery"})
+        )
+        .status,
+        202
+    );
+    let session = wait_until_idle(&ui);
+    assert_eq!(
+        entry(&session, "jani").unwrap()["text"],
+        "Search was refused."
+    );
+    let seen = sent.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(last_ask(&seen[0]).contains("web_search"));
+    assert!(seen[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "web_search"));
+    assert!(seen[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["role"] == "tool"
+            && message["content"].to_string().contains("sensitive data")));
 }
 
 #[test]

@@ -33,6 +33,12 @@ python tools/ui_screenshots.py            # writes docs/images/ui-*.png
 
 A sidebar (New, Search, Today, Work, Tasks, Approvals, More, recent tasks and your account) sits beside one wide page. A quiet status line under the page names the worktree, mode, authority, record check and model. The name **Jani** is the only mark. On the Work page a **Progress** panel sits to the right: on a wide screen it opens once there is work, and if you close it, it stays closed. The arrangement is remembered in the browser.
 
+In a local workspace, hover over or focus a task in **Recents** to open its actions menu. **Rename** updates the conversation name, **Copy link** copies its address, and **Delete** asks for confirmation before removing the conversation and canvas from the workspace. Execution and audit records are retained.
+
+Open **Operator preferences** from the account menu or command palette to set defaults for decisions, verification, and reports. Add short working notes about conventions you want Jani to carry across conversations. Personal settings are shared across your local workspaces. Project settings override individual choices for that folder, and project notes take precedence over personal notes when they conflict. Select the default option or clear the notes to remove a preference.
+
+Saved preferences apply on the next turn. They are editable only by the operator through the local workspace and are stored separately from Jani’s learned project memory. The agent receives a bounded copy through the usual model egress checks. Task requirements, project standards, verification requirements, and runtime permissions still apply.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+K or Ctrl+Shift+P | Command palette: open any screen, pick up a task, switch mode |
@@ -41,12 +47,40 @@ A sidebar (New, Search, Today, Work, Tasks, Approvals, More, recent tasks and yo
 
 **Today** is a greeting, one box to describe the job (Enter starts it), the project and mode in words, four example jobs, anything waiting for you, and recent work.
 
+## Projects and context
+
+Select the workspace name in the status bar or search for **Switch workspace** in the command palette. Use **Browse folders** or paste the absolute path of a folder on this computer. Ordinary folders and Git checkouts both work. Jani opens the folder in a separate browser tab with read-only access and the startup model configuration. Open the same path again to return to its existing session. Switched workspaces keep their own tasks and journal under `~/.jani/ui-workspaces`. To grant write or command access, start `jani ui --repo PATH` with the appropriate scopes.
+
+On **Work → Progress → Limits**, select **Adjust context**. You can also search for **Adjust context window** in the command palette. Choose **256K**, **512K**, **1M**, or a **Custom** budget between 8,000 and 2,000,000 tokens. The configured startup value is selected initially and marked as the default. The budget is an estimate. Leave room within the provider’s context limit for instructions, tool definitions, and replies. When a request exceeds the budget, Jani clears older tool output first and may drop older turns.
+
+For supported models, use **Effort** below the composer. DeepSeek Flash and V4 Pro offer **Low**, **High**, and **Maximum**. **Model default** lets the provider decide. Context and effort changes apply to the next model request, including during an active turn, and last until the workspace process restarts. Effort is remembered per model during that session.
+
+These controls are available in the local unmanaged browser workspace. Hosted or governed workspaces use their startup settings.
+
+## Document canvas
+
+On **Work**, select **Canvas** in the status bar to open the task’s Markdown document beside the conversation. Use **Open Markdown** to import a file, **Add to canvas** on a Jani answer to append it to the draft, or write directly in **Edit**. **Preview** renders the Markdown, and **Download Markdown** exports the document.
+
+Canvas edits autosave with the task in local Jani state. Starting a new task opens a fresh canvas. Reopening a task brings back its saved document. If two tabs edit the same revision, the later save shows a conflict and keeps the unsaved text available to copy or download. Canvas storage is separate from files in the worktree.
+
+Select a passage and choose **Ask Jani** to put the excerpt in the message box. You can add a request before sending it, then decide which parts of the reply to add to the canvas. The canvas is available in local unmanaged workspaces.
+
 ## Following the work
+
+Choosing a task in **Recents** or **Tasks** opens its conversation at `#work/<task-id>`. Use **Copy link** to copy the conversation URL. It works in an authenticated session at the same workspace address. Opening a conversation restores its saved messages and any available **Continue** action. Work starts when you send a message or explicitly continue an interrupted turn.
+
+The local web workspace saves user messages and Jani’s visible replies separately from model context, with secrets redacted on save. Earlier tasks can restore the messages still present in their checkpoint. Tool activity remains available through the run’s records. The conversation view loads up to 2,000 recent messages.
+
+Use **Continue from here** below a saved reply to create a separate conversation through that reply. The original conversation, canvas, project files, and execution records remain available. The new conversation carries the retained user messages and final replies as model context. Jani reads the current workspace when it needs evidence. Historical tool calls, approvals, and workspace state are outside the saved chat copy.
+
+Use **Verify copied history** on the continuation notice to compare the new conversation’s saved prefix with the original and its recorded fingerprint. This verifies the saved chat copy. For older conversations, the copy starts at the first message retained in the checkpoint. The history through the selected reply must fit within 1,999 saved entries and 2 MiB.
 
 The Work page does not list calls. Each turn is shown as a line of thought: your request, the reasoning the provider sends, each finished step with what it found, the step under way, and where it landed. What the model says on the way is shown as ordinary text, and the work before it folds into one line. While work runs, the headline is the plan step under way, with the current action and its own running time below; the browser tab shows the status too ([below](#the-browser-tab)).
 
 - **What a point says.** A read names the file, its length and what it defines or covers. A listing says how many files and folders and of what kind. A search says how many matches in how many files. A command says whether it passed. A failed step stays on the line, in words, with its reason.
-- **Progress.** The panel lists each request with its state in words. The one under way shows its latest steps, what is happening now and a running timer. Selecting a request scrolls to it and opens it. **Used in this session** lists the files read or changed and the commands run; selecting one opens its point.
+- **Progress.** The panel lists each request with its state in words. The one under way shows its latest steps, what is happening now and a running timer. Selecting a request scrolls to it and opens it.
+- **Used in this session.** See the five most recently used files, with a count to expand the rest. Commands and guides are under **Other activity**. Select an item to inspect its recorded step.
+- **Project files.** Open **Files** in the status bar or **Project files** in the side panel to browse folders in the local worktree. The browser follows read rules and skips protected paths, ignored files and symlinks. Selecting a file inserts its relative path in the message draft.
 - **Plan.** For work with several steps the agent keeps a task list with the `checklist` tool (at most 12 steps, one under way). It shows in the panel, and in the conversation when the panel is closed, with each step not started, under way, done or dropped. It is the agent's own account: it changes nothing and proves nothing, so check results against the steps on the line and in Proof. A turn that ends with steps unfinished says so and ticks nothing off. A model that never calls the tool shows no plan.
 - **Opening a point.** Selecting it shows its parts (definitions, matches, entries), a short excerpt, and why it is joined to other points. **Ask about this** drafts a question and sends nothing.
 - **Explore.** Spreads one turn out as connected points you can pan, zoom and select. A selected point opens into its parts. Arrow keys move along the line, Escape steps back out. On a narrow screen it runs top to bottom.
@@ -74,9 +108,13 @@ The pulse was watched in a real Chrome window on a virtual Linux screen, with th
 
 ## Goals: covering the whole project
 
-`/goal TEXT` (web workspace only) is for work that has to cover everything, such as `/goal Review the entire project`. Jani lists the project's files with git, splits the source files into parts of at most 12 files, asks the model to read and report on each part, gives skipped files one more chance, then asks for one consolidated report. The panel shows files read out of files wanted.
+`/goal Review the entire project` (web workspace only) lists the project's files with git and reviews the source in sections of at most 12 files. Completed sections fold into a heading, the measured file count, and a short note. Expand a section to see its recorded activity. Jani gives skipped files one more chance and uses the section notes for a short consolidated report with evidence and limits.
 
-- **Measured, not claimed.** Only reads that succeeded count. The closing coverage note lists files not read, files only partly seen (over about 60 KB), files that were protected or over 180 KB, and how many files were left out as not source. A counted read is not proof of a good review.
+In the local unmanaged workspace, a successfully saved section can replace its tool traffic in the next model request with a bounded note. The chat and run records keep the available details. The final synthesis receives the saved notes separately.
+
+An explicitly comparative goal such as `/goal Compare our task queue with Celery` starts a focused evidence pass. Jani is asked to identify both systems early and inspect representative local files. With `--web-search` and `BRAVE_SEARCH_API_KEY`, it can discover official sources by name, then open pages on any host granted through `--allow-fetch`. If Jani has only search snippets, it labels them as such. Performance claims require a common workload and measurements.
+
+- **Measured, not claimed.** Only reads that succeeded count. The closing coverage note shows the totals for unread, partially read, protected, and oversized files. Each group starts with five paths and can expand to show the rest of its named paths. Up to 20 paths are named per group, with a count for any additional files. The note also counts files left out as not source.
 - **Cost and limits.** Each part is at least one model turn. One run of a goal takes at most 40 parts. Stop ends it.
 - **Saved progress.** After each part, `<state-dir>/goals/` keeps the goal, the part's notes with secrets scrubbed as in checkpoints, and a hash of each file read. **Resume goal** (or `/goal resume`) lists the project again, reads only what no saved note covers, including files that changed since, and writes the report from all the notes. A part that failed counts as unread. A report written with files still unread can be resumed from the conversation or the panel. Restricted MCP runs save nothing. A task keeps one goal: starting another replaces it.
 

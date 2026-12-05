@@ -783,6 +783,8 @@ pub fn action_profile(action: &str) -> (Effect, RiskTier) {
         (Effect::ExternalWrite, RiskTier::R3)
     } else if action == names::MODEL_INVOKE {
         (Effect::ModelInvoke, RiskTier::R1)
+    } else if action == names::WEB_SEARCH {
+        (Effect::Read, RiskTier::R1)
     } else {
         (Effect::Read, RiskTier::R0)
     }

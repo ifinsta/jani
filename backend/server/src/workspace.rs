@@ -21,6 +21,7 @@ pub const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// It leaves space for the envelope inside the agent's tool output limit.
 const READ_PAGE_BYTES: usize = 52_000;
 pub const MAX_LIST_ENTRIES: usize = 240;
+const PROJECT_PAGE_SIZE: usize = 80;
 const MAX_LIST_DEPTH: u8 = 2;
 const MAX_SCAN_ENTRIES: usize = 50_000;
 pub const MAX_SEARCH_MATCHES: usize = 100;
@@ -266,16 +267,30 @@ impl<'a> Workspace<'a> {
     /// Breadth-first walk of `base`, nearest entries first. Protected and
     /// symlinked entries, Jani's own state and ignored files are left out. A
     /// directory the caller named is listed even if it is itself ignored.
-    fn walk(&self, base: &Path, max_depth: Option<u8>) -> JResult<Walked> {
+    fn walk(&self, base: &Path, max_depth: Option<u8>, project_tree: bool) -> JResult<Walked> {
         let root = &self.cfg.root;
+        let project_state = project_tree
+            .then(|| self.cfg.state_dir.canonicalize().ok())
+            .flatten();
         let mut stack: Vec<Rc<Gitignore>> = Vec::new();
         if base != root {
             let mut ancestor = root.clone();
             let inside = base.strip_prefix(root).map_err(|e| e.to_string())?;
             stack.extend(ignore_matcher(&ancestor, root).map(Rc::new));
-            let parts: Vec<_> = inside.components().collect();
-            for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            for part in inside.components() {
                 ancestor.push(part.as_os_str());
+                if project_tree {
+                    let relative = ancestor.strip_prefix(root).map_err(|e| e.to_string())?;
+                    if project_state.as_deref() == Some(ancestor.as_path())
+                        || !self.project_path_visible(relative, &ancestor, true)
+                        || is_ignored(&stack, &ancestor, true)
+                    {
+                        return Err("folder is outside the project tree".into());
+                    }
+                }
+                if ancestor == base {
+                    break;
+                }
                 stack.extend(ignore_matcher(&ancestor, root).map(Rc::new));
             }
             if is_ignored(&stack, base, true) {
@@ -308,7 +323,10 @@ impl<'a> Workspace<'a> {
                 }
                 let p = e.path();
                 let name = p.strip_prefix(root).map_err(|e| e.to_string())?;
-                if is_secret(name) || p == self.cfg.state_dir {
+                if is_secret(name)
+                    || p == self.cfg.state_dir
+                    || project_state.as_deref() == Some(p.as_path())
+                {
                     continue;
                 }
                 let kind = e.file_type().map_err(|e| e.to_string())?;
@@ -316,7 +334,11 @@ impl<'a> Workspace<'a> {
                     continue;
                 }
                 let relative = name.to_string_lossy().replace('\\', "/");
-                if !self.visible(&relative, kind.is_dir()) {
+                if project_tree {
+                    if !self.project_path_visible(name, &p, kind.is_dir()) {
+                        continue;
+                    }
+                } else if !self.visible(&relative, kind.is_dir()) {
                     continue;
                 }
                 if is_ignored(&stack, &p, kind.is_dir()) {
@@ -326,7 +348,7 @@ impl<'a> Workspace<'a> {
                 if kind.is_dir() {
                     walked.files.push((relative, true));
                     if max_depth.is_none_or(|max| depth < max) {
-                        queue.push_back((p, depth + 1, stack.clone()));
+                        queue.push_back((p, depth.saturating_add(1), stack.clone()));
                     }
                 } else {
                     walked.files.push((relative, false));
@@ -336,11 +358,77 @@ impl<'a> Workspace<'a> {
         Ok(walked)
     }
 
+    pub(crate) fn inventory_paths(&self) -> JResult<impl Iterator<Item = String>> {
+        let walked = self.walk(&self.cfg.root, None, true)?;
+        if walked.incomplete {
+            return Err("The workspace could not be fully listed for this goal.".into());
+        }
+        Ok(walked
+            .files
+            .into_iter()
+            .filter_map(|(path, directory)| (!directory).then_some(path)))
+    }
+
+    fn project_path_visible(&self, relative: &Path, path: &Path, directory: bool) -> bool {
+        let Some(name) = relative.to_str() else {
+            return false;
+        };
+        if name.chars().any(char::is_control) || (!cfg!(windows) && name.contains('\\')) {
+            return false;
+        }
+        if path == self.cfg.state_dir
+            || relative.components().any(|part| {
+                crate::config::ignored_component(
+                    &part.as_os_str().to_string_lossy().to_ascii_lowercase(),
+                )
+            })
+        {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if !fs::symlink_metadata(path).is_ok_and(|meta| meta.file_attributes() & 0x400 == 0) {
+                return false;
+            }
+        }
+        self.visible(&name.replace('\\', "/"), directory)
+    }
+
+    /// Immediate children for the project browser. Folders must be reachable
+    /// through the same filtered tree, including when requested by URL.
+    pub fn project_children(&self, directory: &str, offset: usize) -> JResult<Listing> {
+        if offset > MAX_SCAN_ENTRIES {
+            return Err("project page offset is out of range".into());
+        }
+        let base = self.directory(directory)?;
+        let mut listing = self.walk(&base, Some(0), true)?;
+        listing
+            .files
+            .sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let total = listing.files.len();
+        let entries: Vec<_> = listing
+            .files
+            .into_iter()
+            .skip(offset)
+            .take(PROJECT_PAGE_SIZE)
+            .map(|(path, directory)| if directory { format!("{path}/") } else { path })
+            .collect();
+        let reached = offset + entries.len();
+        Ok(Listing {
+            entries,
+            total,
+            next_offset: (reached < total).then_some(reached),
+            ignored: listing.ignored,
+            incomplete: listing.incomplete,
+        })
+    }
+
     /// Without a glob: the entries near `dir`. With one: every matching file below it.
     pub fn list(&self, dir: &str, glob: Option<&str>, offset: usize) -> JResult<Listing> {
         let base = self.directory(dir)?;
         let depth = glob.is_none().then_some(MAX_LIST_DEPTH);
-        let walked = self.walk(&base, depth)?;
+        let walked = self.walk(&base, depth, false)?;
         let all: Vec<String> = walked
             .files
             .into_iter()
@@ -385,7 +473,7 @@ impl<'a> Workspace<'a> {
             .build()
             .map_err(|e| format!("invalid search pattern: {e}"))?;
         let base = self.directory(dir)?;
-        let walked = self.walk(&base, None)?;
+        let walked = self.walk(&base, None, false)?;
         let mut found = Found {
             incomplete: walked.incomplete,
             ..Default::default()
@@ -687,6 +775,27 @@ mod tests {
         for path in [".env", ".ENV", ".env::$DATA", ".ENV::$DATA"] {
             assert!(ws.read(path).is_err(), "{path}");
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_plain_workspace_supports_goal_inventory() {
+        let root = temp_root();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/guide.md"), "A guide").unwrap();
+        fs::write(root.join(".gitignore"), "scratch.md\n").unwrap();
+        fs::write(root.join("scratch.md"), "ignored").unwrap();
+        fs::write(root.join(".env.md"), "protected").unwrap();
+        let cfg = test_config(root.clone());
+        let inventory = crate::goal::inventory(&cfg).unwrap();
+        assert_eq!(
+            inventory
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["notes/guide.md"]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

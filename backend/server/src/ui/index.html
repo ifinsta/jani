@@ -123,6 +123,11 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5;stro
 .sb .nav.recent .t{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sb .nav.recent .dot{order:2;width:7px;height:7px;border-radius:50%;background:var(--text-3);flex:none;display:none}
 .sb .nav.recent .dot.warn{display:block;background:var(--warn)} .sb .nav.recent .dot.live{display:block;background:var(--brand);animation:breathe 1.6s ease-in-out infinite}
+.recent-row{position:relative}
+.recent-row:has(.recent-actions) .recent{padding-right:34px}
+.recent-actions{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:28px;height:28px;opacity:0;color:var(--text-2)}
+.recent-row:hover .recent-actions,.recent-row:focus-within .recent-actions,.recent-actions[aria-expanded="true"]{opacity:1}
+@media(hover:none){.recent-actions{opacity:1}}
 .orgbox{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 2px 6px;padding:8px 10px;border-radius:10px;background:var(--surface-2);font-size:12px}
 .sb-foot{position:relative;display:flex;align-items:center;gap:4px;padding:10px 8px;border-top:1px solid var(--line)}
 .acctbtn{display:flex;align-items:center;gap:10px;flex:1;min-width:0;height:40px;padding:0 8px;border:0;border-radius:10px;background:none;cursor:pointer;text-align:left}
@@ -265,7 +270,28 @@ tbody tr:first-child td{border-top:0}
 .work2[data-panel="closed"]{grid-template-columns:minmax(0,1fr)}
 .work2[data-panel="closed"] .ctx{display:none}
 .work2>*{min-height:0;min-width:0}
+.work2[data-canvas="open"]{grid-template-columns:minmax(0,1fr) minmax(0,1.08fr)}
+.work2[data-canvas="open"] .ctx{display:none}
+.canvas-pane{display:grid;grid-template-rows:auto minmax(0,1fr);border-left:1px solid var(--line);background:var(--surface);min-height:0}
+.canvas-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}
+.canvas-head h2{font-size:15px;margin:0 auto 0 0}
+.canvas-state{padding:0 14px;min-height:0;align-self:center;font-size:12px;overflow-wrap:anywhere}
+.canvas-body{min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto}
+.canvas-edit,.canvas-preview{width:100%;height:100%;min-height:0;margin:0;border:0;overflow:auto;padding:clamp(16px,3vw,42px);background:var(--surface);color:var(--text);overflow-wrap:anywhere}
+.canvas-edit{resize:none;font:14px/1.65 var(--mono)}
+.canvas-preview{font-size:15px;user-select:text}
+.canvas-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px;border-top:1px solid var(--line)}
+.canvas-foot .canvas-state{padding:0;margin-right:auto}
+@media(max-width:760px){
+  .work2[data-canvas="open"]{grid-template-columns:minmax(0,1fr)}
+  .work2[data-canvas="open"] .run{display:none}
+  .canvas-pane{border-left:0}
+  .canvas-head{padding-left:52px;gap:6px}
+}
 .run{display:flex;flex-direction:column;min-height:0}
+.thread-head{display:flex;align-items:center;gap:8px;min-height:42px;padding:4px 16px;border-bottom:1px solid var(--line)}
+.thread-head h2{font-size:14px;font-weight:600;margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-history{margin:0 0 14px;font-size:13px;color:var(--text-3)}
 .run-body{flex:1;min-height:0;overflow:auto;padding:28px 20px 16px;scroll-behavior:smooth}
 .col{max-width:var(--col);margin:0 auto;width:100%}
 .stream{display:flex;flex-direction:column;gap:18px}
@@ -348,10 +374,27 @@ pre.rawpre{margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);background
 .interrupted .what{flex:1 1 260px;min-width:0;display:flex;flex-direction:column}
 .interrupted .what b{font-weight:550;overflow-wrap:anywhere}
 .interrupted .what span{font-size:12.5px;color:var(--text-3);overflow-wrap:anywhere}
-.interrupted .acts{display:flex;gap:6px}
+.interrupted .acts{display:flex;gap:6px;flex-wrap:wrap}
 .interrupted .foot{font-size:12px;color:var(--text-3);padding:6px 2px 0;max-width:none}
 @media (pointer:coarse){.interrupted .btn,.unfinished .btn,.goal .btn{height:44px}}
-.note.cover{white-space:pre-wrap;overflow-wrap:anywhere}
+.note.cover{overflow-wrap:anywhere}
+.cover.cover-text{white-space:pre-wrap}
+.cover p{margin:0}
+.cover .cover-summary{font-weight:600}
+.cover section{margin-top:12px}
+.cover h3{margin:0;font:inherit;font-weight:600}
+.cover ul{margin:4px 0 0;padding-left:20px}
+.cover details summary{width:fit-content;cursor:pointer;margin-top:4px}
+.cover summary:hover{text-decoration:underline}
+.cover details[open] .cover-expand,.cover details:not([open]) .cover-collapse{display:none}
+.cover .cover-foot{margin-top:12px}
+.cover .cover-omitted{margin-top:4px}
+.goal-section{border:1px solid var(--line);border-radius:var(--r-m);margin:10px 0;background:var(--surface)}
+.goal-section summary{padding:10px 12px;cursor:pointer}
+.goal-section summary small{margin-left:8px;color:var(--text-3)}
+.goal-section .section-gist{display:block;margin:4px 0 0 16px;color:var(--text-2);overflow-wrap:anywhere}
+.goal-section[open] .section-gist{display:none}
+.goal-section .section-log{padding:4px 12px;border-top:1px solid var(--line)}
 .skip{position:absolute;left:8px;top:-60px;z-index:100;padding:8px 14px;border-radius:var(--r-s);background:var(--accent);color:var(--on-accent)}
 .skip:focus{top:8px}
 .jr-what{font-size:13px;color:var(--text-2);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
@@ -372,7 +415,7 @@ pre.rawpre{margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);background
 .tline ul li.now{color:var(--text);font-weight:500} .tline ul li.wait{color:var(--warn)} .tline ul li.bad{color:var(--bad)}
 .plan{margin-top:8px}
 .jr>.plan{margin:0;padding:6px 0 10px}
-.work2[data-panel="open"] .jr>.plan{display:none}
+.work2[data-panel="open"]:not([data-canvas="open"]):not([data-details="files"]) .jr>.plan{display:none}
 .plan-h{display:flex;justify-content:space-between;gap:12px;margin:0 0 6px;font-size:12px;color:var(--text-3)}
 .plan-h b{font-weight:600;color:var(--text-2)}
 .plan-f{margin:6px 0 0;font-size:12px;color:var(--text-3)}
@@ -410,6 +453,10 @@ pre.rawpre{margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);background
 .racts .ibtn:hover{color:var(--text)}
 .racts .ibtn[aria-pressed="true"]{background:var(--surface-3);color:var(--text)}
 .racts .age{margin-left:8px;font-size:12px;color:var(--text-3)}
+.branch-note p{margin:6px 0}
+.branch-note .row{flex-wrap:wrap;gap:8px}
+.branch-note output{overflow-wrap:anywhere}
+.branch-preview{padding:8px 10px;border-left:2px solid var(--line-strong);overflow-wrap:anywhere}
 .fbk{display:flex;flex-direction:column;gap:8px;max-width:520px;margin-top:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--surface)}
 .fbk label{font-size:13px;font-weight:550}
 .fbk textarea{width:100%;resize:vertical;border:1px solid var(--line-strong);border-radius:var(--r);background:var(--bg);color:var(--text);font:inherit;padding:8px 10px}
@@ -427,6 +474,8 @@ pre.rawpre{margin:8px 0 0;padding:10px 12px;font:12px/1.5 var(--mono);background
 .used button span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .used button:hover span{text-decoration:underline}
 .used button small{font-size:12px;color:var(--text-3)}
+.used button.used-more{width:auto;color:var(--text-2);margin-top:6px}
+.used button.used-more:hover{text-decoration:underline}
 .nodes2{list-style:none;margin:0;padding:0;position:relative}
 .gn{position:relative;padding-left:var(--in,0px)}
 .gn[data-depth="1"]{--in:30px}.gn[data-depth="2"]{--in:60px}.gn-more[data-depth="1"]{--in:30px}.gn-more[data-depth="2"]{--in:60px}
@@ -529,6 +578,45 @@ div.gn-b{cursor:default}
 .modechip.bypass,.runbar .modechip.bypass{background:var(--bad-tint);color:var(--bad)}
 
 /* ---------- menus, palette, dialogs ---------- */
+.settings-dialog{position:fixed;inset:0;margin:auto;width:min(450px,calc(100vw - 32px));height:fit-content;max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain;padding:20px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow-pop)}
+.settings-dialog::backdrop{background:#0008}
+.settings-dialog h2{margin:0 0 10px;font-size:18px}
+.settings-dialog p{margin:0 0 12px}
+.settings-dialog label{display:block;margin-bottom:5px}
+.settings-dialog input{width:100%;padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:var(--r-s)}
+.settings-dialog .row{margin-top:14px;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.settings-dialog .error-text{color:var(--bad);margin-top:8px}
+.preferences-dialog{width:min(540px,calc(100vw - 32px))}
+.preferences-fields{display:grid;gap:12px}
+.preferences-fields select,.preferences-fields textarea{display:block;width:100%;border:1px solid var(--line-strong);border-radius:var(--r-s);padding:8px 10px;background:var(--bg);color:var(--text)}
+.preferences-fields textarea{resize:vertical;min-height:5em}
+.preferences-fields small{display:block;margin-top:4px}
+.preferences-dialog .seg{margin:0 0 14px}
+.preferences-dialog #preferencesStatus{margin:8px 0 0;color:var(--ok)}
+.settings-dialog fieldset{border:0;padding:0;margin:0 0 10px;min-width:0}
+.settings-dialog legend{margin:0 0 6px}
+.settings-choices{display:flex;flex-wrap:wrap;gap:6px}
+.settings-choices label{position:relative;margin:0;cursor:pointer}
+.settings-choices input{position:absolute;width:1px;height:1px;opacity:0}
+.settings-choices span{display:block;padding:7px 10px;border:1px solid var(--line);border-radius:var(--r-s)}
+.settings-choices input:checked+span{border-color:var(--accent);background:var(--accent-tint);color:var(--text);font-weight:600}
+.settings-choices input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.context-ruler{margin:9px 0 13px}
+.context-ruler progress{width:100%;height:16px;accent-color:var(--accent)}
+.context-scale{position:relative;height:20px;border-top:1px solid var(--line);color:var(--text-2);font-size:11px;font-variant-numeric:tabular-nums}
+.context-scale span{position:absolute;transform:translateX(-50%);padding-top:3px}
+.context-scale span:before{content:'';position:absolute;height:3px;top:0;left:50%;border-left:1px solid var(--line)}
+.context-scale span:last-child{transform:translateX(-100%)}
+.worktree-options button{display:block;width:100%;text-align:left;overflow-wrap:anywhere;margin-bottom:6px}
+.workspace-path{display:flex;gap:8px;align-items:stretch}
+.workspace-path input{min-width:0}
+.workspace-path button{white-space:nowrap}
+.workspace-browser{margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:var(--r-s)}
+.workspace-browser-tools{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.workspace-browser p{margin:6px 0;overflow-wrap:anywhere}
+.workspace-folder-list{max-height:min(28vh,220px);overflow:auto}
+.workspace-folder-list button{display:flex;align-items:center;gap:8px}
+.memory-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:6px}
 .slash,.pmenu{position:absolute;left:0;right:0;bottom:calc(100% + 8px);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow-pop);padding:6px;z-index:20;max-height:min(46vh,420px);overflow:auto}
 .pmenu{right:auto;min-width:260px;max-width:min(360px,100%)}
 .pmenu.mmenu{min-width:300px;max-width:min(390px,100%)}
@@ -558,6 +646,9 @@ div.gn-b{cursor:default}
 .menu .rule{height:1px;background:var(--line);margin:4px 0}
 .menu .mi span{white-space:nowrap}
 .menu.dlmenu{position:fixed;left:0;top:0;bottom:auto;width:310px;z-index:70}
+.menu.recent-menu{position:fixed;left:0;top:0;bottom:auto;width:160px;z-index:71}
+.recent-dialog .danger{color:var(--bad);border-color:var(--bad)}
+.recent-dialog #recentDeleteName{font-weight:600;overflow-wrap:anywhere}
 .menu .mi.dl{flex-direction:column;align-items:flex-start;gap:1px;padding:8px 10px}
 .menu .mi.dl small{color:var(--text-3);font-size:12px;line-height:1.4}
 html[data-sidebar="collapsed"] .sb-foot .menu{position:fixed;left:8px;bottom:62px;width:260px}
@@ -594,6 +685,20 @@ html[data-sidebar="collapsed"] .sb-foot .menu{position:fixed;left:8px;bottom:62p
 .ctx{overflow:auto;border-left:1px solid var(--line);background:var(--side);padding-bottom:12px}
 .ctx .ctxhead{display:flex;align-items:center;padding:8px 8px 4px 18px;font-weight:600}
 .ctx .ctxhead span{flex:1}
+.ctx-tabs{flex:1;min-width:0}
+.ctx .ctxhead .ctx-tabs button{white-space:nowrap}
+.project-files .project-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.project-head h3{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-files p{margin:0 0 8px}
+.project-tree,.project-tree ul{list-style:none;margin:0;padding:0;min-width:0}
+.project-tree ul{margin-left:7px;padding-left:9px;border-left:1px solid var(--line)}
+.project-tree button.project-entry{display:flex;align-items:center;gap:6px;width:100%;min-width:0;text-align:left;padding:5px 2px;border:0;border-radius:var(--r-s);background:none;color:var(--text);cursor:pointer}
+.project-entry:hover{background:var(--surface-2)}
+.project-entry .i{width:14px;height:14px;flex:none;color:var(--text-3)}
+.project-entry span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-entry[aria-expanded="true"] .project-chevron{transform:rotate(90deg)}
+.project-entry:not([aria-expanded]){padding-left:22px}
+.project-tree .project-state{margin:5px 0 5px 20px;font-size:12px;color:var(--text-3)}
 .ctx section{padding:12px 18px;border-bottom:1px solid var(--line)}
 .ctx h3{margin-bottom:10px;color:var(--text-3);font-weight:500}
 .perm{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px;font-size:13px}
@@ -684,7 +789,11 @@ svg.edges path.flow{stroke-dasharray:4 7;animation:travel 1.6s linear infinite}
   .view.fill{padding:0}
   .work2{grid-template-columns:minmax(0,1fr)}
   .work2 .ctx{display:none}
+  .work2[data-panel="open"][data-details="files"]:not([data-canvas="open"]) .ctx{display:block;border-left:0;padding-top:46px}
+  .work2[data-panel="open"][data-details="files"]:not([data-canvas="open"]) .run{display:none}
   .run-body{padding:52px 12px 12px}
+  .thread-head{padding-left:52px;min-height:48px}
+  .thread-head+.run-body{padding-top:18px}
   .composer{padding:0 10px 4px}
   .status{justify-content:flex-start;overflow-x:auto;scrollbar-width:none}
   .status .opt,.status .gap{display:none}
@@ -719,11 +828,13 @@ svg.edges path.flow{stroke-dasharray:4 7;animation:travel 1.6s linear infinite}
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.500v13l11-6.500z"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.500" y="6.500" width="11" height="11" rx="1.500"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-7-6 15-2.500-6z"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.500h7l4 4V20.500H7z"/><path d="M14 3.500V8h4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a2 2 0 0 1 2-2H10l2 2h6.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.500" y="10.500" width="13" height="9" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 017 0v2.500"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.800"/></symbol>
     <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.800"/><path d="M5 6v12c0 1.500 3 2.800 7 2.800s7-1.300 7-2.800V6"/><path d="M5 12c0 1.500 3 2.800 7 2.800s7-1.300 7-2.800"/></symbol>
@@ -765,8 +876,90 @@ svg.edges path.flow{stroke-dasharray:4 7;animation:travel 1.6s linear infinite}
 <div class="scrim" id="scrim" hidden></div>
 <div class="pal" id="pal" hidden role="dialog" aria-modal="true" aria-label="Search pages, tasks and actions"><div class="pal-box"><div class="pal-in"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="palIn" type="text" autocomplete="off" placeholder="Search pages, tasks and actions" aria-label="Search pages, tasks and actions"><kbd>Esc</kbd></div><div class="pal-list" id="palList" role="listbox"></div></div></div>
 <div class="pal" id="plugDlg" hidden role="dialog" aria-modal="true" aria-labelledby="plugDlgT"><div class="pal-box"><div id="plugDlgBody"></div></div></div>
+<dialog class="settings-dialog" id="worktreeDialog" aria-labelledby="worktreeTitle">
+  <h2 id="worktreeTitle">Open a workspace</h2>
+  <p class="muted">Choose a folder on this computer. It opens read-only in a new tab.</p>
+  <div class="worktree-options" id="worktreeOptions" aria-label="Open workspaces"></div>
+  <form id="worktreeForm">
+    <label for="worktreePath">Folder path</label>
+    <div class="workspace-path"><input id="worktreePath" type="text" required maxlength="4096" autocomplete="off" spellcheck="false" autofocus><button class="btn" id="workspaceBrowse" type="button" aria-expanded="false" aria-controls="workspaceBrowser">Browse folders</button></div>
+    <div class="workspace-browser" id="workspaceBrowser" hidden>
+      <div class="workspace-browser-tools"><button class="btn" id="workspaceLocations" type="button">Locations</button><button class="btn" id="workspaceParent" type="button" hidden>Up one folder</button></div>
+      <p id="workspaceBrowsePath" tabindex="-1" aria-live="polite"></p>
+      <div class="worktree-options workspace-folder-list" id="workspaceFolderList" role="group" aria-label="Folders"></div>
+      <p class="muted" id="workspaceBrowseNote" role="status" hidden></p>
+    </div>
+    <p class="error-text" id="worktreeError" role="alert" hidden></p>
+    <div class="row"><button class="btn" id="worktreeCancel" type="button">Cancel</button><button class="btn primary" id="worktreeApply">Open workspace</button><a class="btn primary" id="worktreeLink" target="_blank" rel="noopener noreferrer" hidden>Open in new tab</a></div>
+  </form>
+</dialog>
+<dialog class="settings-dialog" id="contextDialog" aria-labelledby="contextTitle">
+  <h2 id="contextTitle">Context window</h2>
+  <p class="muted">Choose how much conversation to keep. Leave room within your model’s limit for instructions and replies.</p>
+  <form id="contextForm">
+    <fieldset><legend>Conversation tokens</legend><div class="settings-choices" id="contextChoices"></div></fieldset>
+    <div class="context-ruler" aria-hidden="true"><progress id="contextRuler" max="1000000"></progress><div class="context-scale"><span style="left:25.6%">256K</span><span style="left:51.2%">512K</span><span style="left:100%">1M</span></div></div>
+    <div id="contextCustom" hidden><label for="contextTokens">Custom token count</label><input id="contextTokens" type="number" step="1" aria-describedby="contextHelp"></div>
+    <p class="muted" id="contextHelp"></p>
+    <p class="error-text" id="contextError" role="alert" hidden></p>
+    <div class="row"><button class="btn" id="contextCancel" type="button">Cancel</button><button class="btn primary" id="contextApply">Apply</button></div>
+  </form>
+</dialog>
+<dialog class="settings-dialog" id="effortDialog" aria-labelledby="effortTitle">
+  <h2 id="effortTitle">Thinking effort</h2>
+  <p class="muted" id="effortHelp"></p>
+  <form id="effortForm">
+    <fieldset><legend class="sr">Effort level</legend><div class="settings-choices" id="effortChoices"></div></fieldset>
+    <p class="error-text" id="effortError" role="alert" hidden></p>
+    <div class="row"><button class="btn" id="effortCancel" type="button">Cancel</button><button class="btn primary" id="effortApply">Apply</button></div>
+  </form>
+</dialog>
 <div id="live" class="sr" role="status" aria-live="polite"></div>
 <div id="toast" class="toast" role="status" hidden></div>
+<div id="recentMenu" class="menu recent-menu" role="menu" aria-label="Conversation actions" hidden>
+  <button type="button" class="mi" role="menuitem" data-recent-action="rename">Rename</button>
+  <button type="button" class="mi" role="menuitem" data-recent-action="copy">Copy link</button>
+  <div class="rule" role="separator"></div>
+  <button type="button" class="mi danger" role="menuitem" data-recent-action="delete">Delete</button>
+</div>
+<dialog id="recentDialog" class="settings-dialog recent-dialog" aria-labelledby="recentDialogTitle">
+  <h2 id="recentDialogTitle"></h2>
+  <form id="recentForm">
+    <div id="recentRename"><label for="recentName">Conversation name</label><input id="recentName" type="text" maxlength="120" autocomplete="off"></div>
+    <div id="recentDelete"><p id="recentDeleteName"></p><p class="muted">Remove the conversation and its canvas from this workspace. Execution and audit records are retained.</p></div>
+    <p class="error-text" id="recentError" role="alert" hidden></p>
+    <div class="row"><button class="btn" id="recentCancel" type="button">Cancel</button><button class="btn" id="recentApply"></button></div>
+  </form>
+</dialog>
+<dialog id="preferencesDialog" class="settings-dialog preferences-dialog" aria-labelledby="preferencesTitle">
+  <h2 id="preferencesTitle">Operator preferences</h2>
+  <p class="muted">Personal defaults follow you across local workspaces. Project preferences override them for this folder.</p>
+  <div class="seg" role="group" aria-label="Preference scope">
+    <button type="button" data-preference-scope="personal" aria-pressed="false">Personal</button>
+    <button type="button" data-preference-scope="project" aria-pressed="true">This project</button>
+  </div>
+  <form id="preferencesForm">
+    <div class="preferences-fields">
+      <div><label for="preferencePlanning">Decisions</label><select id="preferencePlanning" name="planning"><option value=""></option><option value="reversibleAssumptions">Proceed on reversible decisions</option><option value="discussTradeoffs">Discuss material tradeoffs early</option></select></div>
+      <div><label for="preferenceVerification">Verification</label><select id="preferenceVerification" name="verification"><option value=""></option><option value="focused">Start with focused checks</option><option value="broader">Prefer broader regression checks</option></select></div>
+      <div><label for="preferenceReporting">Reports</label><select id="preferenceReporting" name="reporting"><option value=""></option><option value="summaryFirst">Lead with a concise summary</option><option value="detailed">Include detailed rationale and evidence</option></select></div>
+      <div><label for="preferenceNotes">Working notes</label><textarea id="preferenceNotes" name="notes" maxlength="1200" rows="3" aria-describedby="preferenceNotesHelp"></textarea><small id="preferenceNotesHelp" class="muted">Save durable guidance you’re comfortable including in model requests.</small></div>
+    </div>
+    <p id="preferencesStatus" role="status" hidden></p>
+    <p id="preferencesError" class="error-text" role="alert" hidden></p>
+    <div class="row"><button type="button" class="btn" id="preferencesClose">Close</button><button class="btn primary" id="preferencesSave" disabled>Save preferences</button></div>
+  </form>
+</dialog>
+<dialog id="branchDialog" class="settings-dialog" aria-labelledby="branchTitle">
+  <h2 id="branchTitle">Continue from here</h2>
+  <p class="muted">Start a new conversation with the saved chat through this reply. Keep the original conversation, canvas, and current project files.</p>
+  <p id="branchPreview" class="muted branch-preview"></p>
+  <form id="branchForm">
+    <label for="branchName">New conversation name</label><input id="branchName" type="text" maxlength="120" required autocomplete="off">
+    <p id="branchError" class="error-text" role="alert" hidden></p>
+    <div class="row"><button type="button" id="branchCancel" class="btn">Cancel</button><button id="branchApply" class="btn primary">Create conversation</button></div>
+  </form>
+</dialog>
 
 <script nonce="__NONCE__">
 (function(){
@@ -792,7 +985,7 @@ function clip(s,n){s=String(s==null?'':s).replace(/\s+/g,' ').trim();return s.le
 /* ---------- api ---------- */
 var TOKEN='';
 (function(){
-  var m=location.hash.match(/token=([0-9a-f]+)/);
+  var m=location.hash.match(/^#token=([0-9a-f]{48})$/);
   if(m){TOKEN=m[1];try{sessionStorage.setItem('jani.token',TOKEN)}catch(e){}try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
   else{try{TOKEN=sessionStorage.getItem('jani.token')||''}catch(e){}}
 })();
@@ -805,6 +998,395 @@ function api(path,body){
 var toastT=null;
 function toast(msg,warn){var t=$('#toast');t.textContent=msg;t.className='toast'+(warn?' warn':'');t.hidden=false;clearTimeout(toastT);toastT=setTimeout(function(){t.hidden=true},warn?7000:3200);var l=$('#live');if(l)l.textContent=msg}
 function failHtml(e){return '<div class="note bad">'+ico('alert')+' Could not load: '+esc(e&&e.message?e.message:e)+'</div>'}
+
+function workLink(id){return '#work/'+encodeURIComponent(id)}
+function threadPending(){return S.thread&&S.thread.id!==T.taskId}
+function syncThread(){
+  if(S.page!=='work')return;
+  if(!S.thread){
+    if(T.taskId&&!T.busy&&location.hash==='#work'){
+      history.replaceState(null,'',workLink(T.taskId));S.thread={id:T.taskId,opened:true};
+    }
+    return;
+  }
+  var thread=S.thread;
+  if(thread.id===T.taskId){thread.opened=true;thread.error='';return}
+  if(thread.opened){thread.error='This conversation is no longer the active one in this workspace.';return}
+  if(thread.requested&&T.openError&&T.openError.taskId===thread.id){thread.error=T.openError.message;return}
+  if(!T.taskId||T.busy||S.openingThread||thread.requested||thread.error||T.fault)return;
+  S.openingThread=thread;thread.requested=true;T.openError=null;
+  api('/api/session/resume',{taskId:thread.id,prompt:''}).catch(function(error){
+    if(error.status===409&&error.message==='a turn is already running')thread.requested=false;
+    else thread.error=error.message;
+  }).finally(function(){S.openingThread=null;sessionPoll()});
+}
+function threadTitle(id){
+  return id?taskTitle(id,'Conversation'):'Conversation';
+}
+function copyThreadLink(id){
+  var link=new URL(location.href);link.hash=workLink(id);copyText(link.href).then(function(){toast('Conversation link copied.')}).catch(function(){toast('Could not copy the link.',true)});
+}
+function paintThreadHeader(){
+  var h=$('#threadHeader'),id=S.thread?S.thread.id:T.taskId;if(!h)return;
+  var markup='<h2>'+esc(threadTitle(id))+'</h2>'+(id?'<button type="button" class="btn quiet sm" id="copyThread" data-thread="'+esc(id)+'">Copy link</button>':'');
+  if(setHtml(h,markup)&&id)$('#copyThread').onclick=function(){
+    copyThreadLink(id);
+  };
+}
+
+/* ---------- project files ---------- */
+var projectFiles={view:'progress',folders:new Map(),expanded:new Set()};
+function projectFilesEnabled(){return !!(S.ov&&S.ov.projectFiles)}
+function setDetailsOpen(open){
+  P.panelSet=true;P.panel=open;store('jani.panel',String(open));
+  if(S.page==='work')paintWork();renderStatus();
+}
+function showProjectFiles(){
+  if(!projectFilesEnabled())return;
+  if(canvas.open)toggleCanvas(false);
+  projectFiles.view='files';setDetailsOpen(true);
+  if(S.page!=='work')location.hash='#work';
+  if(!projectFiles.folders.has('.'))loadProjectFolder('.');
+}
+function loadProjectFolder(path){
+  var folder=projectFiles.folders.get(path);
+  if(!folder){folder={entries:[],next:0,pending:false,error:'',incomplete:false};projectFiles.folders.set(path,folder)}
+  if(folder.pending||folder.next===null)return;
+  folder.pending=true;folder.error='';paintContextPanel();
+  api('/api/project/files?path='+encodeURIComponent(path)+'&offset='+folder.next).then(function(response){
+    var existing=new Set(folder.entries);response.entries.forEach(function(entry){if(!existing.has(entry)){folder.entries.push(entry);existing.add(entry)}});
+    folder.next=response.nextOffset;folder.incomplete=response.incomplete;
+  }).catch(function(error){folder.error=error.message}).finally(function(){folder.pending=false;paintContextPanel()});
+}
+function projectFolderHtml(path){
+  var folder=projectFiles.folders.get(path);
+  if(!folder)return '';
+  var html=folder.entries.map(function(entry){
+    var directory=entry.endsWith('/'),file=directory?entry.slice(0,-1):entry,name=base(file),open=projectFiles.expanded.has(file);
+    var button='<button type="button" class="project-entry" data-panel-key="'+esc((directory?'folder:':'file:')+file)+'" data-project-'+(directory?'folder':'file')+'="'+esc(file)+'" title="'+esc(directory?file:'Add '+file+' to the message')+'"'+(directory?' aria-expanded="'+open+'"':'')+'>';
+    return '<li>'+button+(directory?'<svg class="i project-chevron" aria-hidden="true"><use href="#i-chev"/></svg>'+ico('folder'):ico('file'))+'<span>'+esc(name)+'</span></button>'+(directory&&open?projectFolderHtml(file):'')+'</li>';
+  }).join('');
+  if(folder.pending)html+='<li class="project-state" role="status">Loading…</li>';
+  else if(folder.error)html+='<li class="project-state" role="status">'+esc(folder.error)+'</li>';
+  else if(!folder.entries.length)html+='<li class="project-state">No visible files or folders.</li>';
+  if(folder.incomplete)html+='<li class="project-state">Only part of this folder could be listed.</li>';
+  if(!folder.pending&&folder.next!==null)html+='<li><button type="button" class="btn quiet sm" data-panel-key="'+esc('more:'+path)+'" data-project-more="'+esc(path)+'">'+(folder.error?'Retry':'Show more')+'</button></li>';
+  return '<ul>' +html+'</ul>';
+}
+function projectFilesHtml(){
+  return '<section class="project-files" aria-label="Project files"><div class="project-head"><h3 title="'+esc(projectName())+'">'+esc(projectName())+'</h3><button class="btn quiet sm" type="button" data-project-refresh data-panel-key="refresh-files">Refresh</button></div><p class="faint">Select a file to add its path to the message.</p><div class="project-tree">'+projectFolderHtml('.')+'</div></section>';
+}
+function draftProjectPath(path){
+  var composer=$('#tIn');if(!composer||T.ended||threadPending())return;
+  var selection=composer.selectionStart,tail=composer.selectionEnd,prior=composer.value;
+  var prefix=prior.slice(0,selection),suffix=prior.slice(tail),quoted=JSON.stringify(path);
+  var insert=(prefix&&!/\s$/.test(prefix)?' ':'')+quoted+(suffix&&!/^\s/.test(suffix)?' ':'');
+  if(prefix.length+insert.length+suffix.length>composer.maxLength){toast('Shorten the message before adding a file path.',true);return}
+  if(window.matchMedia('(max-width: 900px)').matches)setDetailsOpen(false);
+  composer.setRangeText(insert,selection,tail,'end');
+  composer.dispatchEvent(new Event('input',{bubbles:true}));composer.focus();
+}
+
+/* ---------- document canvas ---------- */
+var canvas={open:false,preview:false,drafts:new Map()};
+function canvasEnabled(){return !!(S.ov&&S.ov.canvas)}
+function canvasDraft(){return canvas.drafts.get(T.taskId)}
+function canvasHtml(){
+  return '<aside class="canvas-pane" id="canvasPane" aria-labelledby="canvasHeading" hidden><div class="canvas-head"><h2 id="canvasHeading">Canvas</h2><button class="btn quiet sm" id="canvasImport">Open Markdown</button><input type="file" id="canvasFile" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden><div class="seg" role="group" aria-label="Canvas view"><button type="button" id="canvasEditTab" aria-pressed="true">Edit</button><button type="button" id="canvasPreviewTab" aria-pressed="false">Preview</button></div><button class="ibtn" id="canvasClose" aria-label="Close canvas" title="Close canvas">'+ico('x')+'</button></div><div class="canvas-body"><textarea id="canvasEditor" class="canvas-edit" aria-label="Canvas Markdown" placeholder="Start writing, or add an answer from the conversation." spellcheck="true"></textarea><article id="canvasPreview" class="canvas-preview md" aria-label="Canvas preview" hidden></article><div class="canvas-foot"><span id="canvasState" class="canvas-state faint" role="status"></span><button class="btn sm" id="canvasReload" hidden>Reload saved</button><button class="btn sm" id="canvasDownload">Download Markdown</button><button class="btn sm" id="canvasAsk">Ask Jani</button><button class="btn sm primary" id="canvasSave">Save</button></div></div></aside>';
+}
+function attachCanvas(){
+  $('.work2').insertAdjacentHTML('beforeend',canvasHtml());
+  $('#canvasClose').onclick=function(){toggleCanvas(false);var button=$('#stCanvas');if(button)button.focus()};
+  $('#canvasEditTab').onclick=function(){canvas.preview=false;paintCanvas();$('#canvasEditor').focus()};
+  $('#canvasPreviewTab').onclick=function(){canvas.preview=true;paintCanvas()};
+  $('#canvasEditor').addEventListener('input',function(e){var d=canvasDraft();if(d)editCanvas(d,e.target.value)});
+  $('#canvasSave').onclick=function(){var d=canvasDraft();if(d)saveCanvas(d)};
+  $('#canvasImport').onclick=function(){$('#canvasFile').click()};
+  $('#canvasFile').onchange=function(e){
+    var d=canvasDraft(),file=e.target.files[0];e.target.value='';if(!d||!d.ready||!file)return;
+    if(file.size>d.maxBytes){toast('Choose a Markdown file smaller than '+d.maxBytes.toLocaleString()+' bytes.',true);return}
+    file.text().then(function(text){
+      if(canvasDraft()!==d)return;
+      if(text.indexOf('\0')!==-1){toast('Choose a plain text Markdown file.',true);return}
+      if(d.text&&!window.confirm('Replace the current canvas with this file?'))return;
+      canvas.preview=false;editCanvas(d,text);$('#canvasEditor').focus();
+    }).catch(function(){toast('Could not read that file.',true)});
+  };
+  $('#canvasReload').onclick=function(){
+    var d=canvasDraft();if(!d||(d.text!==d.saved&&!window.confirm('Reload the saved canvas and discard your unsaved edits?')))return;
+    canvas.drafts.delete(d.id);loadCanvas(d.id).catch(function(){});
+  };
+  $('#canvasDownload').onclick=function(){
+    var d=canvasDraft();if(!d||!d.ready)return;
+    saveBlob('canvas.md',d.text,'text/markdown');
+  };
+  $('#canvasAsk').onmousedown=function(e){e.preventDefault()};
+  $('#canvasAsk').onclick=askFromCanvas;
+  $('#canvasPreview').onclick=onWorkClick;
+  paintCanvas();
+}
+function toggleCanvas(open){
+  if(open&&!canvasEnabled())return;
+  canvas.open=open;
+  if(open&&S.page!=='work')location.hash='#work';
+  if(open&&T.taskId)loadCanvas(T.taskId).catch(function(){});
+  paintCanvas();renderStatus();requestAnimationFrame(drawJourneys);
+}
+function loadCanvas(id){
+  var d=canvas.drafts.get(id);if(d)return d.loaded;
+  d={id:id,text:'',saved:'',revision:0,ready:false,error:'',conflict:false};canvas.drafts.set(id,d);
+  d.loaded=api('/api/canvas?taskId='+encodeURIComponent(id)).then(function(data){
+    d.text=d.saved=data.markdown.replace(/\r\n?/g,'\n');d.revision=data.revision;d.maxBytes=data.maxBytes;d.ready=true;paintCanvas();return d;
+  }).catch(function(error){d.error=error.message;paintCanvas();throw error});
+  paintCanvas();return d.loaded;
+}
+function paintCanvas(){
+  var pane=$('#canvasPane');if(!pane)return;
+  var on=canvas.open&&canvasEnabled()&&!threadPending();pane.hidden=!on;$('.work2').dataset.canvas=on?'open':'closed';if(!on)return;
+  var d=canvasDraft(),ready=!!(d&&d.ready),editor=$('#canvasEditor'),preview=$('#canvasPreview');
+  editor.hidden=canvas.preview;preview.hidden=!canvas.preview;editor.disabled=!ready;
+  var text=ready?d.text:'';if(editor.value!==text)editor.value=text;
+  if(canvas.preview)setHtml(preview,text?md(text,{id:'canvas'}):'<p class="faint">The canvas is empty.</p>');
+  $('#canvasEditTab').setAttribute('aria-pressed',String(!canvas.preview));$('#canvasPreviewTab').setAttribute('aria-pressed',String(canvas.preview));
+  $('#canvasImport').disabled=!ready;
+  $('#canvasAsk').disabled=!text.trim()||T.ended;$('#canvasDownload').disabled=!text;
+  $('#canvasSave').disabled=!ready||d.saving||d.conflict||d.text===d.saved;
+  $('#canvasReload').hidden=!d||(!d.conflict&&(ready||!d.error));
+  var state=$('#canvasState'),message=!d?'Waiting for the task…':d.error||(!d.ready?'Loading…':d.saving?'Saving…':d.text===d.saved?(d.revision?'Saved':''):'Unsaved changes');
+  if(state.textContent!==message)state.textContent=message;
+}
+function editCanvas(d,text){
+  d.text=text.replace(/\r\n?/g,'\n');if(!d.conflict)d.error='';clearTimeout(d.timer);
+  d.timer=setTimeout(function(){saveCanvas(d)},650);paintCanvas();
+}
+function saveCanvas(d){
+  clearTimeout(d.timer);if(!d.ready||d.saving||d.conflict||d.text===d.saved)return;
+  var text=d.text,body={taskId:d.id,revision:d.revision,markdown:text},encoder=new TextEncoder();
+  if(encoder.encode(text).length>d.maxBytes||encoder.encode(JSON.stringify(body)).length>60*1024){
+    d.error='This canvas is too large to save. Download it or shorten the draft.';paintCanvas();return;
+  }
+  d.saving=true;d.error='';paintCanvas();
+  api('/api/canvas',body).then(function(result){d.revision=result.revision;d.saved=text}).catch(function(error){
+    d.error=error.message;d.conflict=error.status===409;
+  }).finally(function(){d.saving=false;paintCanvas();if(!d.error&&d.text!==d.saved)saveCanvas(d)});
+}
+function addToCanvas(text){
+  if(!T.taskId)return;
+  var id=T.taskId;toggleCanvas(true);
+  loadCanvas(id).then(function(d){
+    if(T.taskId!==id)return;
+    canvas.preview=false;editCanvas(d,d.text?d.text.trimEnd()+'\n\n'+text:text);$('#canvasEditor').focus();
+  }).catch(function(){});
+}
+function askFromCanvas(){
+  var d=canvasDraft(),editor=$('#canvasEditor'),composer=$('#tIn');if(!d||!d.ready||!composer||T.ended)return;
+  var selection=window.getSelection(),inPreview=selection&&$('#canvasPreview').contains(selection.anchorNode)&&$('#canvasPreview').contains(selection.focusNode);
+  var excerpt=(canvas.preview?(inPreview?String(selection):''):editor.value.slice(editor.selectionStart,editor.selectionEnd)).trim()||d.text.trim();
+  if(excerpt.length>12000){toast('Select a shorter passage to ask about.',true);return}
+  var prior=composer.value.trim();
+  var draft=(prior||'Help me revise the canvas passage below.')+'\n\nCanvas passage\n\n> '+excerpt.replace(/\n/g,'\n> ')+'\n\n'+(prior?'':'What to change: ');
+  if(draft.length>composer.maxLength){toast('Shorten the chat draft before adding the passage.',true);return}
+  composer.value=draft;
+  if(window.matchMedia('(max-width: 760px)').matches)toggleCanvas(false);
+  if(S.growTi)S.growTi();paintRight();composer.focus();composer.setSelectionRange(composer.value.length,composer.value.length);
+}
+window.addEventListener('beforeunload',function(e){
+  if(Array.from(canvas.drafts.values()).some(function(d){return d.ready&&d.text!==d.saved})){e.preventDefault();e.returnValue=''}
+});
+
+function dialogError(id,message){var out=$(id);out.textContent=message;out.hidden=!message}
+function openBranch(entry){
+  if(!entry.historyPosition||!T.taskId)return;
+  var dlg=$('#branchDialog');dlg.dataset.task=T.taskId;dlg.dataset.position=entry.historyPosition;
+  $('#branchPreview').textContent=clip(entry.text.replace(/\s+/g,' '),180);
+  $('#branchName').value=clip('Continuation of '+taskTitle(T.taskId),116);
+  dialogError('#branchError','');dlg.showModal();$('#branchName').focus();$('#branchName').select();
+}
+$('#branchCancel').onclick=function(){$('#branchDialog').close()};
+$('#branchForm').onsubmit=function(e){
+  e.preventDefault();var dlg=$('#branchDialog'),apply=$('#branchApply');if(apply.disabled)return;
+  apply.disabled=true;dialogError('#branchError','');
+  api('/api/conversation/branch',{taskId:dlg.dataset.task,position:dlg.dataset.position,title:$('#branchName').value.trim()}).then(function(result){
+    dlg.close();T.follow=true;location.hash=workLink(result.taskId);refresh();
+  }).catch(function(error){if(dlg.open)dialogError('#branchError',error.message);else toast(error.message,true)}).finally(function(){apply.disabled=false});
+};
+function verifyBranch(e){
+  if(e.branchChecking)return;
+  e.branchChecking=true;e.branchResult='Checking saved history…';paintWork();
+  api('/api/conversation/branch/verify?taskId='+encodeURIComponent(e.branchTaskId)).then(function(result){
+    var hash=(result.digest||'').slice(0,12);
+    e.branchResult=result.copyMatches&&result.sourceMatches===true?'Verified against the original · '+hash:
+      result.copyMatches&&result.sourceMatches===null?'Copy matches its recorded fingerprint · '+hash:'Saved history does not match its recorded fingerprint.';
+  }).catch(function(error){e.branchResult=error.message}).finally(function(){e.branchChecking=false;paintWork()});
+}
+var preferencePanel={scope:'project',saved:null,drafts:{},saving:false};
+function preferenceFields(){return $$('.preferences-fields [name]',$('#preferencesForm'))}
+function currentPreferenceDraft(){
+  return Object.fromEntries(preferenceFields().map(function(field){return [field.name,field.value|| (field.name==='notes'?'':null)]}));
+}
+function drawPreferences(){
+  var p=preferencePanel,ready=!!p.saved&&!p.saving,project=p.scope==='project',draft=p.drafts[p.scope];
+  $$('[data-preference-scope]',$('#preferencesDialog')).forEach(function(button){
+    button.disabled=!ready;button.setAttribute('aria-pressed',String(button.dataset.preferenceScope===p.scope));
+  });
+  preferenceFields().forEach(function(field){
+    field.disabled=!ready;
+    if(!draft)return;
+    if(field.tagName==='SELECT'){
+      var inherited=project&&field.querySelector('option[value="'+(p.saved.personal.preferences[field.name]||'')+'"]');
+      field.options[0].textContent=project&&inherited&&inherited.value?'Inherit · '+inherited.textContent:project?'Inherit personal default':'Jani default';
+    }
+    field.value=draft[field.name]||'';
+  });
+  $('#preferencesSave').disabled=!ready;
+}
+function openPreferences(){
+  var dlg=$('#preferencesDialog'),p=preferencePanel={scope:'project',saved:null,drafts:{},saving:false};
+  $('#preferencesForm').reset();dialogError('#preferencesError','');dialogError('#preferencesStatus','');
+  drawPreferences();dlg.showModal();$('#preferencesClose').focus();
+  api('/api/preferences').then(function(profile){
+    if(p!==preferencePanel||!dlg.open)return;
+    p.saved=profile;p.drafts={personal:profile.personal.preferences,project:profile.project.preferences};
+    drawPreferences();$('[data-preference-scope="project"]').focus();
+  }).catch(function(error){if(p===preferencePanel&&dlg.open)dialogError('#preferencesError',error.message)});
+}
+$$('[data-preference-scope]',$('#preferencesDialog')).forEach(function(button){button.onclick=function(){
+  var p=preferencePanel;p.drafts[p.scope]=currentPreferenceDraft();
+  p.scope=button.dataset.preferenceScope;dialogError('#preferencesError','');dialogError('#preferencesStatus','');drawPreferences();
+}});
+$('#preferencesClose').onclick=function(){$('#preferencesDialog').close()};
+$('#preferencesForm').onsubmit=function(e){
+  e.preventDefault();var p=preferencePanel,dlg=$('#preferencesDialog');if(!p.saved||p.saving)return;
+  p.drafts[p.scope]=currentPreferenceDraft();p.saving=true;drawPreferences();
+  dialogError('#preferencesError','');dialogError('#preferencesStatus','');
+  api('/api/preferences',{scope:p.scope,revision:p.saved[p.scope].revision,preferences:p.drafts[p.scope]}).then(function(saved){
+    if(p!==preferencePanel||!dlg.open)return;
+    p.saved[p.scope]=saved;p.drafts[p.scope]=saved.preferences;
+    dialogError('#preferencesStatus','Saved. Applies to the next turn.');
+  }).catch(function(error){if(p===preferencePanel&&dlg.open)dialogError('#preferencesError',error.message)}).finally(function(){
+    if(p===preferencePanel&&dlg.open){p.saving=false;drawPreferences()}
+  });
+};
+var workspaceBrowseRequest=0;
+function showWorkspaceBrowser(visible){
+  $('#workspaceBrowser').hidden=!visible;
+  $('#workspaceBrowse').setAttribute('aria-expanded',String(visible));
+  if(!visible)workspaceBrowseRequest++;
+}
+function browseWorkspace(path){
+  var request=++workspaceBrowseRequest,list=$('#workspaceFolderList'),title=$('#workspaceBrowsePath'),up=$('#workspaceParent');
+  var current=function(){return request===workspaceBrowseRequest&&$('#worktreeDialog').open};
+  dialogError('#workspaceBrowseNote','');
+  dialogError('#worktreeError','');
+  list.setAttribute('aria-busy','true');
+  api('/api/worktrees/browse',{path:path}).then(function(info){
+    if(!current())return;
+    list.replaceChildren();
+    title.textContent=info.path||'Choose a location';
+    up.hidden=!info.path;up.onclick=function(){browseWorkspace(info.parent)};
+    if(info.path)$('#worktreePath').value=info.path;
+    info.folders.forEach(function(folder){
+      var button=document.createElement('button');button.className='btn';button.type='button';
+      button.innerHTML=ico('folder');button.append(document.createTextNode(folder.name));
+      button.onclick=function(){browseWorkspace(folder.path)};
+      list.appendChild(button);
+    });
+    dialogError('#workspaceBrowseNote',info.incomplete?'Some folders are omitted. You can paste a folder path directly.':info.folders.length?'':'No folders here.');
+    title.focus({preventScroll:true});
+  }).catch(function(error){if(current())dialogError('#workspaceBrowseNote',error.message)}).finally(function(){
+    if(current())list.removeAttribute('aria-busy');
+  });
+}
+$('#workspaceBrowse').onclick=function(){
+  var show=$('#workspaceBrowser').hidden;
+  showWorkspaceBrowser(show);
+  if(show)browseWorkspace(null);
+};
+$('#workspaceLocations').onclick=function(){browseWorkspace(null)};
+function openWorktreeDialog(){
+  var dlg=$('#worktreeDialog'),list=$('#worktreeOptions');
+  showWorkspaceBrowser(false);$('#workspaceFolderList').replaceChildren();$('#workspaceBrowsePath').textContent='';$('#workspaceParent').hidden=true;
+  list.replaceChildren();$('#worktreePath').value='';$('#worktreeLink').hidden=true;
+  $('#worktreeLink').removeAttribute('href');dialogError('#worktreeError','');dlg.showModal();
+  api('/api/worktrees').then(function(info){
+    if(!dlg.open)return;
+    info.paths.forEach(function(path){
+      var button=document.createElement('button');button.className='btn';button.type='button';
+      button.textContent=path;button.onclick=function(){$('#worktreePath').value=path;$('#worktreeForm').requestSubmit()};
+      list.appendChild(button);
+    });
+  }).catch(function(e){if(dlg.open)dialogError('#worktreeError',e.message)});
+}
+$('#worktreeCancel').onclick=function(){$('#worktreeDialog').close()};
+$('#worktreeLink').onclick=function(){setTimeout(function(){$('#worktreeDialog').close()},0)};
+$('#worktreeForm').onsubmit=function(e){
+  e.preventDefault();var apply=$('#worktreeApply'),dlg=$('#worktreeDialog'),link=$('#worktreeLink');
+  if(apply.disabled)return;
+  var path=$('#worktreePath').value;if(!path.trim())return;
+  apply.disabled=true;link.hidden=true;link.removeAttribute('href');dialogError('#worktreeError','');
+  var tab=window.open('about:blank','_blank');if(tab)tab.opener=null;
+  api('/api/worktrees/open',{path:path}).then(function(reply){
+    if(!/^http:\/\/127\.0\.0\.1:\d+\/#token=[a-f0-9]{48}$/.test(reply.url))throw new Error('Jani returned an invalid project link.');
+    if(!dlg.open){if(tab)tab.close();return}
+    if(tab&&!tab.closed){tab.location.replace(reply.url);dlg.close()}
+    else{link.href=reply.url;link.hidden=false;link.focus()}
+  }).catch(function(error){if(tab)tab.close();if(dlg.open)dialogError('#worktreeError',error.message)}).finally(function(){apply.disabled=false});
+};
+function settingsChoices(group,name,options,current){
+  group.replaceChildren();
+  options.forEach(function(option){
+    var label=document.createElement('label'),input=document.createElement('input'),text=document.createElement('span');
+    input.type='radio';input.name=name;input.value=option[0];input.checked=option[0]===current;
+    text.textContent=option[1];label.append(input,text);group.appendChild(label);
+  });
+}
+function openContextDialog(){
+  var m=T.memory;if(!m||!m.adjustable)return;
+  var field=$('#contextTokens');field.min=m.minimumTokens;field.max=m.maximumTokens;field.value=m.contextTokens;
+  var presets=[[256000,'256K'],[512000,'512K'],[1000000,'1M']].filter(function(p){return p[0]>=m.minimumTokens&&p[0]<=m.maximumTokens});
+  var options=presets.map(function(p){return [String(p[0]),p[1]+(p[0]===m.defaultTokens?' (default)':'')]});
+  if(!presets.some(function(p){return p[0]===m.defaultTokens}))options.unshift([String(m.defaultTokens),'Default ('+m.defaultTokens.toLocaleString()+')']);
+  var current=String(m.contextTokens);
+  settingsChoices($('#contextChoices'),'contextSize',options.concat([['custom','Custom']]),options.some(function(p){return p[0]===current})?current:'custom');
+  dialogError('#contextError','');$('#contextDialog').showModal();renderContextDialog();
+  $('#contextChoices input:checked').focus();
+}
+function contextChoice(){return $('#contextChoices input:checked').value}
+function contextValue(){return contextChoice()==='custom'?$('#contextTokens').valueAsNumber:Number(contextChoice())}
+function renderContextDialog(){
+  var dlg=$('#contextDialog');if(!dlg.open)return;
+  var m=T.memory,custom=contextChoice()==='custom',field=$('#contextTokens');
+  $('#contextCustom').hidden=!custom;field.disabled=!custom;field.required=custom;
+  $('#contextRuler').value=Math.min($('#contextRuler').max,contextValue()||0);
+  $('#contextApply').disabled=T.ended||!m||!m.adjustable||!!dlg.dataset.saving;
+  $('#contextHelp').textContent=T.busy?'Applies before Jani’s next model request.':m?'Estimated input, currently '+m.contextTokens.toLocaleString()+' tokens.':'';
+}
+$('#contextCancel').onclick=function(){$('#contextDialog').close()};
+$('#contextChoices').onchange=renderContextDialog;
+$('#contextTokens').oninput=renderContextDialog;
+$('#contextForm').onsubmit=function(e){
+  e.preventDefault();var dlg=$('#contextDialog');if($('#contextApply').disabled)return;
+  dlg.dataset.saving='1';renderContextDialog();dialogError('#contextError','');
+  api('/api/session/context',{tokens:contextValue()}).then(function(){
+    dlg.close();sessionPoll();toast('Context window updated for this session.');
+  }).catch(function(error){dialogError('#contextError',error.message)}).finally(function(){delete dlg.dataset.saving;renderContextDialog()});
+};
+var EFFORT_LABELS={default:'Model default',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Maximum'};
+function openEffortDialog(){
+  var effort=T.effort,dlg=$('#effortDialog');if(!effort||T.ended)return;
+  dlg.dataset.model=T.model;
+  $('#effortHelp').textContent=T.model+' · Changes apply to the next model request.';
+  settingsChoices($('#effortChoices'),'effortLevel',['default'].concat(effort.levels).map(function(level){return [level,EFFORT_LABELS[level]]}),effort.level);
+  dialogError('#effortError','');dlg.showModal();$('#effortChoices input:checked').focus();
+}
+$('#effortCancel').onclick=function(){$('#effortDialog').close()};
+$('#effortForm').onsubmit=function(e){
+  e.preventDefault();var dlg=$('#effortDialog'),apply=$('#effortApply');if(apply.disabled)return;
+  apply.disabled=true;dialogError('#effortError','');
+  api('/api/session/effort',{model:dlg.dataset.model,level:$('#effortChoices input:checked').value}).then(function(){
+    dlg.close();sessionPoll();
+  }).catch(function(error){if(dlg.open)dialogError('#effortError',error.message)}).finally(function(){apply.disabled=false});
+};
 
 /* ---------- plain language ---------- */
 var ACTION={
@@ -888,12 +1470,74 @@ var PREF_ALLOWED={sb:['open','collapsed'],density:['compact','comfortable'],widt
 function setPref(k,v){if(k==='panel')P.panelSet=true;setTimeout(function(){if(S.page==='work')drawJourneys()},0);if(PREF_ALLOWED[k]&&PREF_ALLOWED[k].indexOf(v)<0)return;P[k]=v;store('jani.'+k,String(v));applyPrefs();if((k==='panel'||k==='width')&&S.page==='work')renderWork();renderRail();renderTop()}
 function toggleSidebar(){setTimeout(function(){if(S.page==='work')drawJourneys()},220);document.documentElement.removeAttribute('data-nav');setPref('sb',P.sb==='collapsed'?'open':'collapsed')}
 function toggleMenu(open){P.menu=open===undefined?!P.menu:open;var m=$('#acctMenu');if(m)m.hidden=!P.menu;var b=$('#acctMenuBtn');if(b)b.setAttribute('aria-expanded',String(P.menu))}
+var recentActionButton=null;
+function closeRecentMenu(restore){
+  var button=recentActionButton;recentActionButton=null;$('#recentMenu').hidden=true;
+  if(button){button.setAttribute('aria-expanded','false');if(restore&&button.isConnected)button.focus()}
+}
+function openRecentMenu(button){
+  var same=recentActionButton===button;closeRecentMenu(same);if(same)return;
+  var menu=$('#recentMenu'),rect=button.getBoundingClientRect();recentActionButton=button;
+  button.setAttribute('aria-expanded','true');menu.hidden=false;
+  menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,rect.right-menu.offsetWidth))+'px';
+  menu.style.top=(rect.bottom+4+menu.offsetHeight<=innerHeight-8?rect.bottom+4:Math.max(8,rect.top-menu.offsetHeight-4))+'px';
+  menu.querySelector('button').focus({preventScroll:true});
+}
+document.addEventListener('click',function(e){
+  if(recentActionButton&&!e.target.closest('#recentMenu,.recent-actions'))closeRecentMenu(false);
+});
+document.addEventListener('scroll',function(){if(recentActionButton)closeRecentMenu(false)},true);
+window.addEventListener('resize',function(){if(recentActionButton)closeRecentMenu(false)});
+$('#recentMenu').addEventListener('keydown',function(e){
+  var buttons=Array.from(this.querySelectorAll('button')),i=buttons.indexOf(document.activeElement),n=buttons.length;
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeRecentMenu(true);return}
+  if(e.key==='Tab'){closeRecentMenu(true);return}
+  if(e.key==='ArrowDown')i=(i+1)%n;else if(e.key==='ArrowUp')i=(i+n-1)%n;else if(e.key==='Home')i=0;else if(e.key==='End')i=n-1;else return;
+  e.preventDefault();buttons[i].focus();
+});
+$('#recentMenu').addEventListener('click',function(e){
+  var action=e.target.closest('[data-recent-action]');if(!action||!recentActionButton)return;
+  var task=recentActionButton.dataset.recentActions,kind=action.dataset.recentAction;closeRecentMenu(true);
+  if(kind==='copy'){copyThreadLink(task);return}
+  var dialog=$('#recentDialog'),rename=kind==='rename',title=taskTitle(task),field=$('#recentName');
+  dialog.dataset.task=task;dialog.dataset.action=kind;
+  $('#recentDialogTitle').textContent=rename?'Rename conversation':'Delete conversation?';
+  $('#recentRename').hidden=!rename;field.disabled=!rename;field.required=rename;
+  field.value=title;$('#recentDelete').hidden=rename;$('#recentDeleteName').textContent=title;
+  $('#recentApply').textContent=rename?'Save name':'Delete conversation';
+  $('#recentApply').className='btn '+(rename?'primary':'danger');
+  dialogError('#recentError','');dialog.showModal();
+  if(rename){field.focus();field.select()}else $('#recentCancel').focus();
+});
+$('#recentCancel').onclick=function(){$('#recentDialog').close()};
+$('#recentForm').onsubmit=function(e){
+  e.preventDefault();var dialog=$('#recentDialog'),apply=$('#recentApply');if(apply.disabled)return;
+  var id=dialog.dataset.task,rename=dialog.dataset.action==='rename',body={taskId:id};
+  if(rename)body.title=$('#recentName').value.trim();
+  apply.disabled=true;dialogError('#recentError','');
+  api(rename?'/api/tasks/rename':'/api/tasks/delete',body).then(function(result){
+    dialog.close();
+    if(rename)S.tasks.forEach(function(task){if(task.taskId===id)task.title=result.title});
+    else{
+      S.tasks=S.tasks.filter(function(task){return task.taskId!==id});
+      if(S.page==='work'&&(S.thread?S.thread.id===id:T.taskId===id)){
+        history.replaceState(null,'',workLink(result.currentTaskId));S.thread={id:result.currentTaskId,opened:true};
+        sessionPoll();
+      }
+    }
+    renderRail();paintThreadHeader();refresh();
+    toast(rename?'Conversation renamed.':'Conversation deleted.');
+  }).catch(function(error){if(dialog.open)dialogError('#recentError',error.message);else toast(error.message,true)}).finally(function(){apply.disabled=false});
+};
 function recentHtml(){
   var list=S.tasks.slice(0,8);
   if(!list.length)return '<div class="faint" style="padding:4px 8px;font-size:12px">Tasks you start show here.</div>';
   return list.map(function(t){
     var cur=T.taskId===t.taskId&&T.entries.length,w=cur?stateOfWork():statusWord(t.status),cls=/Needs/.test(w[0])?'warn':/Working|Running/.test(w[0])?'live':(t.status==='completed'?'ok':'');
-    return '<button class="nav recent" data-recent="'+esc(t.taskId)+'" '+(T.taskId===t.taskId?'aria-current="true"':'')+' title="'+esc(taskTitle(t.taskId,cur?clip(goalText(),60):null))+' · '+esc(taskRef(t.taskId))+' · '+esc(w[0])+'"><i class="dot '+cls+'"></i><span class="t">'+esc(taskTitle(t.taskId,cur?clip(goalText(),40):null))+'</span></button>'}).join('');
+    var selected=S.thread?S.thread.id:T.taskId;
+    var name=taskTitle(t.taskId,cur?clip(goalText(),40):null),id=esc(t.taskId);
+    var actions=S.ov&&S.ov.manageConversations?'<button class="ibtn recent-actions" type="button" data-recent-actions="'+id+'" aria-label="Actions for '+esc(name)+'" aria-haspopup="menu" aria-expanded="false" aria-controls="recentMenu">'+ico('dots')+'</button>':'';
+    return '<div class="recent-row"><a class="nav recent" href="'+esc(workLink(t.taskId))+'" data-recent="'+id+'" '+(selected===t.taskId?'aria-current="true"':'')+' title="'+esc(taskTitle(t.taskId,cur?clip(goalText(),60):null))+' · '+esc(taskRef(t.taskId))+' · '+esc(w[0])+'"><i class="dot '+cls+'"></i><span class="t">'+esc(name)+'</span></a>'+actions+'</div>'}).join('');
 }
 function renderRail(){
   var n=needsCount(),o=S.ov||{},coll=P.sb==='collapsed',h='';
@@ -920,13 +1564,23 @@ function renderRail(){
   h+='<div class="recents"><div class="rail-group">Recents</div>'+recentHtml()+'</div></div>';
   h+='<div class="sb-foot"><button class="acctbtn" id="acctMenuBtn" aria-haspopup="true" aria-expanded="'+P.menu+'" aria-controls="acctMenu" title="Account and appearance"><span class="avatar" aria-hidden="true">'+esc((S.acct||who()||'?').slice(0,1).toUpperCase())+'</span><span class="who2"><b id="acctWho">'+esc(S.acct||(hosted()?'Signed in':who()==='you'?'You':who()))+'</b><small>'+esc(roleName())+'</small></span></button><span class="tools"><button class="ibtn" id="bell" aria-label="'+n+' need you" title="'+(n?n+' need you':'Nothing needs you')+'">'+ico('bell')+'</button></span>'+
    '<div class="menu" id="acctMenu" role="menu" '+(P.menu?'':'hidden')+'><h4>Theme</h4><div class="seg" role="group" aria-label="Theme">'+['system','light','dark'].map(function(t){return '<button data-theme="'+t+'" aria-pressed="'+(themePref()===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Density</h4><div class="seg" role="group" aria-label="Density">'+['compact','comfortable'].map(function(t){return '<button data-density="'+t+'" aria-pressed="'+(P.density===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Conversation width</h4><div class="seg" role="group" aria-label="Conversation width">'+['focused','wide'].map(function(t){return '<button data-width="'+t+'" aria-pressed="'+(P.width===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div><h4>Working dot on the tab</h4><div class="seg" role="group" aria-label="Working dot on the tab">'+['pulse','still'].map(function(t){return '<button data-tabdot="'+t+'" aria-pressed="'+(P.tabdot===t)+'">'+t[0].toUpperCase()+t.slice(1)+'</button>'}).join('')+'</div>'+(CALM&&CALM.matches?'<p class="menu-hint">It stays still while your system asks for less motion.</p>':'')+'<div class="rule"></div><button class="mi" id="techMi" role="menuitemcheckbox" aria-checked="'+S.tech+'">'+ico('eye')+'<span style="flex:1">Show technical details</span>'+(S.tech?ico('check'):'')+'</button><button class="mi" id="palMi" role="menuitem">'+ico('search')+'<span style="flex:1">Search</span><kbd>Ctrl K</kbd></button>'+(S.acct?'<div class="rule"></div><div id="acct"><button class="mi" id="signout" role="menuitem">Sign out</button><button class="mi danger" id="signoutAll" role="menuitem" title="Sign out of your ifinsta account everywhere">Sign out everywhere</button></div>':'')+'</div></div>';
-  var rl=$('#rail');if(rl._h===h)return;rl.innerHTML=h;rl._h=h;
+  var rl=$('#rail');if(rl._h===h)return;
+  var body=$('.sb-body',rl),scroll=body?body.scrollTop:0;
+  closeRecentMenu(false);rl.innerHTML=h;rl._h=h;$('.sb-body',rl).scrollTop=scroll;
+  $$('.recent-actions',rl).forEach(function(button){
+    button.onclick=function(){openRecentMenu(button)};
+    button.onkeydown=function(e){if(e.key==='ArrowDown'){e.preventDefault();openRecentMenu(button)}};
+  });
   var mb=$('#moreBtn');if(mb)mb.onclick=function(){setPref('more',!P.more)};
   $('#sbToggle').onclick=toggleSidebar;$('#sbSearch').onclick=openPalette;
   $('#newTask').onclick=function(){document.documentElement.removeAttribute('data-nav');$('#scrim').hidden=true;newTask()};
   $('#bell').onclick=function(){location.hash=n?(T.consent||T.question?'#work':(pending().length?'#approvals':'#home')):'#home'};
   $('#acctMenuBtn').onclick=function(e){e.stopPropagation();toggleMenu()};
   $('#acctMenu').onclick=function(e){e.stopPropagation()};
+  if(o.operatorPreferences){
+    $('#acctMenu').insertAdjacentHTML('afterbegin','<button class="mi" id="operatorPreferences" role="menuitem">'+ico('gear')+'<span>Operator preferences</span></button><div class="rule"></div>');
+    $('#operatorPreferences').onclick=function(){toggleMenu(false);openPreferences()};
+  }
   $$('[data-theme]',$('#acctMenu')).forEach(function(b){b.onclick=function(){P.menu=true;setThemePref(b.getAttribute('data-theme'));renderRail()}});
   ['compact','comfortable'].forEach(function(t){var b=$('[data-density="'+t+'"]',$('#acctMenu'));if(b)b.onclick=function(){P.menu=true;setPref('density',t)}});
   ['focused','wide'].forEach(function(t){var b=$('[data-width="'+t+'"]',$('#acctMenu'));if(b)b.onclick=function(){P.menu=true;setPref('width',t)}});
@@ -934,10 +1588,17 @@ function renderRail(){
   $('#techMi').onclick=function(){S.tech=!S.tech;store('jani.tech',S.tech?'1':'0');P.menu=false;renderRail();if(S.page!=='work')renderPage(true);else paintWork(true)};
   $('#palMi').onclick=function(){P.menu=false;openPalette()};
   var so=$('#signout');if(so)so.onclick=function(){signOut(false)};var sa=$('#signoutAll');if(sa)sa.onclick=function(){signOut(true)};
-  $$('[data-recent]',$('#rail')).forEach(function(b){b.onclick=function(){document.documentElement.removeAttribute('data-nav');$('#scrim').hidden=true;resumeTask(b.getAttribute('data-recent'))}});
   $$('.sb .nav[href]',$('#rail')).forEach(function(a){a.addEventListener('click',function(){document.documentElement.removeAttribute('data-nav');$('#scrim').hidden=true})});
 }
-function newTask(){if(T.busy){toast('Jani is working. Stop it first to start something new.',true);return}T.goal=null;T.jopen={};T.exploded={};T.fbOpen=null;T.saying=null;if(window.speechSynthesis)speechSynthesis.cancel();api('/api/session/send',{text:'/new'}).then(function(){T.entries=[];T.cleared=true;sessionPoll()}).catch(function(e){toast(e.message,true)});if(S.page!=='work')location.hash='#work';else{T.entries=[];paintWork(true)}setTimeout(function(){var t=$('#tIn');if(t)t.focus()},80)}
+function newTask(){
+  if(T.busy){toast('Jani is working. Stop it first to start something new.',true);return}
+  T.saying=null;T.busy=true;if(window.speechSynthesis)speechSynthesis.cancel();
+  if(location.hash!=='#work')location.hash='#work';
+  api('/api/session/send',{text:'/new'}).then(function(){
+    if(!canvasEnabled()){T.entries=[];T.goal=null;T.cleared=true}
+    sessionPoll();var input=$('#tIn');if(input&&(!canvas.open||!window.matchMedia('(max-width: 760px)').matches))input.focus();
+  }).catch(function(e){T.busy=false;toast(e.message,true);paintWork()});
+}
 function themePref(){var t=store('jani.theme');return t==='dark'||t==='light'?t:'system'}
 function setThemePref(t){if(t==='system'){document.documentElement.removeAttribute('data-theme');store('jani.theme','system')}else{document.documentElement.setAttribute('data-theme',t);store('jani.theme',t)}}
 function theme(){var t=document.documentElement.getAttribute('data-theme');if(t)return t;return window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}
@@ -1016,7 +1677,8 @@ function paintIcon(){
 if(CALM&&CALM.addEventListener)CALM.addEventListener('change',function(){paintIcon();renderRail()});
 function paintTitle(){
   var t=PAGES[S.page]||PAGES.home,word=tabWord(tabState());
-  var next=(word?'('+word+') ':'')+t[0]+' · Jani';if(document.title!==next)document.title=next;
+  var title=S.page==='work'?threadTitle(S.thread?S.thread.id:T.taskId):t[0];
+  var next=(word?'('+word+') ':'')+title+' · Jani';if(document.title!==next)document.title=next;
   paintIcon();
 }
 /* How the work that just finished ended, for a person who was not looking. */
@@ -1039,16 +1701,21 @@ function renderStatus(){
   var o=S.ov||{},a=o.authority||{},j=o.journal||{},n=needsCount(),wt=o.proxied?'your workspace':String(o.worktree||'').split(/[\\/]/).filter(Boolean).pop()||'';
   var mid=modeId(),by=mid==='bypassPermissions',wr=by||(a.allowWrite&&mid!=='plan'),ex=by||(a.allowExec&&mid!=='plan');
   var can=wr||ex;
-  var h='<button class="si" title="'+esc(o.proxied?'A private worktree only you can see':o.worktree||'')+'">'+ico('branch')+'<span id="wt">'+esc(clip(wt,30))+'</span></button>'+
+  var h=(o.worktreePicker?'<button class="si" id="stWorktree" aria-label="Switch workspace" title="'+esc(o.worktree)+'">':'<span class="si" title="'+esc(o.proxied?'Your private workspace':o.worktree||'')+'">')+ico('folder')+'<span id="wt">'+esc(clip(wt,30))+'</span>'+(o.worktreePicker?'</button>':'</span>')+
    (T.mode?'<button class="si'+(by?' bad':'')+'" id="stMode" title="Permission mode: '+esc(T.mode.summary)+'">'+ico(by?'alert':'shield')+'<span>'+esc(T.mode.label)+'</span></button>':'')+'<button class="si" id="stAuth" title="Authority is fixed when Jani starts">'+ico('lock')+'<span>'+(can?(wr?(by?'Can edit any file':'Can edit files'):'')+(wr&&ex?' · ':'')+(ex?(by?'Runs any command':a.execMode==='smart'?'Runs safe commands':'Runs listed commands'):''):(mid==='plan'?'Planning only':'Read only'))+'</span></button>'+
    '<button class="si '+(j.ok===false?'bad':'ok')+'" id="stRec" title="Every decision is chained so edits can be detected">'+ico(j.ok===false?'alert':'shield')+'<span>'+(j.ok===false?'Record damaged':'Record verified')+'</span></button><span class="gap"></span>'+
-   (S.page==='work'?'<button class="si" id="stPanel" aria-pressed="'+panelOpen()+'" title="'+(panelOpen()?'Hide':'Show')+' progress (Ctrl+J)">'+ico('panel-r')+'<span>Progress</span></button>':'')+
+   (S.page==='work'&&o.canvas?'<button class="si" id="stCanvas" aria-pressed="'+canvas.open+'" title="Document canvas">'+ico('file')+'<span>Canvas</span></button>':'')+
+   (S.page==='work'?'<button class="si" id="stPanel" aria-pressed="'+(panelOpen()&&!canvas.open&&projectFiles.view==='progress')+'" title="Progress (Ctrl+J)">'+ico('panel-r')+'<span>Progress</span></button>':'')+
+   (S.page==='work'&&o.projectFiles?'<button class="si" id="stFiles" aria-pressed="'+(panelOpen()&&!canvas.open&&projectFiles.view==='files')+'" title="Browse project files">'+ico('folder')+'<span>Files</span></button>':'')+
    (n?'<button class="si warn" id="stNeed">'+ico('bell')+'<span>'+n+' need'+(n===1?'s':'')+' you</span></button>':'')+
    '<button class="si opt" id="stModel" title="Model">'+esc(o.model?o.model.name:'')+'</button><button class="si opt" id="stOrg" title="Organisation and role">'+esc((o.tenant||'local')+' · '+roleName())+'</button><button class="si opt" disabled>v'+esc(o.version||'')+'</button>';
   var sbar=$('#status');if(sbar._h===h)return;sbar.innerHTML=h;sbar._h=h;
+  var sw=$('#stWorktree');if(sw)sw.onclick=openWorktreeDialog;
   var sm=$('#stMode');if(sm)sm.onclick=function(){if(S.page!=='work'){location.hash='#work';setTimeout(toggleModeMenu,120)}else toggleModeMenu()};
   $('#stRec').onclick=function(){location.hash='#proof'};$('#stAuth').onclick=function(){location.hash='#rules'};
-  var sp=$('#stPanel');if(sp)sp.onclick=function(){setPref('panel',!panelOpen())};
+  var sc=$('#stCanvas');if(sc)sc.onclick=function(){toggleCanvas(!canvas.open);var next=$('#stCanvas');if(next)next.focus()};
+  var sp=$('#stPanel');if(sp)sp.onclick=toggleProgress;
+  var sf=$('#stFiles');if(sf)sf.onclick=function(){if(panelOpen()&&!canvas.open&&projectFiles.view==='files')setDetailsOpen(false);else showProjectFiles()};
   var sn=$('#stNeed');if(sn)sn.onclick=function(){location.hash=T.consent||T.question?'#work':(pending().length?'#approvals':'#home')};
   $('#stOrg').onclick=function(){location.hash=allowedPages().indexOf('org')>-1?'#org':'#home'};$('#stModel').onclick=function(){location.hash=allowedPages().indexOf('setup')>-1?'#setup':'#rules'};
 }
@@ -1056,6 +1723,11 @@ function renderStatus(){
 var PAL={sel:0,items:[]};
 function palItems(q){
   var items=[];
+  if(canvasEnabled())items.push({g:'Actions',l:'Open canvas',d:'Edit the current task’s document',run:function(){toggleCanvas(true)}});
+  if(projectFilesEnabled())items.push({g:'Actions',l:'Browse project files',d:'Show folders in this workspace',run:showProjectFiles});
+  if(S.ov&&S.ov.worktreePicker)items.push({g:'Actions',l:'Switch workspace',d:'Open a folder from this computer',run:openWorktreeDialog});
+  if(T.memory&&T.memory.adjustable)items.push({g:'Actions',l:'Adjust context window',d:'Set conversation tokens',run:openContextDialog});
+  if(S.ov&&S.ov.operatorPreferences)items.push({g:'Actions',l:'Operator preferences',d:'Set personal and project working preferences',run:openPreferences});
   allowedPages().forEach(function(k){var p=PAGES[k];items.push({g:'Go to',l:p[0],d:p[1],run:function(){location.hash='#'+k}})});
   (S.contrib||[]).forEach(function(c){(c.commands||[]).forEach(function(cm){items.push({g:'Plugin commands',l:cm.title,d:c.name,run:function(){openPlugCmd(c.plugin,c.name,cm)}})});(c.panels||[]).forEach(function(pn){items.push({g:'Plugin panels',l:pn.title,d:c.name,run:function(){location.hash='#panels'}})})});
   (S.plugins||[]).forEach(function(pl){items.push({g:'Plugins',l:pl.name,d:'v'+pl.version+' · '+pl.publisher,run:function(){S.plugSel=pl.id;location.hash='#plugins'}})});
@@ -1093,7 +1765,7 @@ function closePalette(){$('#pal').hidden=true}
     var mod=e.ctrlKey||e.metaKey;
     if(mod&&(e.key==='k'||e.key==='K'||e.key==='p'||e.key==='P')){e.preventDefault();$('#pal').hidden?openPalette():closePalette();return}
     if(mod&&(e.key==='b'||e.key==='B')){e.preventDefault();toggleSidebar();return}
-    if(mod&&(e.key==='j'||e.key==='J')){e.preventDefault();if(S.page==='work')setPref('panel',!panelOpen());return}
+    if(mod&&(e.key==='j'||e.key==='J')){e.preventDefault();if(S.page==='work')toggleProgress();return}
     if(e.key==='Escape'){if(P.menu)toggleMenu(false);if(document.documentElement.getAttribute('data-nav')==='open'){document.documentElement.removeAttribute('data-nav');$('#scrim').hidden=true}}
   });
   var sash=$('#sash'),drag=false;
@@ -1158,7 +1830,7 @@ function interruptedHtml(lead){
   return '<section class="interrupted" aria-labelledby="intH"><h2 id="intH">Interrupted work</h2><ul>'+d.items.map(function(x,i){
     var goal=x.kind==='goal',name=clip(x.title||taskTitle(x.taskId),90);
     var facts=[sentence(x.why),goal?x.read+' of '+x.total+' files covered':'',ago(x.at)].filter(Boolean).join(' · ');
-    return '<li><div class="what"><b>'+esc(name)+'</b><span>'+esc(facts)+'</span></div>'+st('Stopped','bad')+'<div class="acts"><button type="button" class="btn sm'+(lead&&!i?' primary':'')+'" data-int="'+(goal?'goal':'turn')+'" data-id="'+esc(x.taskId)+'">'+(goal?'Resume goal':'Continue')+'</button><button type="button" class="btn sm quiet" data-dismiss="'+esc(x.taskId)+'" aria-label="Dismiss '+esc(name)+'">Dismiss</button></div></li>';
+    return '<li><div class="what"><b>'+esc(name)+'</b><span>'+esc(facts)+'</span></div>'+st('Stopped','bad')+'<div class="acts"><a class="btn sm" href="'+esc(workLink(x.taskId))+'">Open conversation</a><button type="button" class="btn sm'+(lead&&!i?' primary':'')+'" data-int="'+(goal?'goal':'turn')+'" data-id="'+esc(x.taskId)+'">'+(goal?'Resume goal':'Continue')+'</button><button type="button" class="btn sm quiet" data-dismiss="'+esc(x.taskId)+'" aria-label="Dismiss '+esc(name)+'">Dismiss</button></div></li>';
   }).join('')+'</ul><p class="foot">'+(d.more?plural(d.more,'older item')+' not shown. ':'')+'Nothing is run again unless you ask. Changes already made to files remain.</p></section>';
 }
 /* Carry on with a stopped turn or goal, here or in the task it belongs to. */
@@ -1167,7 +1839,7 @@ function takeUp(kind,id){
   var go=kind==='goal'?api('/api/goal/resume',{taskId:id}):id===T.taskId?api('/api/session/send',{text:CARRY_ON}):api('/api/session/resume',{taskId:id,prompt:CARRY_ON});
   T.busy=true;T.step='sending';T.follow=true;
   go.then(function(){S.interrupted.items=S.interrupted.items.filter(function(x){return x.taskId!==id});sessionPoll()}).catch(function(e){T.busy=false;toast(e.message,true);if(S.page==='work')paintWork();loadAll()});
-  if(S.page!=='work')location.hash='#work';else paintWork();
+  if(S.page!=='work'||id!==T.taskId)location.hash='#work';else paintWork();
 }
 function setAside(id){
   api('/api/interrupted/dismiss',{taskId:id}).then(function(){return loadAll()}).then(function(){
@@ -1246,8 +1918,7 @@ function bindHome(){
   $$('[data-nav]',view).forEach(function(b){b.onclick=function(){var k=b.getAttribute('data-nav');location.hash=allowedPages().indexOf(k)>-1?'#'+k:'#about'}});
 }
 function resumeTask(id){
-  if(T.busy){toast('Jani is already working. Wait for it, or stop it first.',true);return}
-  S.pendingResume=id;location.hash='#work';
+  if(id)location.hash=workLink(id);
 }
 
 /* ---------- tasks ---------- */
@@ -1257,10 +1928,9 @@ function renderTasks(){
   if(!tasks.length)h+='<div class="hero-empty panel" style="padding:32px">No tasks yet.<br><span class="faint">A task appears here as soon as Jani starts working on something.</span><div style="margin-top:14px"><a class="btn primary" href="#work">Start something</a></div></div>';
   h+='<div class="stack">';
   groups.forEach(function(g){var rows=tasks.filter(function(t){return g[1](t.status)});if(!rows.length)return;
-    h+='<section class="panel"><header><h2>'+g[0]+'</h2><span class="faint">'+rows.length+'</span></header><div class="rows">'+rows.map(function(t){var w=statusWord(t.status),resumable=t.status!=='completed'&&t.status!=='running';
-      return '<div class="row"><div style="flex:1;min-width:200px"><b>'+esc(taskTitle(t.taskId))+'</b><div class="faint" style="margin-top:2px"><span class="mono">'+esc(taskRef(t.taskId))+'</span> · Updated '+esc(fmtDay(t.updatedAt))+(t.principal?' · for '+esc(t.principal):'')+(S.tech?' · epoch '+esc(t.epoch)+(t.runId?' · run '+esc(short(t.runId,12)):''):'')+'</div></div>'+st(w[0],w[1])+(resumable?'<button class="btn sm primary" data-task="'+esc(t.taskId)+'">Pick up</button>':(t.runId?'<button class="btn sm" data-run="'+esc(t.runId)+'">See the proof</button>':''))+'</div>'}).join('')+'</div></section>'});
+    h+='<section class="panel"><header><h2>'+g[0]+'</h2><span class="faint">'+rows.length+'</span></header><div class="rows">'+rows.map(function(t){var w=statusWord(t.status);
+      return '<div class="row" style="flex-wrap:wrap"><div style="flex:1;min-width:200px"><b>'+esc(taskTitle(t.taskId))+'</b><div class="faint" style="margin-top:2px"><span class="mono">'+esc(taskRef(t.taskId))+'</span> · Updated '+esc(fmtDay(t.updatedAt))+(t.principal?' · for '+esc(t.principal):'')+(S.tech?' · epoch '+esc(t.epoch)+(t.runId?' · run '+esc(short(t.runId,12)):''):'')+'</div></div>'+st(w[0],w[1])+'<a class="btn sm" href="'+esc(workLink(t.taskId))+'">Open conversation</a>'+(t.runId?'<button class="btn sm" data-run="'+esc(t.runId)+'">See the proof</button>':'')+'</div>'}).join('')+'</div></section>'});
   h+='</div>';if(!put(h))return;bindList(view);
-  $$('button[data-task]',view).forEach(function(b){b.onclick=function(e){e.stopPropagation();resumeTask(b.getAttribute('data-task'))}});
   $$('button[data-run]',view).forEach(function(b){b.onclick=function(e){e.stopPropagation();S.runId=b.getAttribute('data-run');loadRunNow().then(function(){location.hash='#proof'})}});
 }
 
@@ -1272,23 +1942,35 @@ function liveKey(){return JSON.stringify([(T.live||[]).map(function(l){return [l
 function sessionPoll(){
   clearTimeout(sessionPoll.t);
   if(document.hidden&&!T.busy){sessionPoll.t=setTimeout(sessionPoll,3000);return Promise.resolve()}
+  var request=(sessionPoll.request||0)+1;sessionPoll.request=request;
   return api('/api/session?after='+T.last).then(function(s){
+    if(request<(sessionPoll.seen||0))return;sessionPoll.seen=request;
     var wasBusy=T.busy,added=s.entries&&s.entries.length,prevC=T.consent&&T.consent.id,prevQ=T.question&&T.question.id;
+    var taskChanged=!!s.taskId&&T.taskId!==s.taskId;
+    if(taskChanged&&T.taskId){
+      var oldCanvas=canvasDraft();if(oldCanvas&&oldCanvas.ready&&!oldCanvas.saving&&oldCanvas.text===oldCanvas.saved)canvas.drafts.delete(T.taskId);
+      T.entries=[];T.jopen={};T.exploded={};T.fbOpen=null;T.usedExpanded=false;T.otherActivityExpanded=false;
+      T.follow=true;
+    }
     (s.entries||[]).forEach(function(e){if(e.n<=T.last)return;T.entries.push(e);T.last=e.n});
-    var liveWas=liveKey(),draftWas=T.draft;T.live=s.live||[];T.elapsed=s.elapsed||0;T.elapsedAt=Date.now();T.musing=s.musing||'';T.goal=s.goal||null;T.draft=s.draft||'';T.busy=s.busy;T.memory=s.memory||null;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
+    var liveWas=liveKey(),draftWas=T.draft;T.live=s.live||[];T.elapsed=s.elapsed||0;T.elapsedAt=Date.now();T.musing=s.musing||'';T.goal=s.goal||null;T.draft=s.draft||'';T.busy=s.busy;T.memory=s.memory||null;T.effort=s.effort||null;T.step=s.step;T.ended=s.ended;T.turns=s.turns;T.model=s.model;T.taskId=s.taskId;T.fault=s.fault;T.consent=s.consent||null;T.question=s.question||null;
+    T.openError=s.openError;T.historyWarning=s.historyWarning;syncThread();
     var pm=T.mode&&T.mode.id;T.mode=s.mode||T.mode;if((T.mode&&T.mode.id)!==pm){renderModeBar();if(S.page==='work')paintWork();renderStatus()}
     T.lost=0;if(s.busy)T.unseen=null;else{if(wasBusy&&document.hidden)T.unseen=workOutcome();T.idleMark=T.last}
     paintTitle();
-    var ch=added||liveKey()!==liveWas||T.draft!==draftWas||s.busy!==wasBusy||(T.consent&&T.consent.id)!==prevC||(T.question&&T.question.id)!==prevQ;
+    if(canvas.open&&T.taskId&&!threadPending())loadCanvas(T.taskId).catch(function(){});
+    paintCanvas();
+    var ch=taskChanged||added||liveKey()!==liveWas||T.draft!==draftWas||s.busy!==wasBusy||(T.consent&&T.consent.id)!==prevC||(T.question&&T.question.id)!==prevQ;
     if(ch){renderRail();if(S.page==='work')paintWork();else if(S.page==='home'){var nd=$('#needs');if(nd&&setHtml(nd,needsHtml()))bindList(nd)}}
-    else if(S.page==='work'){paintWorkMeta();paintMuse()}
+    else if(S.page==='work'){if(threadPending())paintWork();else{paintThreadHeader();paintWorkMeta();paintContextPanel();paintMuse()}}
+    renderContextDialog();
     if((T.consent||T.question)&&!(T._noted)){T._noted=1;if(S.page!=='work')toast('Jani needs you. Open Work to answer.')}
     if(!T.consent&&!T.question)T._noted=0;
     if(wasBusy&&!s.busy)refresh();
-  },function(){T.lost=T.lost||Date.now();paintTitle()}).catch(function(){}).then(function(){sessionPoll.t=setTimeout(sessionPoll,T.busy?400:(S.page==='work'?1200:3000))});
+  },function(){T.lost=T.lost||Date.now();paintTitle()}).catch(function(){}).then(function(){if(request===sessionPoll.request)sessionPoll.t=setTimeout(sessionPoll,T.busy?400:(S.page==='work'?1200:3000))});
 }
 function sendText(text){
-  text=String(text).replace(/\s+$/,'');if(!text||T.ended)return;
+  text=String(text).replace(/\s+$/,'');if(!text||T.ended||threadPending())return;
   if(T.busy){toast('Jani is working. Stop it first to say something new.',true);return}
   T.busy=true;T.step='sending';T.follow=true;paintWork();
   api('/api/session/send',{text:text}).then(function(){sessionPoll()}).catch(function(e){T.busy=false;toast(e.message,true);paintWork()});
@@ -1305,17 +1987,64 @@ function bubble(e){
   if(e.kind==='aside')return '<div class="'+cls+'"><div class="b"><div class="bubble t-txt md">'+(e._md||(e._md=md(e.text,{id:e.n})))+'</div></div></div>';
   if(e.kind==='you')return '<div class="'+cls+' me"><div class="b"><div class="bubble me t-txt">'+rich(e.text)+'</div></div></div>';
   if(e.kind==='jani')return '<div class="'+cls+'"><div class="b"><div class="bubble t-txt md">'+(e._md||(e._md=md(e.text,{id:e.n})))+'</div>'+replyActs(e)+'</div></div>';
+  if(e.kind==='branch')return '<div class="ev"><div class="b"><div class="note branch-note"><strong>Continued from an earlier reply</strong><p>'+esc(plural(e.messageCount,'chat message'))+' carried forward. Jani uses the current project files.'+(e.retainedCheckpoint?' Earlier history was limited to the retained checkpoint.':'')+'</p><div class="row"><a class="btn sm" href="'+esc(workLink(e.sourceTaskId))+'">Original conversation</a><button class="btn sm" type="button" data-verify-branch="'+e.n+'"'+(e.branchChecking?' disabled':'')+'>Verify copied history</button><output role="status">'+esc(e.branchResult||'')+'</output></div></div></div></div>';
   if(e.kind==='goal')return '<div class="'+cls+'"><div class="b"><h3 class="goal-part">'+esc(e.text)+'</h3></div></div>';
+  if(e.kind==='section-end')return '';
   if(e.kind==='stopped')return stoppedHtml(e,cls);
-  if(e.kind==='coverage')return '<div class="'+cls+'"><div class="b"><div class="note cover">'+esc(e.text)+'</div></div></div>';
+  if(e.kind==='coverage')return '<div class="'+cls+'"><div class="b">'+coverageHtml(e)+'</div></div>';
   if(e.kind==='error')return '<div class="'+cls+'"><div class="b"><div class="note bad">'+ico('alert')+' '+esc(e.text)+'</div></div></div>';
   if(e.kind==='command')return '<div class="'+cls+'"><div class="b"><div class="note">'+ico('info')+' <code>'+esc(e.text)+'</code></div></div></div>';
   return '<div class="'+cls+'"><div class="b"><div class="note">'+esc(e.text)+'</div></div></div>';
+}
+
+function coverageHtml(entry){
+  var report=entry.coverage;
+  if(!report)return '<div class="note cover cover-text">'+esc(entry.text)+'</div>';
+  function paths(list){return '<ul>'+list.map(function(path){return '<li>'+esc(path)+'</li>'}).join('')+'</ul>'}
+  var html=(report.intro?'<p>'+esc(report.intro)+'</p>':'')+'<p class="cover-summary">'+esc(report.summary)+'</p>';
+  report.groups.forEach(function(group){
+    html+='<section><h3>'+esc(group.label)+' ('+esc(group.total)+')</h3>'+paths(group.paths.slice(0,5));
+    var more=group.paths.slice(5);
+    if(more.length)html+='<details><summary><span class="cover-expand">+'+more.length+' more '+(more.length===1?'file':'files')+'</span><span class="cover-collapse">Show fewer files</span></summary>'+paths(more)+'</details>';
+    var omitted=group.total-group.paths.length;
+    if(omitted>0)html+='<p class="faint cover-omitted">'+plural(omitted,'additional file')+' counted beyond the list.</p>';
+    html+='</section>';
+  });
+  if(report.notes.length)html+='<div class="cover-foot faint">'+report.notes.map(function(note){return '<p>'+esc(note)+'</p>'}).join('')+'</div>';
+  return '<div class="note cover">'+html+'</div>';
+}
+
+function foldGoalSections(rows){
+  var markers=new Map(),result=[],section=null;
+  T.entries.forEach(function(entry){if(entry.goalSection||entry.kind==='section-end')markers.set('e'+entry.n,entry)});
+  if(!markers.size)return rows;
+  rows.forEach(function(row){
+    var marker=markers.get(row[0]);
+    if(marker&&marker.goalSection){
+      if(section)result=result.concat(section.rows);
+      section={entry:marker,rows:[row]};return;
+    }
+    if(marker&&marker.kind==='section-end'){
+      if(!section)return;
+      var start=section.entry,open=T.openGoalSections&&T.openGoalSections.has(start.n);
+      var lines=marker.text.split('\n').map(function(line){return line.trim()});
+      var gist=lines.find(function(line){return /^(?:[-*]|\d+\.)\s+\S/.test(line)})||lines.find(function(line){return line&&!line.startsWith('#')})||'';
+      gist=clip(gist.replace(/^\s*(?:[-*#]+|\d+\.)\s*/,''),150);
+      var count=marker.read+' of '+marker.total+' files covered'+(marker.status?' · '+marker.status:'');
+      var log=section.rows.slice(1).map(function(item){return '<div class="evw" data-k="'+esc(item[0])+'">'+item[1]+'</div>'}).join('');
+      result.push(['e'+start.n,'<details class="goal-section" data-goal-section="'+start.n+'"'+(open?' open':'')+'><summary><strong>'+esc(start.text)+'</strong><small>'+esc(count)+'</small>'+(gist?'<span class="section-gist">'+esc(gist)+'</span>':'')+'</summary><div class="section-log">'+log+'</div></details>']);
+      section=null;return;
+    }
+    if(section)section.rows.push(row);else result.push(row);
+  });
+  return section?result.concat(section.rows):result;
 }
 /* What can be done with an answer. Opinions are saved on this computer and go nowhere else. */
 function replyActs(e){
   function b(attr,icon,label,on){return '<button type="button" class="ibtn" '+attr+' data-n="'+e.n+'"'+(on===undefined?'':' aria-pressed="'+on+'"')+' aria-label="'+label+'" title="'+label+'">'+ico(icon)+'</button>'}
   var h='<div class="racts" role="group" aria-label="About this answer">'+b('data-reply="copy"','copy','Copy the answer')+
+    (canvasEnabled()?b('data-reply="canvas"','file','Add to canvas'):'')+
+    (e.historyPosition&&S.ov&&S.ov.manageConversations?b('data-reply="branch"','branch','Continue from here'):'')+
     b('data-reply="up"','good','Helpful',e.rating==='up')+b('data-reply="down"','poor','Not helpful',e.rating==='down')+
     (localVoice()?b('data-reply="say"','sound',T.saying===e.n?'Stop reading':'Read aloud',T.saying===e.n):'')+
     (e.at?'<time class="age" data-age="'+e.at+'"></time>':'')+'</div>';
@@ -1330,6 +2059,8 @@ function onReply(t){
   var n=+t.getAttribute('data-n'),what=t.getAttribute('data-reply'),e=entryAt(n);if(!e)return;
   function refocus(){var el=$('#rs [data-reply="'+what+'"][data-n="'+n+'"]');if(el)el.focus({preventScroll:true})}
   if(what==='copy'){copyText(e.text).then(function(){toast('Answer copied.')}).catch(function(){toast('Could not copy.',true)})}
+  else if(what==='canvas'){addToCanvas(e.text)}
+  else if(what==='branch'){openBranch(e)}
   else if(what==='up'){T.fbOpen=null;var up=e.rating==='up';rate(e,up?'cleared':'up').then(function(ok){refocus();if(ok&&!up)toast('Marked as helpful. Saved on this computer only.')})}
   else if(what==='down'){var down=e.rating==='down';T.fbOpen=down?null:n;rate(e,down?'cleared':'down').then(function(ok){if(!ok){T.fbOpen=null;paintWork()}var box=$('#fbk'+n);if(box)box.focus();else refocus()})}
   else if(what==='close'){T.fbOpen=null;paintWork();what='down';refocus()}
@@ -1413,6 +2144,8 @@ function approvalCard(a){
   return '<div class="ev"><div class="b"><div class="card gate" role="group" aria-label="Approval needed"><div class="h">'+ico('alert')+'Needs a second person</div><div class="bd"><div class="what">'+esc(wouldDo(a.capability))+': '+esc(clip(a.resource,120))+'</div><div class="facts-grid"><div><div class="k">Risk</div><div class="v">'+esc(a.risk)+'</div></div><div><div class="k">Asked by</div><div class="v">'+esc(a.requester)+'</div></div><div><div class="k">Needs</div><div class="v">'+esc(a.requiredRole||'approver')+'</div></div><div><div class="k">Expires</div><div class="v">'+esc(fmtDay(a.expiresAt))+'</div></div></div><div class="note">'+ico('lock')+' Nothing has run. It happens only after approval, once.</div>'+(canAct?'<div class="acts"><button class="btn primary" data-ap="'+esc(a.approvalId)+'" data-yes="1">Approve once</button><button class="btn quiet danger" data-ap="'+esc(a.approvalId)+'">Reject</button></div>':'<div class="note">'+(hosted()?'A designated approver decides this, not you. It shows here when they have.':'Deciding needs a signed identity. See Rules.')+'</div>')+'</div></div></div></div>';
 }
 function netOpen(a){return a.network==='shared'||a.network==='open'||a.network==='allow'}
+function webTools(a){return [a.webSearch?'Web search':'',a.webFetch?'Page fetch':''].filter(Boolean).join(' · ')}
+function webStatus(a){return netOpen(a)?'Open':webTools(a)?'Limited':'Blocked'}
 function ctxHtml(){
   var o=S.ov;if(!o)return '';var a=o.authority||{},b=S.budgets[0],h='';
   var mid=modeId(),by=mid==='bypassPermissions',pl=mid==='plan';
@@ -1423,7 +2156,7 @@ function ctxHtml(){
    '<div class="perm"><span class="st ok">Allowed</span><span>Read files in this project</span></div>'+
    '<div class="perm"><span class="st '+wr[0]+'">'+wr[1]+'</span><span>Change files'+(!by&&a.allowWrite&&a.writePaths.length?' in '+esc(a.writePaths.join(', ')):'')+'</span></div>'+
    '<div class="perm"><span class="st '+ex[0]+'">'+ex[1]+'</span><span>Run commands'+(!by&&!pl&&a.execMode==='smart'?': safe ones go ahead':'')+'</span></div>'+
-   '<div class="perm"><span class="st '+(netOpen(a)?'warn':'ok')+'">'+(netOpen(a)?'Open':'Blocked')+'</span><span>Reach the internet</span></div></section>';
+   '<div class="perm"><span class="st '+(netOpen(a)?'warn':'ok')+'">'+webStatus(a)+'</span><span>'+(webTools(a)||'Reach the internet')+'</span></div></section>';
   var l=b&&b.ledger;
   h+='<section><h3>Limits</h3>'+(l?[['Steps',l.toolCalls,l.maxToolCalls,''],['Spend',l.usdSpent,l.maxUsd,'$']].filter(function(r){return r[2]}).map(function(r){var p=Math.min(100,Math.round((r[1]||0)/r[2]*100));return '<div style="margin-bottom:10px"><div class="row" style="gap:6px"><span>'+r[0]+'</span><span class="sp faint num">'+(r[3]==='$'?'$'+(r[1]||0).toFixed(2)+' of $'+r[2]:(r[1]||0)+' of '+r[2])+'</span></div><div class="meter'+(p>80?' warn':'')+'" role="progressbar" aria-label="'+r[0]+'" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div></div>'}).join('')||'<div class="faint">No limit set for this task.</div>':'<div class="faint">A limit appears when a task starts.</div>')+memoryHtml()+'</section>';
   h+='<section><h3>Working with</h3><div class="src">'+ico('db')+'<span style="flex:1;min-width:0"><b>Model</b> '+esc(o.model.name)+'</span></div>'+(S.tech?'<div class="faint mono">'+esc(o.model.endpointHost||'')+'</div>':'')+(o.skills.length?'<div class="faint" style="margin-top:6px">Knows '+plural(o.skills.length,'skill')+': '+esc(o.skills.slice(0,4).map(function(s){return s.name}).join(', '))+(o.skills.length>4?'…':'')+'</div>':'')+'</section>';
@@ -1431,20 +2164,27 @@ function ctxHtml(){
 }
 /* How full the conversation the model can see is. There is no summarising step, so none is pretended. */
 function memoryHtml(){
-  var m=T.memory;if(!m||!m.limit||!T.entries.length)return '';
-  var p=Math.min(100,Math.max(1,Math.round(m.used/m.limit*100)));
-  return '<div class="mem" style="margin-top:10px"><div class="row" style="gap:6px"><span>Conversation memory</span><span class="sp faint num">'+p+'% full</span></div><div class="meter'+(p>=75?' warn':'')+'" role="progressbar" aria-label="Conversation memory" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div>'+(p>=75?'<div class="faint">When it fills, the oldest requests are let go and you are told. For a new topic, start something new.</div>':'')+'</div>';
+  var m=T.memory;if(!m||!m.limit)return '';
+  var p=Math.min(100,Math.max(0,Math.round(m.used/m.limit*100)));
+  return '<div class="mem" style="margin-top:10px"><div class="row" style="gap:6px"><span>Conversation memory</span><span class="sp faint num">'+p+'% full</span></div><div class="meter'+(p>=75?' warn':'')+'" role="progressbar" aria-label="Conversation memory" aria-valuenow="'+p+'" aria-valuemin="0" aria-valuemax="100"><i style="width:'+p+'%"></i></div><div class="memory-actions"><span class="faint">'+m.contextTokens.toLocaleString()+' tokens</span>'+(m.adjustable?'<button class="btn quiet sm" id="adjustContext" aria-haspopup="dialog">Adjust context</button>':'')+'</div>'+(p>=75?'<div class="faint">When it fills, Jani clears older tool output and may drop older turns.</div>':'')+'</div>';
 }
 function renderWork(){
   view.classList.add('fill');
   view.innerHTML='<div class="work2" data-panel="'+(panelOpen()?'open':'closed')+'"><section class="run"><h1 class="sr">Work</h1><div class="run-body" id="rb" tabindex="-1"><div class="col"><div id="rstart"></div><div class="stream" id="rs" role="log" aria-live="off" aria-label="Activity"></div></div></div><form class="composer" id="comp"><div class="col"><button type="button" class="jump" id="jump" hidden></button><div class="slash" id="slash" role="listbox" aria-label="Commands" hidden></div><div class="pmenu" id="plusMenu" role="menu" hidden></div><div class="pmenu mmenu" id="modeMenu" role="menu" aria-label="Permission mode" hidden></div><div class="pmenu pask" id="voiceAsk" role="dialog" aria-label="Voice input" hidden></div><div class="pill" id="pill"><button type="button" class="pbtn" id="plusBtn" aria-label="Add" aria-haspopup="true" aria-expanded="false" title="Add">'+ico('plus')+'</button><textarea id="tIn" rows="1" maxlength="60000" autocomplete="off" aria-label="Tell Jani what to do" placeholder="Type / for commands"></textarea><button type="button" class="pbtn" id="micBtn" aria-label="Voice input" title="Voice input">'+ico('mic')+'</button><button class="send" id="sendBtn" type="submit" aria-label="Send" title="Send (Enter)" hidden>'+ico('send')+'</button></div><div class="runbar" id="rh"></div></div></form></section><aside class="ctx" id="rctx" aria-label="Details"></aside></div>';
   view._h=null;view._p='work';
   var rb=$('#rb'),ti=$('#tIn');
+  rb.insertAdjacentHTML('beforebegin','<header class="thread-head" id="threadHeader"></header>');
+  attachCanvas();
   /* Following stops only when you scroll up, so the page's own smooth scrolling never switches it off. */
   rb._top=0;rb.addEventListener('scroll',function(){var top=rb.scrollTop;if(rb.scrollHeight-top-rb.clientHeight<80)T.follow=true;else if(top<rb._top-1)T.follow=false;rb._top=top;paintJump()});
   rb.addEventListener('submit',onFeedbackNote);
   $('#jump').onclick=function(){T.follow=true;rb.scrollTop=rb.scrollHeight;paintJump()};
   rb.addEventListener('click',onWorkClick);
+  rb.addEventListener('toggle',function(event){
+    var details=event.target;if(!details.matches('details[data-goal-section]'))return;
+    var opened=T.openGoalSections||(T.openGoalSections=new Set()),key=Number(details.dataset.goalSection);
+    if(details.open){opened.add(key);drawJourneys()}else opened.delete(key);
+  },true);
   function grow(){ti.style.height='auto';ti.style.height=Math.min(ti.scrollHeight,160)+'px'}
   S.growTi=grow;
   ti.addEventListener('input',function(){grow();S.slashOff=false;paintSlash();paintRight()});
@@ -1463,15 +2203,14 @@ function renderWork(){
   });
   $('#comp').onsubmit=function(e){e.preventDefault();submitComposer()};
   $('#plusBtn').onclick=function(e){e.stopPropagation();togglePlus()};
-  $('#rh').addEventListener('click',function(e){if(e.target.closest('#modeBtn')){e.stopPropagation();toggleModeMenu()}});
+  $('#rh').addEventListener('click',function(e){if(e.target.closest('#modeBtn')){e.stopPropagation();toggleModeMenu()}else if(e.target.closest('#effortBtn')){closeMenus();openEffortDialog()}});
   $('#modeMenu').addEventListener('click',function(e){e.stopPropagation();modeMenuClick(e)});$('#modeMenu').addEventListener('keydown',modeMenuKey);
   $('#micBtn').onclick=function(e){e.stopPropagation();micClick()};
   $('#plusMenu').onclick=function(e){e.stopPropagation()};$('#voiceAsk').onclick=function(e){e.stopPropagation()};
   $('#slash').addEventListener('mousedown',function(e){e.preventDefault()});
   $('#rctx').addEventListener('click',onPanelClick);
   S.nodes={};S.slashSel=0;S.slashOff=false;paintWork(true);
-  if(S.pendingResume){var id=S.pendingResume;S.pendingResume=null;api('/api/session/resume',{taskId:id,prompt:''}).then(function(){T.busy=true;sessionPoll();toast('Picking up '+taskTitle(id))}).catch(function(e){toast(e.message,true)})}
-  else if(S.pendingSend){var tx=S.pendingSend;S.pendingSend=null;sendText(tx)}
+  if(S.pendingSend){var tx=S.pendingSend;S.pendingSend=null;sendText(tx)}
   else if(S.pendingDraft){ti.value=S.pendingDraft;S.pendingDraft=null;grow();paintRight();ti.focus();ti.setSelectionRange(ti.value.length,ti.value.length)}
   else setTimeout(function(){if(S.page==='work'&&ti&&!T.consent&&!T.question)ti.focus()},60);
 }
@@ -1605,6 +2344,7 @@ function onWorkClick(e){
   if(t=e.target.closest('[data-qa]')){answerQ(T.question.options[+t.getAttribute('data-qa')]);return}
   if(e.target.closest('#qSend')){var v=$('#qIn').value.trim();if(v)answerQ(v);return}
   if(e.target.closest('#qLater')){answerQ(null);return}
+  if(t=e.target.closest('[data-verify-branch]')){var branch=entryAt(Number(t.dataset.verifyBranch));if(branch)verifyBranch(branch);return}
   if(t=e.target.closest('[data-reply]')){onReply(t);return}
   if(t=e.target.closest('[data-chg]')){if(T.consent){T.chg={id:T.consent.id,view:t.getAttribute('data-chg')};paintWork();var on=$('#rs [data-chg="'+T.chg.view+'"]');if(on)on.focus({preventScroll:true})}return}
   if(t=e.target.closest('[data-copy]')){var code=t.closest('.mdcode').querySelector('code').textContent;copyText(code).then(function(){t.textContent='Copied';setTimeout(function(){t.textContent='Copy'},1400)}).catch(function(){toast('Could not copy. Select the text and copy it yourself.',true)});return}
@@ -1634,7 +2374,8 @@ function paintWorkMeta(){
   var rh=$('#rh');if(!rh)return;
   var w=stateOfWork(),show=T.busy||T.consent||T.question||T.fault||pending().some(function(a){return !T.taskId||a.taskId===T.taskId});
   var open=$('#modeMenu')&&!$('#modeMenu').hidden;
-  var h=modeChipHtml()+(show?'<span class="st '+w[1]+'">'+esc(w[0])+'</span>'+(stepWords()?'<span class="faint">'+esc(stepWords())+'</span>':'')+(T.fault?'<span class="faulttx">'+esc(T.fault)+'</span>':''):'');
+  var effort=T.effort&&!T.ended?'<button type="button" class="chip modechip" id="effortBtn" aria-haspopup="dialog">Effort · '+esc(EFFORT_LABELS[T.effort.level])+ico('chev-up')+'</button>':'';
+  var h=modeChipHtml()+effort+(show?'<span class="st '+w[1]+'">'+esc(w[0])+'</span>'+(stepWords()?'<span class="faint">'+esc(stepWords())+'</span>':'')+(T.fault?'<span class="faulttx">'+esc(T.fault)+'</span>':''):'');
   if(setHtml(rh,h)&&open){var mb=$('#modeBtn');if(mb)mb.setAttribute('aria-expanded','true')}
   var ti=$('#tIn');if(ti){ti.disabled=T.ended;var ph=T.ended?'This conversation has ended.':'Type / for commands';if(ti.placeholder!==ph)ti.placeholder=ph}
   paintRight();
@@ -1642,6 +2383,17 @@ function paintWorkMeta(){
 function paintWork(full){
   if(S.page!=='work'||!$('#rs'))return;
   var rb=$('#rb'),near=T.follow;
+  paintThreadHeader();
+  var pendingThread=threadPending();$('#rs').hidden=!!pendingThread;$('#comp').hidden=!!pendingThread;$('#rctx').hidden=!!pendingThread;
+  if(pendingThread){
+    $('.work2').dataset.panel='closed';paintCanvas();
+    var error=S.thread.error||T.fault,message=error||(!S.thread.requested&&T.busy?'Opening when the current work finishes…':'Opening conversation…');
+    var start=$('#rstart');
+    if(setHtml(start,'<div class="note'+(error?' bad':'')+'" role="status">'+esc(message)+'</div>'+(error?'<button type="button" class="btn sm" id="retryThread">Open conversation</button>':''))&&error){
+      $('#retryThread').onclick=function(){S.thread.opened=false;S.thread.requested=false;S.thread.error='';T.openError=null;syncThread();paintWork()};
+    }
+    return;
+  }
   paintWorkMeta();
   var rs=$('#rs'),html=[],groups=[],cur=null,youN=-1,prompt='',part=0,turnItems=[];
   function open_(){cur={key:'j'+youN+'-'+(part++),items:[],prompt:part>1?'Carrying on':prompt,allItems:turnItems,live:false,latest:false,next:null};groups.push(cur);html.push([cur.key,cur])}
@@ -1662,6 +2414,7 @@ function paintWork(full){
   if(planNeeded())html.push(['plan'+(T.entries[T.entries.length-1].n),planCard()]);
   if(T.question)html.push(['q'+T.question.id,questionCard(T.question)]);
   pending().filter(function(a){return !T.taskId||a.taskId===T.taskId}).forEach(function(a){html.push(['a'+a.approvalId,approvalCard(a)])});
+  html=foldGoalSections(html);
   var held=document.activeElement&&rs.contains(document.activeElement)?['data-node','data-explore','data-jfold','data-ask'].map(function(a){var v=document.activeElement.getAttribute(a);return v?'['+a+'="'+v+'"]':''}).join(''):'';
   // incremental sync by key
   var keep={};html.forEach(function(h){keep[h[0]]=1});
@@ -1678,12 +2431,25 @@ function paintWork(full){
   if(held){var again=rs.querySelector(held);if(again&&document.activeElement!==again)again.focus({preventScroll:true})}
   paintExplorer();
   var st=$('#rstart');
-  setHtml(st,(!T.entries.length&&!T.busy)?'<div class="start"><h2>Ready when you are.</h2><p class="muted">Describe the job. Jani reads what it needs, shows you what it finds, and stops to ask before it changes or runs anything. You can stop it at any time.</p>'+interruptedHtml(true)+'<div class="ask-row" style="justify-content:center">'+STARTERS.map(function(s,i){return '<button class="chip" data-starter="'+i+'">'+esc(s[0])+'</button>'}).join('')+'</div></div>':'');
+  var historyNote=T.historyWarning||(T.entries.some(function(e){return e.fromCheckpoint})?'Earlier messages are shown as retained in the saved checkpoint.':'');
+  setHtml(st,(historyNote?'<p class="thread-history">'+esc(historyNote)+'</p>':'')+((!T.entries.length&&!T.busy)?'<div class="start"><h2>Ready when you are.</h2><p class="muted">Describe the job. Jani reads what it needs, shows you what it finds, and stops to ask before it changes or runs anything. You can stop it at any time.</p>'+interruptedHtml(true)+'<div class="ask-row" style="justify-content:center">'+STARTERS.map(function(s,i){return '<button class="chip" data-starter="'+i+'">'+esc(s[0])+'</button>'}).join('')+'</div></div>':''));
   var w2=$('.work2'),want=panelOpen()?'open':'closed';if(w2&&w2.getAttribute('data-panel')!==want){w2.setAttribute('data-panel',want);renderTop();setTimeout(drawJourneys,0)}
-  setHtml($('#rctx'),'<div class="ctxhead"><span>This session</span><button class="ibtn" id="ctxClose" aria-label="Hide progress" title="Hide progress (Ctrl+J)">'+ico('x')+'</button></div>'+progressHtml()+ctxHtml());
+  paintContextPanel();
   paintTimer();paintAges();
   if(near||full){T.follow=true;rb.scrollTop=rb.scrollHeight}
   paintJump();
+}
+
+function paintContextPanel(){
+  var panel=$('#rctx');if(!panel)return;
+  var files=projectFilesEnabled()&&projectFiles.view==='files'&&!threadPending();
+  $('.work2').dataset.details=files?'files':'progress';
+  var tabs=projectFilesEnabled()?'<div class="seg ctx-tabs" role="group" aria-label="Details view"><button type="button" data-details-tab="progress" data-panel-key="progress-tab" aria-pressed="'+!files+'">This session</button><button type="button" data-details-tab="files" data-panel-key="files-tab" aria-pressed="'+files+'">Project files</button></div>':'<span>This session</span>';
+  var focused=panel.contains(document.activeElement)&&document.activeElement.dataset.panelKey;
+  if(setHtml(panel,'<div class="ctxhead">'+tabs+'<button class="ibtn" id="ctxClose" aria-label="Close side panel" title="Close side panel">'+ico('x')+'</button></div>'+(files?projectFilesHtml():progressHtml()+ctxHtml()))&&focused){
+    var replacement=$$('[data-panel-key]',panel).find(function(button){return button.dataset.panelKey===focused});
+    if(replacement)replacement.focus({preventScroll:true});
+  }
 }
 
 /* ---------- progress: where this session has got to, from the same recorded steps ---------- */
@@ -1697,6 +2463,11 @@ function turns(){
   return out;
 }
 function panelOpen(){return P.panelSet?P.panel:(window.innerWidth>=1200&&turns().length>0)}
+function toggleProgress(){
+  var open=canvas.open||!panelOpen()||projectFiles.view==='files';
+  if(canvas.open)toggleCanvas(false);
+  projectFiles.view='progress';setDetailsOpen(open);
+}
 function span(sec){sec=Math.max(0,Math.floor(sec));return sec<60?sec+'s':Math.floor(sec/60)+'m '+(sec%60)+'s'}
 /* The oldest running step's own time, shown once it is long enough to wonder about. */
 function paintStepTime(){
@@ -1732,21 +2503,47 @@ function progressHtml(){
     }
     h+='</li>';
   });
-  h+='</ol></section>';
-  var seen={},used=[];
+  return h+'</ol></section>'+usedActivityHtml();
+}
+function usedActivityHtml(){
+  var files=new Map(),other=new Map();
   T.entries.forEach(function(e){
     var s=e.kind==='tool'&&e.insight;if(!s||e.ok===false||!s.target)return;
     var how={read:'Read',write:'Changed',command:'Ran',skill:'Guide'}[s.kind];if(!how)return;
-    var k=s.kind==='command'?'c:'+s.target:s.target;
-    if(seen[k]){if(s.kind==='write')seen[k].how=how;seen[k].n=e.n;return}
-    used.push(seen[k]={n:e.n,how:how,name:s.kind==='command'?clip(s.target,40):base(s.target),full:s.target,cat:s.kind==='write'?'write':s.kind==='command'?'command':'read'});
+    var map=s.kind==='read'||s.kind==='write'?files:other,key=map===files?s.target:s.kind+':'+s.target;
+    var previous=map.get(key),changed=how==='Changed'||previous&&previous.how==='Changed';
+    map.delete(key);map.set(key,{n:e.n,how:changed?'Changed':how,name:s.kind==='command'?clip(s.target,40):base(s.target),full:s.target,cat:changed?'write':s.kind==='command'?'command':'read'});
   });
-  if(used.length)h+='<section class="used" aria-label="Used in this session"><h3>Used in this session</h3>'+used.slice(-12).map(function(u){return '<button type="button" data-used="'+u.n+'" title="'+esc(u.full)+'" class="k-'+u.cat+'"><i></i><span>'+esc(u.name)+'</span><small>'+u.how+'</small></button>'}).join('')+'</section>';
-  return h;
+  if(!files.size&&!other.size)return '';
+  function row(u){return '<button type="button" data-used="'+u.n+'" title="'+esc(u.full)+'" class="k-'+u.cat+'"><i></i><span>'+esc(u.name)+'</span><small>'+u.how+'</small></button>'}
+  var recent=Array.from(files.values()).reverse(),hidden=recent.slice(5),h='<section class="used" aria-label="Used in this session"><h3>Used in this session</h3>';
+  h+='<div id="usedFiles">'+recent.slice(0,5).map(row).join('');
+  if(hidden.length){
+    var more='+'+hidden.length+' more '+(hidden.length===1?'file':'files')+(hidden.every(function(file){return file.how==='Read'})?' read':'');
+    h+='<button type="button" class="used-more" aria-controls="usedFileOverflow" aria-expanded="'+!!T.usedExpanded+'" data-used-expand data-panel-key="used-expand">'+(T.usedExpanded?'Show fewer files':more)+'</button><div id="usedFileOverflow"'+(T.usedExpanded?'':' hidden')+'>'+(T.usedExpanded?hidden.map(row).join(''):'')+'</div>';
+  }
+  h+='</div>';
+  if(other.size){
+    h+='<button type="button" class="used-more" aria-controls="usedOther" aria-expanded="'+!!T.otherActivityExpanded+'" data-used-other data-panel-key="used-other">Other activity ('+other.size+')</button><div id="usedOther"'+(T.otherActivityExpanded?'':' hidden')+'>'+(T.otherActivityExpanded?Array.from(other.values()).reverse().map(row).join(''):'')+'</div>';
+  }
+  return h+'</section>';
 }
 function onPanelClick(e){
   var t;
-  if(e.target.closest('#ctxClose')){setPref('panel',false);return}
+  if(e.target.closest('#ctxClose')){setDetailsOpen(false);var target=projectFiles.view==='files'?$('#stFiles'):$('#stPanel');if(target)target.focus();return}
+  if(t=e.target.closest('[data-details-tab]')){if(t.dataset.detailsTab==='files')showProjectFiles();else{projectFiles.view='progress';setDetailsOpen(true)}return}
+  if(e.target.closest('[data-used-expand]')){T.usedExpanded=!T.usedExpanded;paintContextPanel();return}
+  if(e.target.closest('[data-used-other]')){T.otherActivityExpanded=!T.otherActivityExpanded;paintContextPanel();return}
+  if(e.target.closest('[data-project-refresh]')){projectFiles.folders.clear();projectFiles.expanded.clear();loadProjectFolder('.');return}
+  if(t=e.target.closest('[data-project-folder]')){
+    var path=t.dataset.projectFolder;
+    if(projectFiles.expanded.has(path)){projectFiles.expanded.delete(path);paintContextPanel()}
+    else{projectFiles.expanded.add(path);if(!projectFiles.folders.has(path))loadProjectFolder(path);else paintContextPanel()}
+    return;
+  }
+  if(t=e.target.closest('[data-project-more]')){loadProjectFolder(t.dataset.projectMore);return}
+  if(t=e.target.closest('[data-project-file]')){draftProjectPath(t.dataset.projectFile);return}
+  if(e.target.closest('#adjustContext')){openContextDialog();return}
   if(e.target.closest('[data-goalresume]')){takeUp('goal',T.taskId);return}
   if(t=e.target.closest('[data-goto]')){var n=t.getAttribute('data-goto'),key='j'+n+'-0';T.follow=false;if(S.graphs[key]){T.jopen[key]=true;paintWork()}var at=$('#rs .evw[data-k="e'+n+'"]');if(at)at.scrollIntoView({block:'start'});return}
   if(t=e.target.closest('[data-used]')){var id='d'+t.getAttribute('data-used'),found=Object.keys(S.graphs).filter(function(k){return findNode(k,id)})[0];if(found)openExplorer(found,id)}
@@ -2610,7 +3407,7 @@ function renderRules(){
         '<div class="row"><span class="st ok">Allowed</span><span>Read files in this project</span></div>'+
         '<div class="row"><span class="st '+(a.allowWrite?'warn':'bad')+'">'+(a.allowWrite?'Asks each time':'Never')+'</span><span>Change files'+(a.allowWrite?' in '+esc(a.writePaths.join(', ')):'')+'</span></div>'+
         '<div class="row"><span class="st '+(a.execMode==='smart'?'ok':a.allowExec?'warn':'bad')+'">'+(a.execMode==='smart'?'Asks when unsure':a.allowExec?'Allowed list only':'Never')+'</span><span>Run commands'+(a.execMode==='smart'?'. Safe ones go ahead. Anything else asks you.':(a.allowExec&&a.execPrograms.length?': '+esc(a.execPrograms.join(', ')):''))+'</span></div>'+
-        '<div class="row"><span class="st '+(netOpen(a)?'warn':'ok')+'">'+(netOpen(a)?'Open':'Blocked')+'</span><span>Reach the internet'+(netOpen(a)?'':'. Only the model provider is reachable.')+'</span></div>'+
+        '<div class="row"><span class="st '+(netOpen(a)?'warn':'ok')+'">'+webStatus(a)+'</span><span>'+(webTools(a)||(netOpen(a)?'Reach the internet':'Only the model provider is reachable.'))+'</span></div>'+
         '<div class="row"><span class="st '+(a.sandbox==='off'?'warn':'ok')+'">'+(a.sandbox==='off'?'Off':'On')+'</span><span>A sandbox confines commands'+(a.sandbox==='off'?'. Commands are not contained.':'')+'</span></div></div></section>';
       var b=d.budgets||{},lim=function(v,u){return v==null?'No limit':v+(u||'')};
       h+='<section class="panel"><header><h2>Limits</h2></header>'+kvRows([['Steps per task',lim(b.maxToolCalls)],['Spend per task',lim(b.maxUsd,' USD')],['Time per task',lim(b.maxWallSeconds,' seconds')]])+'<div class="rows"><div class="faint">The work stops when a limit is reached. Raising a limit needs a new grant from the operator.</div></div></section></div>';
@@ -2918,7 +3715,7 @@ var NOT_BUILT=[
 function renderOrg(){
   var o=S.ov||{},a=o.authority||{},id=o.identity||{};
   var h=head('Organisation','Who this workspace is for, what is in force, and the emergency stop. Everything on this page is read from the running deployment.');
-  h+='<div class="grid g2"><section class="panel"><header><h2>This deployment</h2></header>'+kvRows([['Organisation',o.tenant||'local'],['Kind',hosted()?'Hosted, one private workspace per person':'Local, one person on one machine'],['You are',(S.acct||who())+' · '+roleName()],['Identity',id.verified?'Verified'+(id.issuer?' by '+id.issuer:''):hosted()?'Signed in through ifinsta':'Not verified'],['Policy',o.policy&&o.policy.revision?'Revision '+o.policy.revision:'Baseline'],['Model',(o.model&&o.model.name)||'Not set'+(S.tech&&o.model?' ('+o.model.endpointHost+')':'')],['Commands',a.execMode==='smart'?'Safe ones go ahead, others ask':a.allowExec?'Allowed list only':'Off'],['Internet',netOpen(a)?'Open':'Blocked except the model provider']])+'</section>';
+  h+='<div class="grid g2"><section class="panel"><header><h2>This deployment</h2></header>'+kvRows([['Organisation',o.tenant||'local'],['Kind',hosted()?'Hosted, one private workspace per person':'Local, one person on one machine'],['You are',(S.acct||who())+' · '+roleName()],['Identity',id.verified?'Verified'+(id.issuer?' by '+id.issuer:''):hosted()?'Signed in through ifinsta':'Not verified'],['Policy',o.policy&&o.policy.revision?'Revision '+o.policy.revision:'Baseline'],['Model',(o.model&&o.model.name)||'Not set'+(S.tech&&o.model?' ('+o.model.endpointHost+')':'')],['Commands',a.execMode==='smart'?'Safe ones go ahead, others ask':a.allowExec?'Allowed list only':'Off'],['Internet',netOpen(a)?'Open':webTools(a)||'Blocked except the model provider']])+'</section>';
   h+='<section class="panel"><header><h2>Emergency stop</h2></header><div class="rows"><div class="muted">Stops every active workspace in this organisation at once and refuses new work until it is lifted. Use it if something is going wrong. Everything already done stays in the record.</div>'+(hosted()&&isApprover()?'<div class="row"><button class="btn danger" id="kill" data-testid="kill-switch">Pause everything</button></div><p class="muted" id="killMsg" role="status" aria-live="polite"></p>':'<div class="note">'+ico('lock')+' '+(hosted()?'Only an approver can use this.':'This applies to hosted deployments. On a local machine, stop Jani with Ctrl+C.')+'</div>')+'</div></section></div>';
   h+='<section class="panel" style="margin-top:16px"><header><h2>Organisation controls</h2><span class="faint">Each line says how far it is connected. Nothing here is independently verified. The managed gateway has screens for the connected rows; this page does not.</span></header><div class="rows">'+NOT_BUILT.map(function(x){return '<div><div class="row"><b style="flex:1">'+esc(x[0])+'</b>'+st(x[2],x[3])+'</div><div class="muted" style="margin-top:2px;max-width:76ch">'+esc(x[1])+'</div></div>'}).join('')+'</div></section>';
   h+='<div style="margin-top:12px">'+techToggle()+'</div>';
@@ -2946,8 +3743,11 @@ function renderPage(soft){
   else if(p==='insights')renderInsights();else if(p==='setup')renderSetup();else renderAbout();
 }
 function route(){
-  var h=(location.hash||'#home').slice(1);if(!PAGES[h]||allowedPages().indexOf(h)<0)h='home';
-  S.page=h;renderRail();renderTop();renderPage();
+  var h=(location.hash||'#home').slice(1),id='';
+  if(h.indexOf('work/')===0){try{id=decodeURIComponent(h.slice(5))}catch(e){}h='work'}
+  if(!PAGES[h]||allowedPages().indexOf(h)<0){h='home';id=''}
+  S.thread=id?{id:id}:null;
+  S.page=h;syncThread();renderRail();renderTop();renderPage();
   if(h==='home'||h==='tasks'||h==='map'||h==='rules'||h==='proof'||h==='approvals'||h==='org'||h==='plugins'){loadAll().then(function(){if(S.page===h){renderRail();renderPage(true)}})}
 }
 window.addEventListener('hashchange',route);

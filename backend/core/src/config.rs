@@ -17,6 +17,8 @@ pub mod defaults {
     pub const MAX_OUTPUT_TOKENS: usize = 16_384;
     /// How much conversation is kept before older output is cleared.
     pub const CONTEXT_TOKENS: usize = 65_536;
+    pub const MIN_CONTEXT_TOKENS: usize = 8_000;
+    pub const MAX_CONTEXT_TOKENS: usize = 2_000_000;
     pub const MAX_STEPS: usize = 100;
     pub const REPAIR_ROUNDS: usize = 3;
     pub const TENANT: &str = "local";
@@ -201,6 +203,8 @@ pub struct Config {
     /// `--allow-fetch` and `JANI_ALLOW_FETCH`: the web hosts the agent may fetch
     /// from. Empty means no fetch tool.
     pub allow_fetch: Vec<crate::web::AllowedHost>,
+    /// Explicit startup grant to send public search queries to Brave.
+    pub web_search: bool,
     /// `--image`: pictures sent with the first prompt.
     pub images: Vec<PathBuf>,
     /// `--vision`, `--no-vision` or `JANI_VISION`. Unset: images the operator
@@ -463,6 +467,7 @@ OPTIONS:
   --allow-fetch HOST      Let the agent fetch web pages from HOST (repeatable): docs.rs,
                           *.example.com or localhost:3000; HTTPS only except the local
                           machine (JANI_ALLOW_FETCH). Settings files cannot add hosts
+  --web-search            Search public web pages using BRAVE_SEARCH_API_KEY (local only)
   --context-tokens N      Conversation kept before older tool output is cleared,
                           8000..2000000 (default 65536; JANI_CONTEXT_TOKENS)
   --max-steps N           Maximum model turns (default {max_steps}, ceiling {max_steps_ceiling})
@@ -711,6 +716,7 @@ impl Config {
             mcp_disabled: false,
             mcp_servers: Vec::new(),
             allow_fetch: Vec::new(),
+            web_search: false,
             images: Vec::new(),
             vision: None,
             root: root.clone(),
@@ -1525,6 +1531,7 @@ impl Config {
                 "--image" => cfg.images.push(PathBuf::from(take_value(args, &mut i, a)?)),
                 "--vision" => cfg.vision = Some(true),
                 "--no-vision" => cfg.vision = Some(false),
+                "--web-search" => cfg.web_search = true,
                 "--allow-fetch" => {
                     let host = take_value(args, &mut i, a)?;
                     cfg.allow_fetch.push(crate::web::AllowedHost::parse(&host)?);
@@ -1837,6 +1844,9 @@ impl Config {
             }
         }
         cfg.allow_fetch.dedup();
+        if cfg.web_search && cfg.governed() {
+            return Err("--web-search is available only in local unmanaged sessions".into());
+        }
         if cfg.allow_fetch.len() > crate::web::MAX_ALLOWED_HOSTS {
             return Err(format!(
                 "at most {} --allow-fetch hosts",
@@ -1968,6 +1978,7 @@ pub fn protected_component(component: &str) -> bool {
             | ".git-credentials"
             | ".aws"
             | ".azure"
+            | "operator-preferences"
             | "id_rsa"
             | "id_dsa"
             | "id_ecdsa"
@@ -1989,8 +2000,14 @@ fn parse_context_tokens(source: &str, value: &str) -> JResult<usize> {
     value
         .parse()
         .ok()
-        .filter(|n| (8_000..=2_000_000).contains(n))
-        .ok_or_else(|| format!("{source} must be 8000..2000000"))
+        .filter(|n| (defaults::MIN_CONTEXT_TOKENS..=defaults::MAX_CONTEXT_TOKENS).contains(n))
+        .ok_or_else(|| {
+            format!(
+                "{source} must be {}..{}",
+                defaults::MIN_CONTEXT_TOKENS,
+                defaults::MAX_CONTEXT_TOKENS
+            )
+        })
 }
 
 pub fn validate_relative(p: &Path) -> JResult<()> {

@@ -23,9 +23,10 @@ use crate::skills::Catalog;
 use crate::{approvals, budget, evidence, identity, journal, recovery};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -34,8 +35,11 @@ use tokio::net::TcpListener;
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
+mod canvas;
+mod conversation;
 mod title;
 mod views;
+mod worktrees;
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const MAX_BODY: usize = 64 * 1024;
@@ -97,8 +101,17 @@ fn bind_unix(path: &std::path::Path) -> JResult<UnixListener> {
 
 enum Job {
     Line(String),
-    Resume { task_id: String, prompt: String },
-    ResumeGoal { task_id: String },
+    Resume {
+        task_id: String,
+        prompt: String,
+    },
+    ResumeGoal {
+        task_id: String,
+    },
+    DeleteConversation {
+        task_id: String,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    },
 }
 
 #[derive(Default)]
@@ -110,8 +123,11 @@ struct Transcript {
     ended: bool,
     turns: u64,
     model: String,
+    reasoning: Option<crate::model::ReasoningProfile>,
     task_id: String,
     fault: Option<String>,
+    open_error: Option<Value>,
+    history_warning: Option<String>,
     /// Steps that have started and not yet finished.
     live: Vec<Value>,
     /// The latest of what the model is weighing, and of what it is writing.
@@ -119,8 +135,8 @@ struct Transcript {
     draft: String,
     /// When the work now running was asked for, in Unix seconds.
     since: u64,
-    /// Bytes of conversation the model sees, and its limit. Zero until known.
-    memory: (usize, usize),
+    /// Bytes in conversation and the estimated bytes per token.
+    memory: Option<(usize, f64)>,
     /// The latest goal and its measured coverage.
     goal: Option<Value>,
 }
@@ -140,6 +156,9 @@ struct Shared {
     /// Journals and applies permission-mode changes from the picker while a turn
     /// owns the agent. Replaced when the session resumes another task.
     mode_audit: Mutex<Option<crate::mode::ModeAudit>>,
+    context_tokens: Arc<AtomicUsize>,
+    effort: Arc<crate::model::EffortSettings>,
+    worktrees: Option<Arc<worktrees::Worktrees>>,
 }
 
 impl Shared {
@@ -195,19 +214,9 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             )
         }
     };
-    let shared = Arc::new(Shared {
-        cfg: cfg.clone(),
-        catalog: catalog.clone(),
-        token: random_hex(24)?,
-        nonce: random_hex(12)?,
-        hosts,
-        transcript: Mutex::new(Transcript::default()),
-        jobs: Mutex::new(None),
-        cancel: AtomicBool::new(false),
-        shutting_down: AtomicBool::new(false),
-        gate: Arc::new(crate::consent::ConsentGate::default()),
-        mode_audit: Mutex::new(None),
-    });
+    let worktrees = (local_controls(cfg) && cfg.ui_unix_socket.is_none())
+        .then(|| Arc::new(worktrees::Worktrees::new(cfg, max_connections)));
+    let shared = new_workspace(cfg.clone(), catalog.clone(), hosts, worktrees.clone())?;
     {
         // A closed stdout must not take the server down.
         let mut out = std::io::stdout();
@@ -226,6 +235,47 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
             );
         }
     }
+    let result = serve_workspace(listener, shared, max_connections, tokio::signal::ctrl_c()).await;
+    if let Some(worktrees) = worktrees {
+        worktrees.stop().await;
+    }
+    result
+}
+
+fn local_controls(cfg: &Config) -> bool {
+    !cfg.governed() && std::env::var("JANI_UI_PROXIED").as_deref() != Ok("1")
+}
+
+fn new_workspace(
+    cfg: Config,
+    catalog: Catalog,
+    hosts: Vec<String>,
+    worktrees: Option<Arc<worktrees::Worktrees>>,
+) -> JResult<Arc<Shared>> {
+    Ok(Arc::new(Shared {
+        context_tokens: Arc::new(AtomicUsize::new(cfg.context_tokens)),
+        effort: Arc::default(),
+        cfg,
+        catalog,
+        token: random_hex(24)?,
+        nonce: random_hex(12)?,
+        hosts,
+        transcript: Mutex::new(Transcript::default()),
+        jobs: Mutex::new(None),
+        cancel: AtomicBool::new(false),
+        shutting_down: AtomicBool::new(false),
+        gate: Arc::new(crate::consent::ConsentGate::default()),
+        mode_audit: Mutex::new(None),
+        worktrees,
+    }))
+}
+
+async fn serve_workspace(
+    listener: Listener,
+    shared: Arc<Shared>,
+    max_connections: usize,
+    signal: impl Future<Output = std::io::Result<()>>,
+) -> JResult<()> {
     // One supervised async actor owns the session and its mutable ledgers.
     // A busy session rejects extra turns rather than accumulating work.
     let (tx, rx) = mpsc::channel(1);
@@ -236,7 +286,6 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
 
     let slots = Arc::new(tokio::sync::Semaphore::new(max_connections));
     let mut connections = tokio::task::JoinSet::new();
-    let signal = tokio::signal::ctrl_c();
     tokio::pin!(signal);
     let result = loop {
         tokio::select! {
@@ -300,11 +349,7 @@ async fn command_async(cfg: &Config, catalog: &Catalog) -> JResult<()> {
 
 impl Shared {
     fn push(&self, kind: &str, text: impl Into<String>, extra: Value) {
-        let Ok(mut t) = self.transcript.lock() else {
-            return;
-        };
         let mut entry = Map::new();
-        entry.insert("n".into(), json!(t.next));
         entry.insert("at".into(), json!(crate::types::now_unix()));
         entry.insert("kind".into(), json!(kind));
         entry.insert("text".into(), json!(text.into()));
@@ -313,12 +358,37 @@ impl Shared {
                 entry.insert(key, value);
             }
         }
-        t.next += 1;
-        t.entries.push(Value::Object(entry));
-        if t.entries.len() > TRANSCRIPT_CAP {
-            let drop = t.entries.len() - TRANSCRIPT_CAP;
-            t.entries.drain(..drop);
+        let mut entry = Value::Object(entry);
+        if conversation::records(kind) && local_controls(&self.cfg) {
+            let task_id = self
+                .transcript
+                .lock()
+                .map(|t| t.task_id.clone())
+                .unwrap_or_default();
+            if !task_id.is_empty() {
+                match tokio::task::block_in_place(|| {
+                    conversation::append(self, &task_id, entry.clone())
+                }) {
+                    Ok(position) => entry["historyPosition"] = json!(position.to_string()),
+                    Err(error) => {
+                        eprintln!("jani: cannot save conversation message: {error}");
+                        self.meta(|t| {
+                            t.history_warning =
+                                Some("A message could not be saved to conversation history.".into())
+                        });
+                    }
+                }
+            }
         }
+        self.meta(|t| {
+            entry["n"] = json!(t.next);
+            t.next += 1;
+            t.entries.push(entry);
+            if t.entries.len() > TRANSCRIPT_CAP {
+                let excess = t.entries.len() - TRANSCRIPT_CAP;
+                t.entries.drain(..excess);
+            }
+        });
     }
 
     fn meta(&self, f: impl FnOnce(&mut Transcript)) {
@@ -350,12 +420,15 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
         }
     };
     agent.set_consent(shared.gate.clone());
+    agent.use_context_tokens(shared.context_tokens.clone());
+    agent.use_effort(shared.effort.clone());
     shared.set_mode_audit(agent.mode_audit());
     shared.meta(|t| {
         t.model = agent.model().to_string();
+        t.reasoning = agent.reasoning_profile();
         t.task_id = agent.task_id().to_string();
         t.turns = agent.turns();
-        t.memory = agent.history_use();
+        t.memory = Some(agent.history_use());
     });
     while let Some(job) = rx.recv().await {
         if shared.shutting_down.load(Ordering::SeqCst) {
@@ -365,10 +438,18 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
             t.busy = true;
             t.step = "working".into();
         });
+        let mut deletion = None;
         match job {
             Job::Line(line) => {
                 if let Some(goal) = goal_text(&line) {
                     run_goal(shared, &mut agent, goal).await;
+                } else if line.trim() == "/new" && local_controls(&shared.cfg) {
+                    match tokio::task::block_in_place(|| {
+                        Agent::new_local_task(&shared.cfg, &shared.catalog)
+                    }) {
+                        Ok(fresh) => replace_conversation(shared, &mut agent, fresh),
+                        Err(error) => shared.push("error", format!("jani: {error}"), json!({})),
+                    }
                 } else if line.starts_with('/') && !line.contains('\n') {
                     shared.push("command", line.clone(), json!({}));
                     // A goal belongs to the conversation it was set in.
@@ -403,43 +484,104 @@ async fn worker(shared: &Shared, mut rx: mpsc::Receiver<Job>) {
                     resume_goal(shared, &mut agent).await;
                 }
             }
+            Job::DeleteConversation { task_id, reply } => {
+                let result = tokio::task::block_in_place(|| {
+                    let fresh = if task_id == agent.task_id() {
+                        Some(
+                            Agent::new_local_task(&shared.cfg, &shared.catalog)
+                                .map_err(server_error)?,
+                        )
+                    } else {
+                        None
+                    };
+                    conversation::update(shared, &task_id, None)?;
+                    if let Some(fresh) = fresh {
+                        replace_conversation(shared, &mut agent, fresh);
+                    }
+                    Ok((200, json!({"currentTaskId": agent.task_id()})))
+                });
+                deletion = Some((reply, result));
+            }
         }
         shared.meta(|t| {
             t.busy = false;
             t.step.clear();
             t.model = agent.model().to_string();
+            t.reasoning = agent.reasoning_profile();
             t.task_id = agent.task_id().to_string();
             t.turns = agent.turns();
-            t.memory = agent.history_use();
+            t.memory = Some(agent.history_use());
         });
+        if let Some((reply, result)) = deletion {
+            let _ = reply.send(result);
+        }
     }
+}
+
+fn replace_conversation<'a>(shared: &Shared, agent: &mut Agent<'a>, mut fresh: Agent<'a>) {
+    fresh.use_context_tokens(shared.context_tokens.clone());
+    fresh.use_effort(shared.effort.clone());
+    fresh.set_consent(shared.gate.clone());
+    shared.set_mode_audit(fresh.mode_audit());
+    *agent = fresh;
+    shared.meta(|t| {
+        t.entries.clear();
+        t.goal = None;
+        t.open_error = None;
+        t.history_warning = None;
+        t.task_id = agent.task_id().to_string();
+    });
 }
 
 /// Make a saved task the session's conversation. With `offer`, nothing follows
 /// at once, so whatever it left unfinished is offered on screen.
 fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str, offer: bool) -> bool {
+    shared.meta(|t| t.open_error = None);
     // Asked before resuming, which settles what was left behind.
     let waiting = crate::interrupted::pending_one(&shared.cfg, agent.tenant(), task_id);
-    match tokio::task::block_in_place(|| Agent::resume(&shared.cfg, &shared.catalog, task_id)) {
-        Ok(mut resumed) => {
+    let reopened = tokio::task::block_in_place(|| {
+        let (entries, clipped) = conversation::restore(shared, task_id)?;
+        let resumed = Agent::resume(&shared.cfg, &shared.catalog, task_id)?;
+        Ok::<_, String>((resumed, entries, clipped))
+    });
+    match reopened {
+        Ok((mut resumed, entries, clipped)) => {
+            resumed.use_context_tokens(shared.context_tokens.clone());
+            resumed.use_effort(shared.effort.clone());
             resumed.set_consent(shared.gate.clone());
             shared.set_mode_audit(resumed.mode_audit());
             *agent = resumed;
             let saved = Saved::load(&shared.cfg, agent.tenant(), task_id);
             let panel = saved.as_ref().map(saved_goal);
             shared.meta(|t| {
+                t.model = agent.model().to_string();
+                t.reasoning = agent.reasoning_profile();
+                if t.task_id != task_id {
+                    t.entries = entries
+                        .into_iter()
+                        .map(|mut entry| {
+                            entry["n"] = json!(t.next);
+                            t.next += 1;
+                            entry
+                        })
+                        .collect();
+                    t.history_warning =
+                        clipped.then(|| "Showing the latest 2,000 conversation messages.".into());
+                }
                 t.goal = panel;
                 t.task_id = task_id.to_owned();
             });
-            let mut note = format!("Resumed task {task_id} from persisted checkpoint.");
-            if let (false, Some(item)) = (offer, &waiting) {
-                note.push_str(&format!(
-                    " Its last turn had stopped because {}. Nothing is run again.",
-                    item.cause.why()
-                ));
-            }
-            shared.push("note", note, json!({}));
             if !offer {
+                if let Some(item) = waiting {
+                    shared.push(
+                        "note",
+                        format!(
+                            "The previous turn had stopped because {}.",
+                            item.cause.why()
+                        ),
+                        json!({}),
+                    );
+                }
                 return true;
             }
             match (saved.filter(|goal| !goal.reported), waiting) {
@@ -454,11 +596,14 @@ fn take_up<'a>(shared: &'a Shared, agent: &mut Agent<'a>, task_id: &str, offer: 
             true
         }
         Err(error) => {
-            shared.push(
-                "error",
-                format!("jani: cannot resume task {task_id}: {error}"),
-                json!({}),
-            );
+            shared.meta(|t| t.open_error = Some(json!({"taskId":task_id,"message":error})));
+            if !offer {
+                shared.push(
+                    "error",
+                    format!("jani: cannot resume task {task_id}: {error}"),
+                    json!({}),
+                );
+            }
             false
         }
     }
@@ -567,6 +712,38 @@ async fn run_goal(shared: &Shared, agent: &mut Agent<'_>, text: &str) {
         return;
     }
     shared.push("you", format!("Goal: {text}"), json!({"goalHead": true}));
+    if crate::goal::is_comparison(text) {
+        shared.meta(|t| t.goal = None);
+        if !shared.cfg.mcp_agent_only {
+            if let Err(error) = tokio::task::block_in_place(|| {
+                Saved::dismiss(&shared.cfg, agent.tenant(), agent.task_id())
+            }) {
+                shared.push(
+                    "note",
+                    format!("The older goal could not be set aside: {error}"),
+                    json!({}),
+                );
+            }
+        }
+        let can_fetch = !shared.cfg.allow_fetch.is_empty();
+        let can_search = crate::fetch::search_key(&shared.cfg).is_some();
+        let evidence = if can_search {
+            "I’ll search for authoritative sources and check the relevant local files."
+        } else if can_fetch {
+            "I’ll check the relevant local files and look for authoritative sources on the allowed hosts."
+        } else {
+            "I’ll check the relevant local files. External sources are unverified in this session unless you supply them."
+        };
+        shared.push("note", format!("Focused comparison. {evidence}"), json!({}));
+        run_turn(
+            shared,
+            agent,
+            &crate::goal::comparison_prompt(text, can_fetch, can_search),
+            false,
+        )
+        .await;
+        return;
+    }
     let fresh = Saved::new(&shared.cfg, agent.tenant(), agent.task_id(), text);
     cover(shared, agent, text, fresh).await;
 }
@@ -645,29 +822,30 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
             plan.push_str(" Jani writes the report from the saved notes.");
         } else {
             plan.push_str(&format!(
-                " Jani reads them in {total} parts, then writes one report. Stop ends it at any time."
+                " {total} sections remain before the final synthesis."
             ));
         }
         plan
     } else {
         format!(
-            "Jani found {} source files and will read them in {total} parts, then write one report. Each part uses the model, so a large project costs more. Stop ends it at any time.",
+            "Review map: {} source files across {total} sections. Each section leaves a short evidence note for the final synthesis.",
             inventory.files.len()
         )
     };
     if planned > total {
         plan.push_str(&format!(
-            " What is left needs {planned} parts; one run takes {total}, and the rest is listed as not read."
+            " The remaining files need {planned} sections. This run covers up to {total}; the coverage report lists the rest as unread."
         ));
     }
     shared.push("note", plan, json!({}));
     let mut findings = saved.notes.clone();
+    let base_context = local_controls(&shared.cfg).then(|| agent.goal_context());
     saved.total = inventory.files.len();
     saved.reported = false;
     saved.why = None;
     let store = |saved: &mut Saved| {
         if !keeping {
-            return;
+            return false;
         }
         if let Err(error) = tokio::task::block_in_place(|| saved.save(&shared.cfg)) {
             shared.push(
@@ -675,7 +853,9 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
                 format!("jani: the goal's progress could not be saved: {error}"),
                 json!({}),
             );
+            return false;
         }
+        true
     };
     store(&mut saved);
     let progress = |coverage: &crate::goal::Coverage, part: usize, state: &str| {
@@ -692,16 +872,14 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
             break;
         }
         progress(&coverage, i + 1, "reading");
-        shared.push(
-            "goal",
-            format!(
-                "Part {} of {total}: {} files from {}",
-                i + 1,
-                files.len(),
-                files[0].path
-            ),
-            json!({}),
+        let section = format!(
+            "Section {} of {total} · {}",
+            i + 1,
+            crate::goal::section_title(files)
         );
+        shared.push("goal", section.clone(), json!({"goalSection":true}));
+        let notes_start = findings.len();
+        let mut notes_saved = false;
         let mut prompt = crate::goal::part_prompt(text, i + 1, total, files);
         // One second chance for whatever was skipped.
         for _ in 0..2 {
@@ -713,15 +891,39 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
             };
             failures = 0;
             let covered: Vec<String> = reads.iter().filter_map(|path| coverage.saw(path)).collect();
-            saved.keep(&shared.cfg, &covered, &answer);
-            findings.push(answer);
-            store(&mut saved);
+            let note = crate::goal::section_note(&answer);
+            let earlier = saved.notes.len();
+            saved.keep(&shared.cfg, &covered, &note);
+            if let Some(note) = saved.notes.get(earlier) {
+                findings.push(note.clone());
+            }
+            notes_saved = store(&mut saved);
             progress(&coverage, i + 1, "reading");
             let missed = coverage.unread(files);
             if missed.is_empty() || stopped(shared) {
                 break;
             }
             prompt = crate::goal::retry_prompt(text, i + 1, &missed);
+        }
+        let read = files.len() - coverage.unread(files).len();
+        let notes = crate::goal::section_note(&findings[notes_start..].join("\n\n"));
+        let status = if failures > 0 || notes.is_empty() {
+            "Needs review"
+        } else if read < files.len() {
+            "Partial"
+        } else {
+            "Done"
+        };
+        shared.push(
+            "section-end",
+            notes.clone(),
+            json!({"read":read,"total":files.len(),"status":status}),
+        );
+        if let Some(base) = base_context
+            .as_deref()
+            .filter(|_| notes_saved && failures == 0 && !notes.is_empty())
+        {
+            tokio::task::block_in_place(|| agent.compact_goal_section(base, &section, &notes));
         }
     }
     let mut finished = false;
@@ -752,9 +954,9 @@ async fn cover(shared: &Shared, agent: &mut Agent<'_>, text: &str, mut saved: Sa
     });
     let mut report = coverage.report(&inventory);
     if !finished {
-        report = format!("The goal stopped before its final report.\n{report}");
+        report.intro = Some("The goal stopped before its final report.");
     }
-    shared.push("coverage", report, json!({}));
+    shared.push("coverage", report.to_string(), json!({"coverage":report}));
     if resumable {
         offer_goal(shared, &saved);
     }
@@ -831,10 +1033,10 @@ async fn run_turn(
                 TurnEvent::Notice(text) => shared.push("note", text, json!({})),
                 TurnEvent::Memory {
                     used,
-                    limit,
+                    bytes_per_token,
                     dropped,
                 } => {
-                    shared.meta(|t| t.memory = (used, limit));
+                    shared.meta(|t| t.memory = Some((used, bytes_per_token)));
                     // A goal keeps its own notes between parts.
                     if dropped > 0 && !in_goal {
                         shared.push("note", crate::agent::forgot_notice(dropped), json!({}));
@@ -1306,7 +1508,21 @@ fn route(shared: &Shared, request: &Request) -> Reply {
                 .map_err(server_error)
         }
         ("GET", "/api/session") => Ok((200, session(shared, request))),
+        ("GET" | "POST", "/api/canvas") => canvas::route(shared, request),
+        ("POST", "/api/session/context") => set_context(shared, request),
+        ("POST", "/api/session/effort") => set_effort(shared, request),
+        ("GET" | "POST", "/api/preferences") => operator_preferences(shared, request),
+        ("GET", "/api/worktrees") => worktrees::list(shared),
+        ("POST", "/api/worktrees/browse") => {
+            tokio::task::block_in_place(|| worktrees::browse(shared, request))
+        }
+        ("GET", "/api/project/files") => project_files(shared, &request.query),
+        ("POST", "/api/worktrees/open") => worktrees::open(shared, request),
         ("GET", "/api/tasks") => list_tasks(cfg, &request.query),
+        ("POST", "/api/tasks/rename") => manage_conversation(shared, request, false),
+        ("POST", "/api/tasks/delete") => manage_conversation(shared, request, true),
+        ("POST", "/api/conversation/branch") => conversation::branch(shared, request),
+        ("GET", "/api/conversation/branch/verify") => conversation::verify_branch(shared, request),
         ("POST", "/api/session/send") => send(shared, request),
         ("POST", "/api/session/resume") => resume_session(shared, request),
         ("GET", "/api/interrupted") => Ok((200, interrupted_work(shared))),
@@ -1357,6 +1573,11 @@ fn overview(shared: &Shared) -> JResult<Value> {
         // Set by a front end (jani-cloud) that signs people in and proxies to this process.
         "proxied": std::env::var("JANI_UI_PROXIED").as_deref() == Ok("1"),
         "worktree": cfg.root.display().to_string(),
+        "worktreePicker": shared.worktrees.is_some(),
+        "manageConversations": local_controls(cfg),
+        "operatorPreferences": crate::preferences::enabled(cfg),
+        "projectFiles": local_controls(cfg),
+        "canvas": local_controls(cfg),
         "stateDir": cfg.state_dir.display().to_string(),
         "mode": cfg.mode.as_str(),
         "tenant": cfg.tenant,
@@ -1382,6 +1603,8 @@ fn overview(shared: &Shared) -> JResult<Value> {
             "execPrograms": cfg.exec_programs,
             "sandbox": cfg.sandbox_mode.as_str(),
             "network": cfg.sandbox_net.as_str(),
+            "webFetch": !cfg.allow_fetch.is_empty(),
+            "webSearch": crate::fetch::search_key(cfg).is_some(),
             "permissions": cfg.permissions.as_ref().map(|p| p.describe()),
             "writesEnabled": cfg.writes_enabled(),
             "execEnabled": cfg.exec_enabled(),
@@ -1759,6 +1982,7 @@ fn session(shared: &Shared, request: &Request) -> Value {
         .iter()
         .filter(|e| e["n"].as_i64().unwrap_or(0) > after)
         .collect();
+    let context_tokens = shared.context_tokens.load(Ordering::Relaxed);
     json!({
         "entries": entries,
         "busy": t.busy,
@@ -1766,13 +1990,27 @@ fn session(shared: &Shared, request: &Request) -> Value {
         "ended": t.ended,
         "turns": t.turns,
         "model": t.model,
+        "effort": t.reasoning.filter(|_| local_controls(&shared.cfg)).map(|profile| json!({
+            "level": shared.effort.get(&t.model).unwrap_or("default"),
+            "levels": profile.levels(),
+        })),
         "taskId": t.task_id,
+        "openError": t.open_error,
+        "historyWarning": t.history_warning,
         "fault": t.fault,
         "live": live_view(&t.live, crate::types::now_unix()),
         "musing": t.musing,
         "draft": t.draft,
         "goal": t.goal,
-        "memory": (t.memory.1 > 0).then(|| json!({"used": t.memory.0, "limit": t.memory.1})),
+        "memory": t.memory.map(|(used, bytes_per_token)| json!({
+            "used": used,
+            "limit": crate::agent::history_limit(context_tokens, bytes_per_token),
+            "contextTokens": context_tokens,
+            "defaultTokens": shared.cfg.context_tokens,
+            "minimumTokens": crate::config::defaults::MIN_CONTEXT_TOKENS,
+            "maximumTokens": crate::config::defaults::MAX_CONTEXT_TOKENS,
+            "adjustable": local_controls(&shared.cfg),
+        })),
         "elapsed": if t.busy { crate::types::now_unix().saturating_sub(t.since) } else { 0 },
         "question": shared.gate.pending_question().map(|(id, q)| json!({
             "id": id,
@@ -2069,22 +2307,63 @@ fn answer_consent(shared: &Shared, request: &Request) -> Reply {
 
 fn list_tasks(cfg: &Config, query: &BTreeMap<String, String>) -> Reply {
     let store = jani_store::tasks::TaskStore::open(&cfg.state_dir).map_err(server_error)?;
-    let tenant = own_tenant(cfg);
+    let identity = identity::load(cfg).map_err(server_error)?;
+    let tenant = identity.tenant;
     let status = query
         .get("status")
         .map(String::as_str)
         .filter(|s| !s.is_empty());
-    let tasks = store.list(&tenant, status).map_err(server_error)?;
+    let workspace = cfg.root.to_string_lossy();
+    let tasks = store
+        .list_conversations(&tenant, status, &identity.principal, &workspace)
+        .map_err(server_error)?;
     let tasks = tasks
         .into_iter()
-        .map(|t| {
-            let title = task_title(&store, &tenant, &t.task_id, t.updated_at);
+        .map(|(t, title)| {
+            let title = title.or_else(|| task_title(&store, &tenant, &t.task_id, t.updated_at));
             let mut v = serde_json::to_value(&t).map_err(|e| server_error(e.to_string()))?;
             v["title"] = title.map_or(Value::Null, Value::String);
             Ok(v)
         })
         .collect::<Result<Vec<Value>, _>>()?;
     Ok((200, json!({"tenant": tenant, "tasks": tasks})))
+}
+
+fn manage_conversation(shared: &Shared, request: &Request, delete: bool) -> Reply {
+    if !local_controls(&shared.cfg) {
+        return Err((
+            403,
+            "Conversation management is available in a local workspace.".into(),
+        ));
+    }
+    let body = json_body(request)?;
+    let task_id = task_of(&body)?;
+    if !crate::types::valid_id(&task_id, 128) {
+        return Err(conversation::unavailable());
+    }
+    if delete {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        dispatch_job(shared, Job::DeleteConversation { task_id, reply })?;
+        return result.blocking_recv().map_err(|_| {
+            (
+                503,
+                "The workspace could not delete the conversation.".into(),
+            )
+        })?;
+    }
+    let title = body["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| {
+            !title.is_empty()
+                && title.chars().count() <= 120
+                && !title.chars().any(char::is_control)
+        })
+        .ok_or((
+            400,
+            "Enter a single-line name of 1 to 120 characters.".into(),
+        ))?;
+    conversation::update(shared, &task_id, Some(title))
 }
 
 /// A readable title for a task, from the first thing the person asked. The interface polls this
@@ -2148,7 +2427,10 @@ const INTERRUPTED_SHOWN: usize = 4;
 /// conversation on screen is left out: it says so itself.
 fn interrupted_work(shared: &Shared) -> Value {
     let cfg = &shared.cfg;
-    let tenant = own_tenant(cfg);
+    let Ok(identity) = identity::load(cfg) else {
+        return json!({"items":[],"more":0});
+    };
+    let tenant = identity.tenant;
     let (current, entries) = shared
         .transcript
         .lock()
@@ -2180,7 +2462,20 @@ fn interrupted_work(shared: &Shared) -> Value {
             "title": title(&turn.task_id, turn.at), "why": turn.cause.why(), "at": turn.at});
         items.push((turn.at, item));
     }
-    items.retain(|(_, item)| !(entries && item["taskId"] == current));
+    items.retain(|(_, item)| {
+        let task_id = item["taskId"].as_str().unwrap_or_default();
+        !(entries && task_id == current)
+            && store.as_ref().is_some_and(|store| {
+                store
+                    .task_belongs_to(
+                        &tenant,
+                        task_id,
+                        &identity.principal,
+                        &cfg.root.to_string_lossy(),
+                    )
+                    .unwrap_or(false)
+            })
+    });
     items.sort_by_key(|item| std::cmp::Reverse(item.0));
     let more = items.len().saturating_sub(INTERRUPTED_SHOWN);
     let shown: Vec<Value> = items
@@ -2236,6 +2531,123 @@ fn send(shared: &Shared, request: &Request) -> Reply {
     dispatch_job(shared, Job::Line(text))
 }
 
+fn project_files(shared: &Shared, query: &BTreeMap<String, String>) -> Reply {
+    if !local_controls(&shared.cfg) {
+        return Err((
+            403,
+            "The project browser is available in local unmanaged workspaces.".into(),
+        ));
+    }
+    let directory = query.get("path").map_or(".", String::as_str);
+    let offset = query
+        .get("offset")
+        .map_or(Ok(0), |value| value.parse::<usize>())
+        .map_err(|_| (400, "Invalid project page offset.".into()))?;
+    if directory.len() > 4096
+        || (directory != "."
+            && (directory.contains('\\')
+                || crate::config::validate_relative(std::path::Path::new(directory)).is_err()))
+    {
+        return Err((400, "Choose a folder relative to the project root.".into()));
+    }
+    let workspace = crate::workspace::Workspace { cfg: &shared.cfg };
+    let listing = workspace.project_children(directory, offset).map_err(|_| {
+        (
+            404,
+            "This folder is unavailable in the project browser.".into(),
+        )
+    })?;
+    Ok((
+        200,
+        json!({"entries":listing.entries,"nextOffset":listing.next_offset,"incomplete":listing.incomplete}),
+    ))
+}
+
+fn set_context(shared: &Shared, request: &Request) -> Reply {
+    use crate::config::defaults::{MAX_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS};
+    if !local_controls(&shared.cfg) {
+        return Err((403, "Context is set by the workspace administrator.".into()));
+    }
+    let tokens = json_body(request)?["tokens"]
+        .as_u64()
+        .and_then(|tokens| usize::try_from(tokens).ok())
+        .filter(|tokens| (MIN_CONTEXT_TOKENS..=MAX_CONTEXT_TOKENS).contains(tokens))
+        .ok_or_else(|| {
+            (
+                400,
+                format!("Enter a whole number from {MIN_CONTEXT_TOKENS} to {MAX_CONTEXT_TOKENS}."),
+            )
+        })?;
+    shared.context_tokens.store(tokens, Ordering::Relaxed);
+    Ok((200, json!({"tokens": tokens})))
+}
+
+fn operator_preferences(shared: &Shared, request: &Request) -> Reply {
+    let cfg = &shared.cfg;
+    if !crate::preferences::enabled(cfg) {
+        return Err((
+            403,
+            "Operator preferences are available in local unmanaged workspaces.".into(),
+        ));
+    }
+    let id = identity::load(cfg).map_err(|_| (403, "Workspace identity is unavailable.".into()))?;
+    let value = if request.method == "GET" {
+        let profile = crate::preferences::load(cfg, &id)
+            .map_err(|_| (500, "Unable to load operator preferences.".into()))?;
+        serde_json::to_value(profile)
+    } else {
+        let edit = serde_json::from_value(json_body(request)?)
+            .map_err(|_| (400, "Choose valid preference options and a scope.".into()))?;
+        serde_json::to_value(crate::preferences::save(cfg, &id, edit)?)
+    }
+    .map_err(|e| server_error(e.to_string()))?;
+    Ok((200, value))
+}
+
+fn set_effort(shared: &Shared, request: &Request) -> Reply {
+    if !local_controls(&shared.cfg) {
+        return Err((
+            403,
+            "Thinking effort is set by the workspace administrator.".into(),
+        ));
+    }
+    let body = json_body(request)?;
+    let state = shared
+        .transcript
+        .lock()
+        .map_err(|_| server_error("session state unavailable".into()))?;
+    if state.ended || body["model"].as_str() != Some(state.model.as_str()) {
+        return Err((
+            409,
+            "The active model changed or the session ended. Reopen the effort control.".into(),
+        ));
+    }
+    let profile = state.reasoning.ok_or((
+        400,
+        "This model has no supported thinking effort options.".into(),
+    ))?;
+    let level = match body["level"].as_str() {
+        Some("default") => None,
+        Some(level) => Some(
+            profile
+                .levels()
+                .iter()
+                .copied()
+                .find(|&value| value == level)
+                .ok_or((
+                    400,
+                    "Choose a thinking effort supported by this model.".into(),
+                ))?,
+        ),
+        None => return Err((400, "Choose a thinking effort.".into())),
+    };
+    shared
+        .effort
+        .set(&state.model, level)
+        .map_err(server_error)?;
+    Ok((200, json!({"level": level.unwrap_or("default")})))
+}
+
 fn dispatch_job(shared: &Shared, job: Job) -> Reply {
     let sender = shared
         .jobs
@@ -2265,6 +2677,9 @@ fn dispatch_job(shared: &Shared, job: Job) -> Reply {
     }
     state.busy = true;
     state.since = crate::types::now_unix();
+    if matches!(&job, Job::Resume { .. } | Job::ResumeGoal { .. }) {
+        state.open_error = None;
+    }
     match sender.try_send(job) {
         Ok(()) => Ok((202, json!({"ok": true}))),
         Err(error) => {

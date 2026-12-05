@@ -43,6 +43,7 @@ mod plugin_host;
 mod plugin_install;
 mod plugin_ui;
 mod plugins;
+mod preferences;
 mod preview;
 mod provider;
 mod repl;
@@ -444,6 +445,16 @@ fn doctor(cfg: &Config, catalog: &Catalog) -> JResult<()> {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
+        }
+    );
+    println!(
+        "Web search: {}",
+        if fetch::search_key(cfg).is_some() {
+            "Brave Search"
+        } else if cfg.web_search {
+            "unavailable (check BRAVE_SEARCH_API_KEY and workspace mode)"
+        } else {
+            "off (enable with --web-search)"
         }
     );
     let journal_path = cfg.state_dir.join(journal::JOURNAL_FILE);

@@ -501,7 +501,11 @@ fn result_text(reply: &Value) -> String {
 }
 
 fn refuse_model_credential(cfg: &Config, name: &str) -> JResult<()> {
-    let reserved = [crate::env::API_KEY, crate::env::OPENAI_API_KEY];
+    let reserved = [
+        crate::env::API_KEY,
+        crate::env::OPENAI_API_KEY,
+        crate::env::BRAVE_SEARCH_API_KEY,
+    ];
     if reserved.contains(&name) || cfg.credential_env_names.iter().any(|n| n == name) {
         return Err(format!(
             "{name} holds the model provider credential and is never given to an MCP server"

@@ -534,6 +534,15 @@ impl<'a> Broker<'a> {
                     resource: target.resource(),
                 })
             }
+            Tool::WebSearch => {
+                let (effect, risk) = action_profile(action::WEB_SEARCH);
+                Ok(Call {
+                    action: Cow::Borrowed(action::WEB_SEARCH),
+                    effect,
+                    risk,
+                    resource: crate::fetch::SEARCH_RESOURCE.into(),
+                })
+            }
             Tool::Mcp => {
                 let tool = self.mcp_tool(args)?;
                 let part = tool
@@ -605,6 +614,26 @@ impl<'a> Broker<'a> {
             }
         }
         crate::fetch::check_url(&self.cfg.allow_fetch, url).map_err(refused)?;
+        Ok(())
+    }
+
+    fn check_web_search(&self, args: &Value) -> Result<(), (&'static str, String)> {
+        let refuse = |error| (reason::WEB_SEARCH_REFUSED, error);
+        let key = crate::fetch::search_key(self.cfg).ok_or_else(|| refuse("Web search requires --web-search and BRAVE_SEARCH_API_KEY in a local unmanaged session.".into()))?;
+        let query =
+            crate::fetch::search_query(get_str(args, "query").map_err(refuse)?).map_err(refuse)?;
+        for text in [query.to_owned(), percent_decoded(query)] {
+            let classified = self.governance.classify_tool_output(
+                "web-search-query",
+                crate::fetch::SEARCH_RESOURCE,
+                &text,
+            );
+            if classified.original >= Classification::Confidential
+                || key.to_str().is_ok_and(|key| text.contains(key))
+            {
+                return Err((reason::WEB_SEARCH_SENSITIVE, "The search query may contain sensitive data and was not sent. Use public search terms only.".into()));
+            }
+        }
         Ok(())
     }
 
@@ -696,7 +725,12 @@ impl<'a> Broker<'a> {
             // Notes, questions and task lists touch no path or command: nothing for
             // settings permissions to match.
             // Fetch hosts are the operator's `--allow-fetch` list alone.
-            Tool::Plugin | Tool::Remember | Tool::Ask | Tool::Checklist | Tool::Fetch => Ok(None),
+            Tool::Plugin
+            | Tool::Remember
+            | Tool::Ask
+            | Tool::Checklist
+            | Tool::Fetch
+            | Tool::WebSearch => Ok(None),
             Tool::Mcp => {
                 let tool = self.mcp_tool(args)?;
                 Ok(Some(PermissionRequest::Mcp {
@@ -1367,6 +1401,17 @@ impl<'a> Broker<'a> {
                     invocation_id,
                     action::WEB_FETCH,
                     "web:refused".into(),
+                    code,
+                    why,
+                );
+            }
+        }
+        if tool == Tool::WebSearch {
+            if let Err((code, why)) = self.check_web_search(args) {
+                return self.reject(
+                    invocation_id,
+                    action::WEB_SEARCH,
+                    crate::fetch::SEARCH_RESOURCE.into(),
                     code,
                     why,
                 );
@@ -2279,6 +2324,19 @@ impl<'a> Broker<'a> {
                     &|next| self.may_follow(&from, next),
                     self.cancelled,
                 )?;
+                Ok((value, None, None))
+            }
+            Tool::WebSearch => {
+                let key = crate::fetch::search_key(self.cfg)
+                    .ok_or("Web search is unavailable for this session.")?;
+                let limit = args
+                    .get("limit")
+                    .map_or(Some(5), |value| {
+                        value.as_u64().and_then(|limit| usize::try_from(limit).ok())
+                    })
+                    .ok_or("Invalid web search limit.")?;
+                let value =
+                    crate::fetch::web_search(get_str(args, "query")?, limit, key, self.cancelled)?;
                 Ok((value, None, None))
             }
             Tool::Mcp => {
